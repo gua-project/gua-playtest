@@ -53,3 +53,5 @@ Trace writer/reader/詳細 Viewer は Gua の `GuaTraceSession` / `GuaTraceReade
 PR/push CI は build、tests、実際に zip 展開した self-contained archive と独立 tool-path への .NET Tool install を実行する。公開/release job はない。現 smoke は早期実行試験であり、最終配布、ライセンス閉包、engine、実 Codex、全 E2E の完了は #18 で確認する。[要件対応と残件](foundation-evidence.md)。
 
 [Plan adoption](docs/plan-adoption.md) は管理下の候補コピー、driver 発行の完走証明、保存後の照合と明示採用を定義する。
+
+Windows の [ヘッドレス Runner](docs/cli.md#ヘッドレス-runnerwindows) は、明示的に接続した場合に承認済みローカルプロファイルのジョブを受信する。Cloud 側ジョブ API との統合は未検証。
