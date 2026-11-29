@@ -92,3 +92,27 @@ Gua.Testing 1.2.0 の API を使う経路でも、ホスト側で状態確認と
 明示した HTTPS オリジンとプロジェクトごとに、現在のユーザーの Windows 資格情報マネージャーに保存する。同じ組み合わせで再度 store すると置き換える。`gua-playtest cloud-auth forget --origin https://cloud.example --project <id>` はその端末の保存項目を削除する。いずれも通信は行わず、既存のローカル Run はこの資格情報を読まない。ゲームの Environment や LAN 共有キーには設定しない。
 
 終了 0 はローカル保存・削除の成功を表す。入力不正、OS 非対応、ストア利用不可は終了 2。Cloud での登録、トークン発行・有効期限の検証、サーバー側での失効は Cloud の Runner API との統合時に検証する。
+
+## ヘッドレス Runner（Windows）
+
+`gua-playtest headless` は通信も資格情報の読み取りもせず終了 0 を返す。常駐する場合は、上記の資格情報を保存したユーザーで明示的に起動する。
+
+```powershell
+gua-playtest headless --connect --origin https://cloud.example --project sample --profiles C:\Runner\profiles.json --state C:\Runner\state --json
+```
+
+profiles.json はプロファイル ID から既存 CLI の引数配列への JSON オブジェクト。例えば `{"observe":["observe-run", ...]}` の `...` に、手元で動作確認した observe-run の全引数を JSON 文字列として指定する。observe-run、click-run、fixed-click-run、scripted-explore-run、replay-run を受け付ける。絶対パスを使い、プロファイル、参照先、状態ディレクトリは信頼するローカル管理者と実行ユーザーだけが変更できる場所に置く。変更の反映には再起動が必要。同じ Runner は再起動後も同じ状態ディレクトリを使用する。
+
+### ジョブ API の暫定契約
+
+Cloud のジョブキュー（gua-project/gua-cloud#14）との統合に向けたクライアント側契約。現行 Worker はジョブ API を提供していない。以下はいずれも HTTPS POST、認証はオリジン・プロジェクトに対応する Bearer token。OS の証明書検証を使用し、リダイレクトを追跡しない。接続先、LAN キー、TLS 設定、実行引数はジョブに含められない。
+
+| /api/v1/projects/{project}/runner/ 以下 | 要求と応答 |
+| --- | --- |
+| claim | `{"profileIds":["observe"]}`。204 は空、200 は jobId・attemptId・profileId のみを持つ JSON。ID は ASCII 英数字・ハイフン・アンダースコアで1〜128文字。 |
+| jobs/{jobId}/attempts/{attemptId}/heartbeat | 空オブジェクト。204 が当該 attempt のリースを30秒更新する。409 は取消・失効を表す。 |
+| jobs/{jobId}/attempts/{attemptId}/complete | outcome に CliExit と既存 CLI 終了コードを連結した文字列、ProfileRejected、または AlreadyClaimed を渡す。サーバーは現行 attempt を照合し、同一通知を冪等に扱い、失効後は409を返す。 |
+
+初回 heartbeat 成功後に最大1件を実行する。実行中は5秒間隔で更新し、HTTP 期限は5秒。更新失敗・取消・Ctrl+C は実行に中断を伝え、終了処理を待つ。通信エラー、429、5xx は2秒後に再取得する。資格情報欠落、認証拒否、未知の応答形式は終了2。Ctrl+C は終了4。結果の本体は従来の CLI がローカルに保存する。完了通知はキュー用であり、Run や Artifact のアップロードは別工程となる。
+
+状態はオリジンとプロジェクト単位で排他する。起動前にジョブ ID をディスクに予約し、終了後に当該 attempt の終了コードを保存する。応答喪失後の同一 attempt 再配信には保存値を返す。停止時に結果が未確定のジョブや別 attempt には AlreadyClaimed を返し、同じジョブの操作を再実行しない。手動復旧時は保存済み Run を調べてから新規ジョブの要否を判断する。状態の削除、複数端末にまたがる一意性、Cloud の再配信・リース裁定はローカル排他の保証外。

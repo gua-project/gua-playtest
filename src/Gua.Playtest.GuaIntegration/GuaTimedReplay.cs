@@ -50,6 +50,10 @@ public sealed class GuaTimedReplay : IReplayPlayback
         return admit(batch, starting);
     }
     public ValueTask<ReplayReceipt> PlayAsync(ReplayBatch batch, IReplayCalls calls, CancellationToken token)
+        => PlayAsync(batch, calls, token, null);
+
+    internal ValueTask<ReplayReceipt> PlayAsync(ReplayBatch batch, IReplayCalls calls, CancellationToken token,
+        IGuaSegmentRealtime? realtime)
         => new(Task.Run(async () =>
         {
             var queued = new QueuedHost(host, calls, () => admit(batch, false), token);
@@ -61,7 +65,7 @@ public sealed class GuaTimedReplay : IReplayPlayback
                 {
                     try { return secretResolver(name); }
                     catch (Exception exception) { secretFault = exception; throw; }
-                }, token).ConfigureAwait(false);
+                }, token, realtime).ConfigureAwait(false);
             }
             catch when (secretFault is not null)
             {

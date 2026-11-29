@@ -152,6 +152,18 @@ public sealed class ReplayAdapterTests
         Assert.Equal("ReplaySessionChanged", error.Message); Assert.Equal(1, calls.Sends);
     }
 
+    private sealed class SegmentClock : IGuaSegmentRealtime
+    {
+        public double Milliseconds { get; private set; }
+        public void Advance(double milliseconds) => Milliseconds += milliseconds;
+        public Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Advance(delay.TotalMilliseconds);
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class TimedHost : IGuaTimedSegmentHost
     {
         public bool OrderedApplication => true;
@@ -233,17 +245,32 @@ public sealed class ReplayAdapterTests
     {
         var host = new TimedHost { CompletionSuccess = completionSuccess }; var calls = new Calls(goalStopAt: 1);
         var replay = new GuaTimedReplay(host, (_, _) => ReplayCheck.Approved, Timing());
-        var receipt = await replay.PlayAsync(GameBatch(), calls, default);
+        var receipt = await replay.PlayAsync(GameBatch(), calls, default, new SegmentClock());
         Assert.Equal(completionSuccess ? ReplayReceiptStatus.Succeeded : ReplayReceiptStatus.Failed, receipt.Status);
         Assert.Equal(1, receipt.CompletedSteps); Assert.Equal(1, calls.Sends); Assert.Single(host.Sent);
         Assert.True(receipt.NeutralConfirmed); Assert.True(host.Releases >= 1); Assert.Equal(1, host.Ends);
     }
     [Fact]
+    public async Task LateFirstSendFailsBeforeGoalClosure()
+    {
+        var clock = new SegmentClock();
+        var policy = Timing();
+        var host = new TimedHost { OnSend = () => clock.Advance(policy.MaxLatenessMilliseconds + 1) };
+        var calls = new Calls(goalStopAt: 1);
+        var replay = new GuaTimedReplay(host, (_, _) => ReplayCheck.Approved, policy);
+        var receipt = await replay.PlayAsync(GameBatch(), calls, default, clock);
+        Assert.Equal(ReplayReceiptStatus.Failed, receipt.Status);
+        Assert.Equal(1, receipt.CompletedSteps);
+        Assert.Single(host.Sent);
+        Assert.True(receipt.NeutralConfirmed);
+    }
+
+    [Fact]
     public async Task GoalClosureCannotHideMeasuredApplicationTimingFailure()
     {
         var host = new TimedHost { AppliedTime = 500 }; var calls = new Calls(goalStopAt: 1);
         var replay = new GuaTimedReplay(host, (_, _) => ReplayCheck.Approved, Timing());
-        var receipt = await replay.PlayAsync(GameBatch(), calls, default);
+        var receipt = await replay.PlayAsync(GameBatch(), calls, default, new SegmentClock());
         Assert.Equal(ReplayReceiptStatus.Failed, receipt.Status); Assert.Equal(1, receipt.CompletedSteps);
         Assert.Single(host.Sent); Assert.True(host.Releases >= 1);
     }

@@ -68,7 +68,7 @@ internal sealed class GoalSuffixRaceDiagnostics(BudgetSnapshot initialBudget)
             output("goal-suffix-race-diagnostic " + JsonSerializer.Serialize(new
             {
                 iterationZeroBased = iteration, iterationOneBased = iteration + 1, repetitionCount = 32,
-                configuredWaitMilliseconds = 1000, waitSite,
+                predicateWaitMilliseconds = 1000, workerStartWaitMilliseconds = 5000, waitSite,
                 measurementOrigin = "initial-reservation-sent-before-workers",
                 elapsedFromMeasurementOriginMilliseconds = Stopwatch.GetElapsedTime(origin, now).TotalMilliseconds,
                 exceptionType = error.GetType().FullName, initialBudget,
@@ -98,7 +98,7 @@ public sealed partial class RunTests
         var root = json.RootElement;
         Assert.Equal(7, root.GetProperty("iterationZeroBased").GetInt32());
         Assert.Equal(8, root.GetProperty("iterationOneBased").GetInt32());
-        Assert.Equal(1000, root.GetProperty("configuredWaitMilliseconds").GetInt32());
+        Assert.Equal(1000, root.GetProperty("predicateWaitMilliseconds").GetInt32());
         Assert.Equal("Created", root.GetProperty("goal").GetProperty("taskStatus").GetString());
         Assert.Equal("start-not-observed", root.GetProperty("goal").GetProperty("bodyState").GetString());
         Assert.Equal("exited", root.GetProperty("cancel").GetProperty("bodyState").GetString());

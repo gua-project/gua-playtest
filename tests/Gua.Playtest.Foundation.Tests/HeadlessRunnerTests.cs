@@ -1,0 +1,161 @@
+using System.Net;
+using System.Text;
+using Gua.Playtest.Cli;
+using Xunit;
+
+namespace Gua.Playtest.Foundation.Tests;
+
+public sealed class HeadlessRunnerTests : IDisposable
+{
+    readonly string state = Directory.CreateTempSubdirectory().FullName;
+    public void Dispose() => Directory.Delete(state, true);
+
+    sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            => Task.FromResult(send(request));
+    }
+    static HttpClient Client(Func<string, HttpResponseMessage> handle) => new(new Handler(r =>
+    {
+        Assert.Equal("Bearer marker", r.Headers.Authorization?.ToString());
+        return handle(r.RequestUri!.AbsolutePath);
+    })) { BaseAddress = new Uri("https://cloud.test/") };
+
+    static HttpResponseMessage Claim(string extra = "", string profile = "local") => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent("{\"jobId\":\"J\",\"attemptId\":\"A\",\"profileId\":\"" + profile + "\"" + extra + "}", Encoding.UTF8, "application/json")
+    };
+
+    HeadlessRunner Runner(HttpClient client, Func<string[], CancellationToken, Task<int>> run) =>
+        new(client, () => "marker", state, new Dictionary<string, string[]> { ["local"] = ["observe-run"] }, run);
+
+    [Fact]
+    public async Task OversizedReplyStopsListener()
+    {
+        using var client = Client(_ => new(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[8193]) });
+        client.MaxResponseContentBufferSize = 8192;
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => Runner(client, (_, _) =>
+            throw new InvalidOperationException()).ListenAsync(stop.Token, TimeSpan.FromMilliseconds(1)));
+        Assert.Equal(HttpRequestError.ConfigurationLimitExceeded, error.HttpRequestError);
+    }
+    [Fact]
+    public async Task OfflineAndInsecureOrigin()
+    {
+        using var output = new StringWriter();
+        Assert.Equal(0, await CliApplication.ExecuteAsync(["headless", "--json"], output));
+        Assert.Contains("CloudDisabled", output.ToString());
+        Assert.Equal(2, await CliApplication.ExecuteAsync(["headless", "--connect", "--origin", "http://localhost",
+            "--project", "p", "--profiles", "unused", "--state", "unused"], output));
+    }
+
+    [Fact]
+    public async Task ReconnectResendsReceiptAfterLostCompletionWithoutRerun()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        int claims = 0, runs = 0, completions = 0;
+        using var client = Client(path =>
+        {
+            if (path == "/claim")
+            {
+                if (++claims == 1) throw new HttpRequestException();
+                return Claim();
+            }
+            if (path.EndsWith("/complete"))
+            {
+                if (++completions == 1) throw new HttpRequestException();
+                stop.Cancel();
+            }
+            return new(HttpStatusCode.NoContent);
+        });
+        var runner = Runner(client, (args, ct) =>
+        {
+            Assert.Equal(new[] { "observe-run" }, args);
+            runs++;
+            return Task.FromResult(0);
+        });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.ListenAsync(stop.Token, TimeSpan.FromMilliseconds(1)));
+        Assert.Equal(3, claims);
+        Assert.Equal(2, completions);
+        Assert.Equal(1, runs);
+    }
+
+    [Fact]
+    public async Task RevocationCancelsAndJoinsExecution()
+    {
+        int beats = 0;
+        bool cleaned = false;
+        using var client = Client(path =>
+        {
+            if (path == "/claim") return Claim();
+            Assert.EndsWith("/heartbeat", path);
+            return new(++beats <= 2 ? HttpStatusCode.NoContent : HttpStatusCode.Conflict);
+        });
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = Runner(client, async (_, ct) =>
+        {
+            started.SetResult();
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            finally { cleaned = true; }
+            return 0;
+        });
+        await runner.PollAsync(default, TimeSpan.FromMilliseconds(100));
+        Assert.True(started.Task.IsCompleted && cleaned);
+        Assert.Equal(3, beats);
+    }
+
+    [Fact]
+    public async Task RevokedAfterDiskReservationNeverStarts()
+    {
+        int beats = 0;
+        using var client = Client(path =>
+        {
+            if (path == "/claim") return Claim();
+            return new(++beats == 1 ? HttpStatusCode.NoContent : HttpStatusCode.Conflict);
+        });
+        var runs = 0;
+        await Runner(client, (_, _) => Task.FromResult(++runs)).PollAsync(default);
+        Assert.Equal(0, runs);
+    }
+
+    [Fact]
+    public async Task ReceiptSurvivesProfileRemovalAndRefusesChangedIdentity()
+    {
+        var profile = "local";
+        var outcomes = new List<string>();
+        using var client = new HttpClient(new Handler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/claim") return Claim(profile: profile);
+            if (request.RequestUri.AbsolutePath.EndsWith("/complete"))
+            {
+                var body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                outcomes.Add(System.Text.Json.JsonDocument.Parse(body).RootElement.GetProperty("outcome").GetString()!);
+            }
+            return new(HttpStatusCode.NoContent);
+        })) { BaseAddress = new Uri("https://cloud.test/") };
+        await Runner(client, (_, _) => Task.FromResult(0)).PollAsync(default);
+        var restarted = new HeadlessRunner(client, () => "marker", state,
+            new Dictionary<string, string[]> { ["other"] = ["click-run"] }, (_, _) => throw new InvalidOperationException());
+        await restarted.PollAsync(default);
+        profile = "other";
+        await restarted.PollAsync(default);
+        Assert.Equal(new[] { "CliExit0", "CliExit0", "ProfileRejected" }, outcomes);
+    }
+
+    [Fact]
+    public async Task OverridesAndUnknownProfilesNeverDispatch()
+    {
+        using var malformed = Client(_ => Claim(",\"tls\":false"));
+        await Assert.ThrowsAsync<System.Text.Json.JsonException>(() =>
+            Runner(malformed, (_, _) => throw new InvalidOperationException()).PollAsync(default));
+        int completions = 0;
+        using var unknown = Client(path =>
+        {
+            if (path == "/claim") return Claim(profile: "other");
+            if (path.EndsWith("/complete")) completions++;
+            return new(HttpStatusCode.NoContent);
+        });
+        await Runner(unknown, (_, _) => throw new InvalidOperationException()).PollAsync(default);
+        Assert.Equal(1, completions);
+    }
+}

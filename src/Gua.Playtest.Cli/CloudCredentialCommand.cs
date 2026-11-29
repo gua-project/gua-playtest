@@ -18,14 +18,10 @@ internal static class CloudCredentialCommand
 
         if (args is not ["cloud-auth", var action, "--origin", var origin, "--project", var project]
             || action is not ("store" or "forget")
-            || origin.Length > 512 || !Regex.IsMatch(origin, @"\Ahttps://(?:[A-Za-z0-9.\-]+|\[[A-Fa-f0-9:.]+\])(:[0-9]+)?/?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
-            || !Uri.TryCreate(origin, UriKind.Absolute, out var uri) || uri.Port is < 1 or > 65535
-            || !Regex.IsMatch(project, @"\A[A-Za-z0-9_-]{1,128}\z"))
+            || !TryTarget(origin, project, out var target))
             return await Result(2, "CloudAuthArgumentsInvalid");
         if (!OperatingSystem.IsWindows()) return await Result(2, "CloudCredentialStoreUnavailable");
 
-        var scope = uri.GetLeftPart(UriPartial.Authority) + "/" + project;
-        var target = "Gua.Playtest/CloudRunner/" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scope)));
         var bytes = new byte[MaxTokenBytes + 3]; // CRLF and one overflow sentinel.
         try
         {
@@ -63,6 +59,42 @@ internal static class CloudCredentialCommand
         catch (IOException) { return await Result(2, "CloudTokenInputUnavailable"); }
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
+
+    internal static bool TryTarget(string origin, string project, out string target)
+    {
+        target = string.Empty;
+        if (origin.Length > 512 || !Regex.IsMatch(origin, @"\Ahttps://(?:[A-Za-z0-9.\-]+|\[[A-Fa-f0-9:.]+\])(:[0-9]+)?/?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            || !Uri.TryCreate(origin, UriKind.Absolute, out var uri) || uri.Port is < 1 or > 65535
+            || !Regex.IsMatch(project, @"\A[A-Za-z0-9_-]{1,128}\z"))
+            return false;
+        var scope = uri.GetLeftPart(UriPartial.Authority) + "/" + project;
+        target = "Gua.Playtest/CloudRunner/" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scope)));
+        return true;
+    }
+
+    internal static string ReadToken(string target)
+    {
+        if (!CredRead(target, 1, 0, out var pointer)) throw new InvalidDataException();
+        try
+        {
+            var credential = Marshal.PtrToStructure<Credential>(pointer);
+            if (credential.BlobSize is 0 or > MaxTokenBytes) throw new InvalidDataException();
+            var bytes = new byte[credential.BlobSize];
+            try
+            {
+                Marshal.Copy(credential.Blob, bytes, 0, bytes.Length);
+                if (bytes.AsSpan().ContainsAnyExceptInRange((byte)33, (byte)126)) throw new InvalidDataException();
+                return Encoding.ASCII.GetString(bytes);
+            }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
+        }
+        finally { CredFree(pointer); }
+    }
+
+    [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode)]
+    private static extern bool CredRead(string target, uint type, uint flags, out IntPtr pointer);
+    [DllImport("advapi32.dll")]
+    private static extern void CredFree(IntPtr pointer);
 
     // A synchronous Windows stdin pipe can ignore ReadAsync cancellation while empty.
     // Read only available bytes and observe cancellation between polls.

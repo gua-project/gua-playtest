@@ -830,9 +830,15 @@ public sealed partial class RunTests
             run.BeginPreparation(); run.BeginRunning(); var operation = run.ApproveOperation(1000, TimeSpan.FromSeconds(1))!;
             operation.BeginDispatch(0); operation.Actions!.ConfirmSent(0);
             var diagnostic = new GoalSuffixRaceDiagnostics(run.Budget.Snapshot);
-            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int arrivals = 0;
+            void WaitForPeer()
+            {
+                if (Interlocked.Increment(ref arrivals) == 2) bothStarted.SetResult();
+                else Assert.True(bothStarted.Task.Wait(TimeSpan.FromSeconds(5)));
+            }
             Task? goal = null, cancel = null;
-            var waitSite = "cancel-ready";
+            var waitSite = "goal-and-cancel";
             try
             {
                 cancel = RunBlockingFixture(() =>
@@ -840,7 +846,8 @@ public sealed partial class RunTests
                     diagnostic.Cancel.Start();
                     try
                     {
-                        ready.TrySetResult();
+                        diagnostic.Cancel.Mark("waiting-start");
+                        WaitForPeer();
                         diagnostic.Cancel.Mark("waiting-goal");
                         Assert.True(SpinWait.SpinUntil(() => { Thread.MemoryBarrier(); return run.GoalVerified; }, TimeSpan.FromSeconds(1)));
                         diagnostic.Cancel.Mark("goal-observed");
@@ -855,13 +862,13 @@ public sealed partial class RunTests
                     catch (Exception error) { diagnostic.Cancel.Fault(error); throw; }
                     finally { diagnostic.Cancel.Exit(); }
                 });
-                await ready.Task.WaitAsync(TimeSpan.FromSeconds(1));
-                waitSite = "goal-and-cancel";
                 goal = RunBlockingFixture(() =>
                 {
                     diagnostic.Goal.Start();
                     try
                     {
+                        diagnostic.Goal.Mark("waiting-start");
+                        WaitForPeer();
                         diagnostic.Goal.Mark("before-goal-evaluate");
                         run.Evaluate(Unit(), TimeSpan.Zero);
                         diagnostic.Goal.Mark("goal-evaluation-returned");
@@ -869,7 +876,7 @@ public sealed partial class RunTests
                     catch (Exception error) { diagnostic.Goal.Fault(error); throw; }
                     finally { diagnostic.Goal.Exit(); }
                 });
-                try { await Task.WhenAll(goal, cancel).WaitAsync(TimeSpan.FromSeconds(1)); } catch (InvalidOperationException) { }
+                try { await AwaitFixturePhaseAsync(Task.WhenAll(goal, cancel), waitSite, () => $"iteration={attempt}"); } catch (InvalidOperationException) { }
                 waitSite = "reservation-assertions";
                 Assert.Equal(0, run.Budget.Snapshot.ReservedActions); Assert.Equal(1, run.Budget.Snapshot.Actions);
                 Assert.Equal(999, operation.Actions.Deliveries.Count(item => item == DeliveryState.NotSent));
