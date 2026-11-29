@@ -42,12 +42,12 @@ public sealed class GitSourceTests : IDisposable
         File.WriteAllText(file, "two");
         Git(source, "commit", "-am", "two");
         var second = Git(source, "rev-parse", "HEAD");
-        Git(source, "branch", "approved", first);
+        Git(source, "branch", "release+stable", first);
         File.WriteAllText(file, "uncommitted");
 
         Task Prepare(string reference, string sha, string name) =>
             GitSourceCommand.PrepareAsync(source, "refs/heads/" + reference, sha, scratch, name, default);
-        await Prepare("main", first, "one");
+        await Prepare("release+stable", first, "one");
         var copy = Path.Combine(scratch, "checkout-one");
         Assert.Equal(first, Git(copy, "rev-parse", "HEAD"));
         Assert.Equal("HEAD", Git(copy, "rev-parse", "--abbrev-ref", "HEAD"));
@@ -55,7 +55,7 @@ public sealed class GitSourceTests : IDisposable
         File.WriteAllText(Path.Combine(copy, "content"), "local");
         await Assert.ThrowsAsync<InvalidDataException>(() => Prepare("main", second, "one"));
         Assert.Equal("local", File.ReadAllText(Path.Combine(copy, "content")));
-        await Assert.ThrowsAsync<InvalidDataException>(() => Prepare("approved", second, "untrusted"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Prepare("release+stable", second, "untrusted"));
         await Assert.ThrowsAsync<InvalidDataException>(() => Prepare("missing", first, "missing"));
         Assert.False(Directory.Exists(Path.Combine(scratch, "checkout-untrusted")));
         Assert.False(Directory.Exists(Path.Combine(scratch, "checkout-missing")));
@@ -111,6 +111,36 @@ public sealed class GitSourceTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             GitSourceCommand.PrepareAsync(source, "refs/heads/main", sha, scratch, "module", default));
         Assert.False(Directory.Exists(Path.Combine(scratch, "checkout-module")));
+    }
+
+    [Fact]
+    public async Task RejectsCaseCollidingTreeBeforePublishing()
+    {
+        var source = Directory.CreateDirectory(Path.Combine(root, "developer")).FullName;
+        var scratch = Directory.CreateDirectory(Path.Combine(root, "runner")).FullName;
+        Git(source, "init", "--template=", "-b", "main");
+        File.WriteAllText(Path.Combine(source, "blob"), "content");
+        var blob = Git(source, "hash-object", "-w", "blob");
+        foreach (var path in new[] { "Assets/one", "assets/two" })
+            Git(source, "-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", "100644," + blob + "," + path);
+        Git(source, "commit", "-m", "case collision");
+        var tree = Git(source, "ls-tree", "--name-only", "HEAD");
+        Assert.Contains("Assets", tree);
+        Assert.Contains("assets", tree);
+        var sha = Git(source, "rev-parse", "HEAD");
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            GitSourceCommand.PrepareAsync(source, "refs/heads/main", sha, scratch, "collision", default));
+        Assert.False(Directory.Exists(Path.Combine(scratch, "checkout-collision")));
+    }
+
+    [Fact]
+    public async Task AcceptsGitRefWithPlusBeforeCheckingLocalRoot()
+    {
+        using var output = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync(["source-prepare", "--repository", "https://github.com/a/b",
+            "--trusted-ref", "refs/heads/release+stable", "--sha", new string('a', 40), "--root", Path.Combine(root, "absent"),
+            "--checkout", "new", "--json"], output));
+        Assert.Contains("SourceUnavailable", output.ToString());
     }
 
     [Theory]

@@ -21,7 +21,7 @@ internal static class GitSourceCommand
         if (args is not ["source-prepare", "--repository", var url, "--trusted-ref", var reference,
                 "--sha", var sha, "--root", var root, "--checkout", var name]
             || !Repository(url) || !Path.IsPathFullyQualified(root)
-            || !Regex.IsMatch(reference, @"\Arefs/(heads|tags)/[A-Za-z0-9_./-]+\z")
+            || !(reference.StartsWith("refs/heads/", StringComparison.Ordinal) || reference.StartsWith("refs/tags/", StringComparison.Ordinal))
             || !Regex.IsMatch(sha, @"\A[0-9a-fA-F]{40}\z")
             || !Regex.IsMatch(name, @"\A[A-Za-z0-9_-]{1,80}\z"))
             return await Result(2, "InvalidSourceArguments");
@@ -71,6 +71,7 @@ internal static class GitSourceCommand
         await Git(stage, ct, "init", "--template=");
         await Git(stage, ct, "remote", "add", "origin", url);
         await Git(stage, ct, "fetch", "--no-tags", "--no-recurse-submodules", cache, trusted);
+        await CheckTreePaths(stage, sha, ct);
         await Git(stage, ct, "checkout", "--detach", sha);
         if ((await Git(stage, ct, "rev-parse", "HEAD")).TrimEnd() != sha) throw new InvalidDataException();
         await PopulateAsync(stage, url, ct);
@@ -88,20 +89,31 @@ internal static class GitSourceCommand
         foreach (var setting in settings.Split('\0', StringSplitOptions.RemoveEmptyEntries))
         {
             var parts = setting.Split('\n', 2);
-            if (parts.Length != 2 || !Regex.IsMatch(parts[0], @"\Asubmodule\.[a-zA-Z0-9_./-]+\.url\z")
+            if (parts.Length != 2 || !Regex.IsMatch(parts[0], @"\Asubmodule\.[\p{L}\p{M}\p{N} _./+-]+\.url\z")
                 || !Repository(parts[1])) throw new InvalidDataException();
             var pathKey = parts[0][..^3] + "path";
             var path = (await Git(stage, ct, "config", "-f", ".gitmodules", "--get", pathKey)).TrimEnd('\r', '\n');
-            if (!Regex.IsMatch(path, @"\A[A-Za-z0-9_-][A-Za-z0-9_./-]*\z")
+            if (!Regex.IsMatch(path, @"\A[\p{L}\p{N}_-][\p{L}\p{M}\p{N} _./+-]*\z")
                 || path.Split('/').Any(p => p is "" or "." or "..")) throw new InvalidDataException();
             await Git(stage, ct, "submodule", "update", "--checkout", "--", path);
             var module = Path.Combine(stage, path);
+            await CheckTreePaths(module, "HEAD", ct);
             if (File.Exists(Path.Combine(module, ".gitmodules"))) throw new InvalidDataException();
             await PullLfs(module, CloneUrl(parts[1]), ct);
         }
         var status = await Git(stage, ct, "submodule", "status", "--recursive");
         if (status.Split('\n', StringSplitOptions.RemoveEmptyEntries).Any(line => !line.StartsWith(' ')))
             throw new InvalidDataException();
+    }
+
+    static async Task CheckTreePaths(string directory, string revision, CancellationToken ct)
+    {
+        // Include directory entries: A/one and a/two would otherwise silently merge.
+        var tree = await Git(directory, ct, "ls-tree", "-r", "-t", "--name-only", "-z", revision);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in tree.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+            if (path.Contains('\uFFFD') || !paths.Add(path.Normalize()))
+                throw new InvalidDataException();
     }
 
     static async Task PullLfs(string directory, string url, CancellationToken ct)
@@ -121,6 +133,7 @@ internal static class GitSourceCommand
         var start = new ProcessStartInfo("git")
         {
             WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true
         };
         foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToArray())
