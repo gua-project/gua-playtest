@@ -112,8 +112,11 @@ public sealed class ScriptedExploreRuntimeTests
             : CliApplication.ExecuteAsync(args, output, deadline.Token);
         if (mode == "cancel-consumed")
         {
-            while (!File.Exists(pid + ".clicks") || (await File.ReadAllTextAsync(pid + ".clicks", deadline.Token)) != "1")
+            while (!File.Exists(pid + ".consumed"))
+            {
+                Assert.False(execution.IsCompleted, "Run ended before the controlled post-consumption cancellation");
                 await Task.Delay(5, deadline.Token);
+            }
             deadline.Cancel();
         }
         int exit = await execution;

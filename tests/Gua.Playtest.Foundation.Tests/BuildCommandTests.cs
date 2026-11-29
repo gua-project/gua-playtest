@@ -1,0 +1,142 @@
+using System.Text.Json;
+using Gua.Playtest.Cli;
+using Xunit;
+
+namespace Gua.Playtest.Foundation.Tests;
+
+public sealed class BuildCommandTests : IDisposable
+{
+    readonly string root = Directory.CreateTempSubdirectory().FullName;
+    public void Dispose() => Directory.Delete(root, true);
+
+    string Config(string windows, string unix, int seconds = 20)
+    {
+        var win = OperatingSystem.IsWindows();
+        if (win) File.WriteAllText(Path.Combine(root, "probe.cmd"), "@echo off\r\n" + windows);
+        var config = new
+        {
+            provider = "custom",
+            executable = win ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : "/bin/sh",
+            arguments = win ? new[] { "/d", "/c", "probe.cmd" } : ["-c", unix],
+            projectDirectory = root, stateDirectory = root, timeoutSeconds = seconds
+        };
+        var file = Path.Combine(root, "config.json");
+        File.WriteAllText(file, JsonSerializer.Serialize(config));
+        return file;
+    }
+
+    static async Task<(int Exit, string Code, JsonElement Details)> Build(string file, CancellationToken ct = default)
+    {
+        using var output = new StringWriter();
+        var exit = await CliApplication.ExecuteAsync(["build", "--config", file, "--json"], output, ct);
+        using var doc = JsonDocument.Parse(output.ToString());
+        return (exit, doc.RootElement.GetProperty("code").GetString()!, doc.RootElement.GetProperty("details").Clone());
+    }
+
+    [Fact]
+    public async Task CustomBuildReusesIntermediateAndKeepsSeparateAttempts()
+    {
+        var file = Config("if exist \"%GUA_BUILD_CACHE%\\item\" (echo warm) else (echo cold & echo data > \"%GUA_BUILD_CACHE%\\item\")",
+            "if test -f \"$GUA_BUILD_CACHE/item\"; then echo warm; else echo cold; touch \"$GUA_BUILD_CACHE/item\"; fi");
+        foreach (var expected in new[] { "cold", "warm" })
+        {
+            var result = await Build(file);
+            Assert.Equal((0, "BuildSucceeded"), (result.Exit, result.Code));
+            var log = Path.Combine(root, result.Details.GetProperty("attempt").GetString()!, "stdout.log");
+            Assert.Equal(expected, File.ReadAllText(log).Trim());
+        }
+    }
+
+    [Fact]
+    public async Task ReadsWindowsUtf8Bom()
+    {
+        var file = Config("exit /b 0", "exit 0");
+        File.WriteAllText(file, File.ReadAllText(file), new System.Text.UTF8Encoding(true));
+        Assert.Equal("BuildSucceeded", (await Build(file)).Code);
+    }
+
+    [Theory]
+    [InlineData("custom")]
+    [InlineData("godot-windows")]
+    public async Task RejectsTruncatedNativeArgumentsBeforeLaunch(string provider)
+    {
+        if (provider == "godot-windows" && !OperatingSystem.IsWindows()) return;
+        var file = Config("exit /b 0", "exit 0");
+        var config = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+        config["provider"] = provider;
+        if (provider == "custom") config["arguments"]!.AsArray().Add("before\0after");
+        else
+        {
+            File.WriteAllText(Path.Combine(root, "project.godot"), "");
+            config.Remove("arguments");
+            config["preset"] = "before\0after";
+        }
+        File.WriteAllText(file, config.ToJsonString());
+        var result = await Build(file);
+        Assert.Equal((2, "InvalidBuildConfig"), (result.Exit, result.Code));
+        Assert.Equal(JsonValueKind.Null, result.Details.GetProperty("attempt").ValueKind);
+    }
+
+    [Fact]
+    public async Task FailedBuildRetainsExitAndDiagnostics()
+    {
+        var result = await Build(Config("echo failed 1>&2 & exit /b 17", "echo failed >&2; exit 17"));
+        Assert.Equal((2, "BuildFailed"), (result.Exit, result.Code));
+        Assert.Equal(17, result.Details.GetProperty("processExit").GetInt32());
+        Assert.Equal("failed", File.ReadAllText(Path.Combine(root, result.Details.GetProperty("attempt").GetString()!, "stderr.log")).Trim());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopsActiveCommand(bool cancel)
+    {
+        // The grandchild reports its own PID, so this observes tree termination independently of its parent.
+        var marker = Path.Combine(root, "child.pid");
+        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
+        var probe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../Gua.Playtest.ProcessProbe/bin",
+            configuration, "net10.0", OperatingSystem.IsWindows() ? "Gua.Playtest.ProcessProbe.exe" : "Gua.Playtest.ProcessProbe"));
+        var file = Config($"\"{probe}\" build-child \"{marker}\"", $"\"{probe}\" build-child \"{marker}\"; exit 0", cancel ? 30 : 6);
+        using var stop = new CancellationTokenSource();
+        var task = Build(file, stop.Token);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        System.Diagnostics.Process? child = null;
+        try
+        {
+            while (!File.Exists(marker))
+            {
+                Assert.False(task.IsCompleted, "Build ended before its child reported readiness.");
+                await Task.Delay(20, limit.Token);
+            }
+            child = System.Diagnostics.Process.GetProcessById(int.Parse(File.ReadAllText(marker)));
+            if (cancel) stop.Cancel();
+            var result = await task.WaitAsync(limit.Token);
+            Assert.Equal(cancel ? (4, "BuildInterrupted") : (2, "BuildTimedOut"), (result.Exit, result.Code));
+            Assert.True(child.WaitForExit(1500), "The build returned while its child was still running.");
+        }
+        finally
+        {
+            stop.Cancel();
+            await task;
+            if (child is { HasExited: false })
+            {
+                child.Kill();
+                child.WaitForExit();
+            }
+            child?.Dispose();
+        }
+    }
+
+    [Fact]
+    public void GodotSelectsFixedExportInsteadOfCustomArguments()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        File.WriteAllText(Path.Combine(root, "project.godot"), "");
+        var config = new BuildConfig("godot-windows", "editor", root, root, 10, Preset: "Desktop");
+        var provider = new GodotWindowsBuildProvider();
+        Assert.Equal(new[] { "--headless", "--path", root, "--export-release", "Desktop", Path.Combine(root, "game.exe") },
+            provider.Arguments(config, root));
+        Assert.Throws<InvalidDataException>(() => provider.Arguments(config with { Arguments = ["override"] }, root));
+        Assert.False(provider.HasOutput(root));
+    }
+}

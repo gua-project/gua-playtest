@@ -4,6 +4,14 @@ using Gua.Testing;
 using Gua.Core;
 using Gua.Runtime;
 
+if (args is ["build-child", var marker])
+{
+    File.WriteAllText(marker + ".tmp", Environment.ProcessId.ToString());
+    File.Move(marker + ".tmp", marker);
+    await Task.Delay(TimeSpan.FromSeconds(60));
+    return 0;
+}
+
 if (args is ["capture-pool-pressure"])
 {
     using var host=new GuaRuntime(); host.BeginFrame("capture"); host.RegisterNode(new("start","button","Start",new(0,0,10,10))); host.EndFrame();
@@ -130,6 +138,8 @@ if (args is [var clickMode, var clickPid] && clickMode is "ui-click-host" or "ui
         if (host.TryConsumeAction(GuaActionType.Click, "start", out var click))
         {
             replayTiming?.Mark(50, unchecked((long)click.RequestId)); File.WriteAllText(clickPid + ".clicks", (++count).ToString());
+            // Publish consumption after closing the counter. Cancellation observers only check existence.
+            if (clickMode == "ui-click-host-no-result" && count == 1) File.WriteAllText(clickPid + ".consumed", "");
             if (clickMode is "ui-click-host" or "ui-click-host-private-event")
             { replayTiming?.Mark(51); host.BeginFrame("play"); host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10), Checked: true)); host.EndFrame(); replayTiming?.Mark(52); }
             // Controlled lost-completion fixture: consume exactly once but never
