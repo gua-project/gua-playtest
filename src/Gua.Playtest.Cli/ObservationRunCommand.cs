@@ -284,9 +284,9 @@ internal static class ObservationRunCommand
                     });
                 cleanup.Register(CleanupStage.ResourceRelease, explore.ReleaseAsync);
             }
-            var preparation = new HostPreparation(new(HostMode.Launch, PlayMode.Explore, endpoint, environment.BuildId, "2", environment.Profile,
+            var preparation = new DesktopDeploymentProvider(launcher, connector).CreatePreparation(new(HostMode.Launch, PlayMode.Explore, endpoint, environment.BuildId, "2", environment.Profile,
                 "real", singleClick && !scriptedExplore ? ["observe_v1", "guarded_dispatch_v1"] : ["observe_v1"], true, true, launch, Ms(limits.PrepareTimeoutMilliseconds), TimeSpan.FromMilliseconds(25), 100,
-                Ms(limits.CleanupTimeoutMilliseconds)), clock, launcher, connector, artifacts);
+                Ms(limits.CleanupTimeoutMilliseconds)), clock, artifacts);
             PreparedHost? prepared = null;
             var outcome = await RunExecutor.ExecuteAsync(run, clock, cleanup,
                 async (session, owned, cancel) => (prepared = await preparation.PrepareAsync(session, owned, null,

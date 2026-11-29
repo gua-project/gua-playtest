@@ -280,3 +280,19 @@ Keep #8 open: actual approved Unity/Godot host fixture attestation, subscription
 capture synchronization and guarded external play dispatch remain unverified.
 An installed engine alone is not a licensed engine run or FIX-007 evidence.
 Gua.Testing 1.2.0 の [公開 API](gua-bridge.md#action-boundary) があっても、接続先で送信時の検査が有効かは実際の経路で確認します。#7／#11／#15／#16 の統合では、ホストの識別、権限・時計・profile、fixture、初期条件、ホストで検査する送信を確認します。#9 は起動前にライフサイクルの証拠を保存します。AT-START-001..007、AT-GOAL-003、関連する AT-REPLAY の受け入れには、それぞれ独立した実行結果が必要です。
+
+## iOS 開発端末への配置
+
+Mac で使用する Xcode を active developer directory に設定し、対象 iPhone をペアリングして Developer Mode を有効にする。開発チームの署名と端末用プロビジョニングを持つ、信頼済みで変更されないローカルの実機用 .app を用意する。端末をロック解除し、Xcode で USB またはワイヤレス接続できること、対象アプリにローカルネットワークの利用を許可したことを確認する。端末の CoreDevice identifier（UUID）は `xcrun devicectl list devices` で確認する。[Apple の Xcode コマンド一覧](https://developer.apple.com/documentation/xcode/xcode-command-line-tool-reference)
+
+```sh
+gua-playtest deploy-ios --device <CoreDevice-UUID> --app /absolute/Game.app --bundle com.example.game --json
+```
+
+オプションは例の順で指定する。指定アプリの署名・識別子を codesign で検査し、devicectl で指定端末にインストールして起動する。インストールは同じアプリを更新しうる。署名、信頼、ペアリング、ネットワーク許可の変更は利用者が行う。DeviceAppLaunched はツールが起動成功を返した時点を示す。CLI は最大5分で中断し、Runtime への接続や Scenario の判定は行わない。端末指定や署名・接続・起動に失敗すると非ゼロで終了し、別端末への切替や再インストールは行わない。
+
+Windows の既存の observe-run / replay-run 等は DesktopDeploymentProvider を経由して従来の期限、実行ファイル照合、所有プロセス監視、Runtime 接続と cleanup を使う。iOS の Run を組み立てる呼び出し元は、同じ IDeploymentProvider の IosDeploymentProvider に承認済み IosDeviceDeployment と、端末 UUID と接続先の両方に対応する認証済みコネクタを渡す。CreatePreparation へビルド証明必須の Attach ポリシーを渡し、#8 の PrepareAsync を RunExecutor の Preparing で実行する。USB／無線は Xcode の端末管理用で、Runtime は別経路の認証付き LAN である。インストールと起動は各1回、未接続の再試行は既存の準備期限内で行う。接続後と初期観測取得時に game build ID を照合する。終了時は接続を解放し、端末のアプリは起動したままにする。
+
+端末 UUID ごとの予約は同じ Mac・ユーザーの Runner 間で共有する。単独 CLI は起動応答まで、Run は入力・接続などの解放確認まで保持する。競合時は Busy。別ユーザー・別 Mac・Xcode からの手動操作は排他の対象外である。Runner 異常終了、インストールまたは起動の失敗・中断（応答喪失を含む）、Run の解放未確認では予約が残る。対象 Runner の停止、端末上のインストール・実行状態と入力解放を確認してから、ユーザーの LocalApplicationData 配下の Gua.Playtest/device-reservations にある該当 UUID の .lock だけを手動で削除する。
+
+認証付き LAN の実装は [Playtest #72](https://github.com/gua-project/gua-playtest/issues/72)、開発用ビルドの実機検証は [Gua #202](https://github.com/gua-project/gua/issues/202)、正式 SDK の統合は [Gua #203](https://github.com/gua-project/gua/issues/203) に依存する。現時点で公開 CLI が iOS 上の Run を完走する経路はない。自動試験はツール引数、端末競合、キャンセル、誤ビルド・未接続時の停止と解放を代替コネクタで検証する。実機での署名、USB／無線、認証、初期観測は未検証。Android ADB は対象外。

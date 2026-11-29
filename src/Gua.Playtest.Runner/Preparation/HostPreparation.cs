@@ -41,9 +41,16 @@ public sealed class HostPreparation
     private bool diagnosticPreparationIncomplete;
     private int preparationInFlight;
     private Func<RunFailureException?>? initialLifecycleFailure;
+    private readonly IDeviceDeployment? device;
+    private IReservedDevice? reservation;
     public HostPreparation(PreparationPolicy policy, IClock clock, IProcessLauncher launcher,
         IPreparationConnector connector, IPreparationTrace trace)
+        : this(policy, clock, launcher, connector, trace, null) { }
+
+    internal HostPreparation(PreparationPolicy policy, IClock clock, IProcessLauncher launcher,
+        IPreparationConnector connector, IPreparationTrace trace, IDeviceDeployment? device)
     {
+        this.device = device;
         ArgumentNullException.ThrowIfNull(policy); ArgumentNullException.ThrowIfNull(clock);
         ArgumentNullException.ThrowIfNull(launcher); ArgumentNullException.ThrowIfNull(connector); ArgumentNullException.ThrowIfNull(trace);
         if (!Enum.IsDefined(policy.HostMode) || !Enum.IsDefined(policy.PlayMode) || policy.Endpoint is null || !policy.Endpoint.IsAbsoluteUri ||
@@ -115,14 +122,25 @@ public sealed class HostPreparation
                 ownershipClosed = true;
                 if (Volatile.Read(ref pendingReleases) != 0 || Volatile.Read(ref pendingAcquisitions) != 0 || Volatile.Read(ref pendingPreparationWork) != 0)
                     return ValueTask.FromResult(false);
-                ActiveEndpoints.Remove(key); return ValueTask.FromResult(true);
             }
+            if (reservation?.Release() == false) return ValueTask.FromResult(false);
+            lock (LeaseLock) ActiveEndpoints.Remove(key);
+            return ValueTask.FromResult(true);
         }, () => { lock (LeaseLock) ownershipClosed = true; }); }
         catch
         {
             // No host/provider work can have started before this initial registration.
             lock (LeaseLock) { ownershipClosed = true; ActiveEndpoints.Remove(key); }
             throw;
+        }
+        if (device is not null)
+        {
+            await Step(PreparationStage.Launch, preparationDeadline, async token =>
+            {
+                reservation = device.Reserve();
+                await reservation.InstallAndLaunchAsync(token).ConfigureAwait(false);
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
         }
         IOwnedProcess? process = null;
         if (policy.HostMode == HostMode.Launch)

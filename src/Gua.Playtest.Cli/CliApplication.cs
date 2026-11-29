@@ -40,6 +40,31 @@ public static class CliApplication
         return ExecuteCoreAsync(args, output, diagnostics, admission, cancellationToken, includeTimingDiagnostics);
     }
 
+    private static async Task<int> DeployIosAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken token)
+    {
+        string code;
+        var exit = 2;
+        if (args is not ["deploy-ios", "--device", var id, "--app", var app, "--bundle", var bundle] || !Guid.TryParseExact(id, "D", out var device))
+            code = "InvalidIosDeployment";
+        else if (!OperatingSystem.IsMacOS()) code = "MacXcodeRequired";
+        else
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            try
+            {
+                await new Runner.Preparation.IosDeviceDeployment(device, app, bundle).DeployAsync(timeout.Token);
+                return await CommandOutput.WriteAsync(output, diagnostics, json, "CommandSucceeded", "DeviceAppLaunched", 0);
+            }
+            catch (OperationCanceledException) { code = token.IsCancellationRequested ? "Cancelled" : "DeploymentTimeout"; exit = token.IsCancellationRequested ? 4 : 2; }
+            catch (Runner.Preparation.PreparationException exception) { code = exception.Code.ToString(); }
+            catch (ArgumentException) { code = "InvalidIosDeployment"; }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+            { code = "DeviceDeploymentFailed"; }
+        }
+        return await CommandOutput.WriteAsync(output, diagnostics, json, exit == 4 ? "Cancelled" : "Invalid", code, exit);
+    }
+
     static async Task<int> ExecuteCoreAsync(string[] args, TextWriter output, TextWriter diagnostics,
         Func<RunStartIdentity, CancellationToken, bool>? admission, CancellationToken cancellationToken, bool includeTimingDiagnostics = true)
     {
@@ -51,6 +76,7 @@ public static class CliApplication
         if (args is ["--help"] or [])
         {
             var help = "gua-playtest validate --allow-root <existing-directory> <json-or-yaml-file>\ngua-playtest validate --gua-schema <packaged-schema-name> <json-file>\ngua-playtest doctor --native\ngua-playtest plan create|accept (see docs/cli.md)\ngua-playtest report --allow-root <root> --trace <saved-trace-directory> [--output <new-html>]\ngua-playtest explore --allow-root <root> --scenario <file> --environment <file>\ngua-playtest replay --allow-root <root> --plan <file> --environment <file>\ngua-playtest dashboard --registry <file> --artifact-root <root> --allow-root <root> --port <1024..65535>\nUse --json for one final JSON document. Execution requires an approved runtime composition.";
+            help += "\ngua-playtest deploy-ios --device <CoreDevice-UUID> --app <absolute.app> --bundle <bundle-id> (macOS, install and launch only)";
             help += "\ngua-playtest build --config <local-json>";
             help += "\ngua-playtest source-prepare --repository <github-https-url.git> --trusted-ref <full-ref> --sha <commit> --root <private-directory> --checkout <name>";
             help += "\ngua-playtest headless [--connect --origin <https-origin> --project <id> --profiles <json> --state <private-directory>]";
@@ -63,6 +89,8 @@ public static class CliApplication
             await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "HelpShown", help }) : help);
             return 0;
         }
+        if (args.FirstOrDefault() == "deploy-ios")
+            return await DeployIosAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "build")
             return await BuildCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "source-prepare")
