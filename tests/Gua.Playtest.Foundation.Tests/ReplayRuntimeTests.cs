@@ -107,7 +107,7 @@ public sealed class ReplayRuntimeTests
         }
         if (mode == "cancel-after-send")
         {
-            while (!File.Exists(pid + ".clicks") || (await File.ReadAllTextAsync(pid + ".clicks")).Trim() != "1")
+            while (!File.Exists(pid + ".consumed"))
             {
                 Assert.False(execution.IsCompleted, "Run ended before the controlled post-send cancellation");
                 await Task.Delay(10, cancel.Token);
