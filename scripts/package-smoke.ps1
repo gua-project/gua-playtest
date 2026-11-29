@@ -91,6 +91,7 @@ function Assert-PackagedDashboard([string]$Command, [string]$Label) {
 }
 
 function Assert-OfflineCommands([string]$Command, [string]$Label) {
+    Assert-Cli $Command @('source-prepare') 2 'InvalidSourceArguments'
     Assert-Cli $Command @('--help') 0 'HelpShown'
     Assert-Cli $Command @('--version') 0 'VersionShown'
     $replayMissing = if ($IsWindows) { 'RuntimeArgumentsRequired' } else { 'WindowsRuntimeRequired' }

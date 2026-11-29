@@ -101,7 +101,7 @@ Gua.Testing 1.2.0 の API を使う経路でも、ホスト側で状態確認と
 gua-playtest headless --connect --origin https://cloud.example --project sample --profiles C:\Runner\profiles.json --state C:\Runner\state --json
 ```
 
-profiles.json はプロファイル ID から既存 CLI の引数配列への JSON オブジェクト。例えば `{"observe":["observe-run", ...]}` の `...` に、手元で動作確認した observe-run の全引数を JSON 文字列として指定する。observe-run、click-run、fixed-click-run、scripted-explore-run、replay-run を受け付ける。絶対パスを使い、プロファイル、参照先、状態ディレクトリは信頼するローカル管理者と実行ユーザーだけが変更できる場所に置く。変更の反映には再起動が必要。同じ Runner は再起動後も同じ状態ディレクトリを使用する。
+profiles.json はプロファイル ID から既存 CLI の引数配列への JSON オブジェクト。例えば `{"observe":["observe-run", ...]}` の `...` に、手元で動作確認した observe-run の全引数を JSON 文字列として指定する。observe-run、click-run、fixed-click-run、scripted-explore-run、replay-run、source-prepare を受け付ける。絶対パスを使い、プロファイル、参照先、状態ディレクトリは信頼するローカル管理者と実行ユーザーだけが変更できる場所に置く。変更の反映には再起動が必要。同じ Runner は再起動後も同じ状態ディレクトリを使用する。
 
 ### ジョブ API の暫定契約
 
@@ -116,3 +116,19 @@ Cloud のジョブキュー（gua-project/gua-cloud#14）との統合に向け�
 初回 heartbeat 成功後に最大1件を実行する。実行中は5秒間隔で更新し、HTTP 期限は5秒。更新失敗・取消・Ctrl+C は実行に中断を伝え、終了処理を待つ。通信エラー、429、5xx は2秒後に再取得する。資格情報欠落、認証拒否、未知の応答形式は終了2。Ctrl+C は終了4。結果の本体は従来の CLI がローカルに保存する。完了通知はキュー用であり、Run や Artifact のアップロードは別工程となる。
 
 状態はオリジンとプロジェクト単位で排他する。起動前にジョブ ID をディスクに予約し、終了後に当該 attempt の終了コードを保存する。応答喪失後の同一 attempt 再配信には保存値を返す。停止時に結果が未確定のジョブや別 attempt には AlreadyClaimed を返し、同じジョブの操作を再実行しない。手動復旧時は保存済み Run を調べてから新規ジョブの要否を判断する。状態の削除、複数端末にまたがる一意性、Cloud の再配信・リース裁定はローカル排他の保証外。
+
+## GitHub ソースの準備
+
+`source-prepare` はローカルで承認したブランチまたはタグを毎回 fetch し、そのコミットまたは祖先に限って指定の SHA を detached HEAD で展開する。先に Git と Git LFS を PATH に置き、GitHub 用の HTTPS 資格情報をローカル Git の credential helper に設定する。
+
+```powershell
+gua-playtest source-prepare --repository https://github.com/OWNER/REPO.git --trusted-ref refs/heads/main --sha <40桁のコミットSHA> --root C:\Runner\sources --checkout build-42 --json
+```
+
+`--root` には、リポジトリ外に用意した、実行ユーザー専用の既存ディレクトリを指定する。共有ディレクトリやリンクを経由するパスは使わない。Git の設定、credential helper、PATH、承認 ref を更新できる GitHub ユーザーを信頼する。URL は github.com の HTTPS に限定し、Git の対話入力は無効にする。承認 ref の署名や GitHub のブランチ保護設定の検査は対象外。
+
+成功すると終了 0 と `SourcePrepared` を返し、この例では `C:\Runner\sources\checkout-build-42` を作る。取得した Git オブジェクトをリポジトリ単位の bare キャッシュに保持する。同時に同じキャッシュを使う要求、既存の展開先、到達不能な SHA、fetch 失敗は終了 2。キャッシュからのオフライン実行は行わない。中断は終了 4。完了した展開先だけを後続処理に渡す。失敗・中断時には作業用の `pending-*`、`init-*` が残ることがある。Runner 停止後、管理者が不要な作業用ディレクトリ、使用済み checkout、キャッシュを削除できる。
+
+直接の submodule は親に記録された gitlink のコミットに固定する。解決後の URL に同じ GitHub 制限を適用する。入れ子の submodule、独自の `.lfsconfig` は対象外で終了 2。Git LFS は各リポジトリの通常の GitHub LFS エンドポイントから取得する。取得失敗やポインターのままのファイルは終了 2。Git コマンドの標準出力は各 1 Mi 文字までとし、超過時も展開先を公開しない。
+
+ヘッドレス Runner のプロファイルにも同じ引数配列を登録できる。リポジトリ、ref、SHA、展開先はローカルプロファイルで固定し、ジョブからはプロファイル ID だけを受け取る。取得結果を既存の完了通知で返す。ゲームのビルドや起動は別工程となる。
