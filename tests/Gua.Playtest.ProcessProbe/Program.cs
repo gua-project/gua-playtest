@@ -4,6 +4,14 @@ using Gua.Testing;
 using Gua.Core;
 using Gua.Runtime;
 
+if (args is ["build-child", var marker])
+{
+    File.WriteAllText(marker + ".tmp", Environment.ProcessId.ToString());
+    File.Move(marker + ".tmp", marker);
+    await Task.Delay(TimeSpan.FromSeconds(60));
+    return 0;
+}
+
 if (args is ["capture-pool-pressure"])
 {
     using var host=new GuaRuntime(); host.BeginFrame("capture"); host.RegisterNode(new("start","button","Start",new(0,0,10,10))); host.EndFrame();

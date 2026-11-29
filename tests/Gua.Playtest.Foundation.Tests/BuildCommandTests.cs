@@ -92,18 +92,23 @@ public sealed class BuildCommandTests : IDisposable
     public async Task StopsActiveCommand(bool cancel)
     {
         // The grandchild reports its own PID, so this observes tree termination independently of its parent.
-        var file = Config("powershell.exe -NoProfile -NonInteractive -Command \"[IO.File]::WriteAllText('child.tmp', [string]$PID); [IO.File]::Move('child.tmp', 'child.pid'); Start-Sleep 60\"",
-            "sh -c 'echo $$ > child.tmp; mv child.tmp child.pid; exec sleep 60'; exit 0", cancel ? 30 : 6);
+        var marker = Path.Combine(root, "child.pid");
+        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
+        var probe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../Gua.Playtest.ProcessProbe/bin",
+            configuration, "net10.0", OperatingSystem.IsWindows() ? "Gua.Playtest.ProcessProbe.exe" : "Gua.Playtest.ProcessProbe"));
+        var file = Config($"\"{probe}\" build-child \"{marker}\"", $"\"{probe}\" build-child \"{marker}\"; exit 0", cancel ? 30 : 6);
         using var stop = new CancellationTokenSource();
         var task = Build(file, stop.Token);
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var marker = Path.Combine(root, "child.pid");
-        int pid;
-        while (!File.Exists(marker) || !int.TryParse(File.ReadAllText(marker), out pid))
-            await Task.Delay(20, limit.Token);
-        using var child = System.Diagnostics.Process.GetProcessById(pid);
+        System.Diagnostics.Process? child = null;
         try
         {
+            while (!File.Exists(marker))
+            {
+                Assert.False(task.IsCompleted, "Build ended before its child reported readiness.");
+                await Task.Delay(20, limit.Token);
+            }
+            child = System.Diagnostics.Process.GetProcessById(int.Parse(File.ReadAllText(marker)));
             if (cancel) stop.Cancel();
             var result = await task.WaitAsync(limit.Token);
             Assert.Equal(cancel ? (4, "BuildInterrupted") : (2, "BuildTimedOut"), (result.Exit, result.Code));
@@ -111,11 +116,14 @@ public sealed class BuildCommandTests : IDisposable
         }
         finally
         {
-            if (!child.HasExited)
+            stop.Cancel();
+            await task;
+            if (child is { HasExited: false })
             {
                 child.Kill();
                 child.WaitForExit();
             }
+            child?.Dispose();
         }
     }
 
