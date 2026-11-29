@@ -101,7 +101,7 @@ Gua.Testing 1.2.0 の API を使う経路でも、ホスト側で状態確認と
 gua-playtest headless --connect --origin https://cloud.example --project sample --profiles C:\Runner\profiles.json --state C:\Runner\state --json
 ```
 
-profiles.json はプロファイル ID から既存 CLI の引数配列への JSON オブジェクト。例えば `{"observe":["observe-run", ...]}` の `...` に、手元で動作確認した observe-run の全引数を JSON 文字列として指定する。observe-run、click-run、fixed-click-run、scripted-explore-run、replay-run、source-prepare を受け付ける。絶対パスを使い、プロファイル、参照先、状態ディレクトリは信頼するローカル管理者と実行ユーザーだけが変更できる場所に置く。変更の反映には再起動が必要。同じ Runner は再起動後も同じ状態ディレクトリを使用する。
+profiles.json はプロファイル ID から既存 CLI の引数配列への JSON オブジェクト。例えば `{"observe":["observe-run", ...]}` の `...` に、手元で動作確認した observe-run の全引数を JSON 文字列として指定する。observe-run、click-run、fixed-click-run、scripted-explore-run、replay-run、source-prepare、build を受け付ける。絶対パスを使い、プロファイル、参照先、状態ディレクトリは信頼するローカル管理者と実行ユーザーだけが変更できる場所に置く。変更の反映には再起動が必要。同じ Runner は再起動後も同じ状態ディレクトリを使用する。
 
 ### ジョブ API の暫定契約
 
@@ -134,3 +134,42 @@ gua-playtest source-prepare --repository https://github.com/OWNER/REPO.git --tru
 直接の submodule は親に記録された gitlink のコミットに固定する。解決後の URL に同じ GitHub 制限を適用する。入れ子の submodule、独自の `.lfsconfig` は対象外で終了 2。Git LFS は各リポジトリの通常の GitHub LFS エンドポイントから取得する。取得失敗やポインターのままのファイルは終了 2。Git コマンドの標準出力は各 1 Mi 文字までとし、超過時も展開先を公開しない。
 
 ヘッドレス Runner のプロファイルにも同じ引数配列を登録できる。リポジトリ、ref、SHA、展開先はローカルプロファイルで固定し、ジョブからはプロファイル ID だけを受け取る。取得結果を既存の完了通知で返す。ゲームのビルドや起動は別工程となる。
+
+## ゲームのビルド
+
+`gua-playtest build --config C:\Runner\approved\build.json --json` はローカル設定を読み、ビルドを1回実行する。Windows のヘッドレス Runner では下記のプロファイルを登録できる。Cloud が指定できるのは登録済みの ID だけで、実行ファイル・引数・環境変数の追加は受け付けない。
+
+```json
+{"windows-build":["build","--config","C:\\Runner\\approved\\build.json"]}
+```
+
+Godot の Windows 用設定例。プロジェクトには同名の Windows Desktop エクスポートプリセットが必要で、エディタと同じ版の Windows 用 export templates をローカルに用意する。
+
+```json
+{
+  "provider": "godot-windows",
+  "executable": "C:\\Tools\\Godot\\godot.exe",
+  "projectDirectory": "C:\\Runner\\sources\\checkout-game",
+  "stateDirectory": "C:\\Runner\\build-state\\game",
+  "timeoutSeconds": 600,
+  "preset": "Windows Desktop"
+}
+```
+
+`custom` は `preset` を省き、`arguments` にローカルで承認した文字列配列を指定する。引数は一つずつそのまま渡す。作業ディレクトリは `projectDirectory`、標準入力は閉じる。コマンドは `GUA_BUILD_OUTPUT` に成果物を書き、必要な成果物の検証まで成功した場合に終了 0 を返すこと。バックグラウンドに子を残すコマンドは対象外。Godot 用 Provider は引数を固定し、終了 0 と新規出力の空でない `game.exe` を確認する。
+
+プロジェクトと状態ディレクトリは事前に作り、実行ファイルを含む3パスには絶対パスを使う。プロジェクトごとに専用の状態ディレクトリを共用し、ビルドを排他する。設定は毎回読み直すため、設定と実行ファイルは checkout 外のローカル管理者が承認した場所に置く。ビルドは実行ユーザーの環境と権限でプロジェクトのスクリプトも実行できる。信頼するソースを使用する。
+
+各試行は状態ディレクトリ直下の別々の `<attempt>/output` に出力する。`custom` は設定ファイルの SHA-256 ごとに保持する `GUA_BUILD_CACHE` に中間生成物を置ける。再利用できるかはコマンドがソースやツールチェーンを照合して決める。Godot は checkout 内のエディタのインポートキャッシュを使う。どちらも毎回プロセスを起動する。
+
+| 結果 | CLI 終了コード | 内容 |
+| --- | --- | --- |
+| BuildSucceeded | 0 | 出力を後続処理に渡せる |
+| BuildFailed | 2 | 子が非ゼロ終了、または Godot の出力が欠落 |
+| BuildTimedOut | 2 | 設定した実行期限（1〜86400秒）に到達 |
+| BuildInterrupted | 4 | 取消・Ctrl+C |
+| InvalidBuildArguments / InvalidBuildConfig / BuildUnavailable | 2 | 不正な引数・設定、排他取得失敗、起動・入出力失敗など |
+
+JSON の `details.attempt` でログの場所を特定できる。子の終了を通常観測した場合は `details.processExit` に元の終了コードを残す。標準出力と標準エラーは各試行の `stdout.log`・`stderr.log` に先頭各1 MiBまで保存する。秘密値を含み得るため状態ディレクトリは実行ユーザー専用とする。失敗・中断時の出力は不完全な状態で調査用に残る。期限・取消時は実行中のプロセスツリーを停止する。ヘッドレス完了通知には既存の CliExit を使い、ログや出力はローカルに保持する。
+
+初期対応は Windows x64 の Godot 4.7 stable（最小プロジェクトの release export と生成 EXE のヘッドレス起動）と Windows のカスタムコマンド。Unity Editor、他 OS での実ビルド、Cloud の実ジョブキューは未検証。

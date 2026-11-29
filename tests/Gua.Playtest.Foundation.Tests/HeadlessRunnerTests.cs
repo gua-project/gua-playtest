@@ -142,10 +142,12 @@ public sealed class HeadlessRunnerTests : IDisposable
         Assert.Equal(new[] { "CliExit0", "CliExit0", "ProfileRejected" }, outcomes);
     }
 
-    [Fact]
-    public async Task OverridesAndUnknownProfilesNeverDispatch()
+    [Theory]
+    [InlineData(",\"tls\":false")]
+    [InlineData(",\"command\":[\"build\",\"--config\",\"remote.json\"]")]
+    public async Task OverridesAndUnknownProfilesNeverDispatch(string extra)
     {
-        using var malformed = Client(_ => Claim(",\"tls\":false"));
+        using var malformed = Client(_ => Claim(extra));
         await Assert.ThrowsAsync<System.Text.Json.JsonException>(() =>
             Runner(malformed, (_, _) => throw new InvalidOperationException()).PollAsync(default));
         int completions = 0;

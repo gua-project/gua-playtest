@@ -56,3 +56,4 @@ PR/push CI は build、tests、実際に zip 展開した self-contained archive
 
 Windows の [ヘッドレス Runner](docs/cli.md#ヘッドレス-runnerwindows) は、明示的に接続した場合に承認済みローカルプロファイルのジョブを受信する。Cloud 側ジョブ API との統合は未検証。
 ローカルプロファイルまたは CLI で [GitHub ソースの準備](docs/cli.md#github-ソースの準備) を実行し、承認 ref に含まれるコミットを専用ディレクトリに展開できる。
+[ゲームのビルド](docs/cli.md#ゲームのビルド) では、承認済みローカル設定から Godot の Windows エクスポートまたはカスタムコマンドを実行できる。
