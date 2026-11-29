@@ -55,3 +55,4 @@ PR/push CI は build、tests、実際に zip 展開した self-contained archive
 [Plan adoption](docs/plan-adoption.md) は管理下の候補コピー、driver 発行の完走証明、保存後の照合と明示採用を定義する。
 
 Windows の [ヘッドレス Runner](docs/cli.md#ヘッドレス-runnerwindows) は、明示的に接続した場合に承認済みローカルプロファイルのジョブを受信する。Cloud 側ジョブ API との統合は未検証。
+ローカルプロファイルまたは CLI で [GitHub ソースの準備](docs/cli.md#github-ソースの準備) を実行し、承認 ref に含まれるコミットを専用ディレクトリに展開できる。
