@@ -10,10 +10,12 @@ public sealed class HeadlessRunnerTests : IDisposable
     readonly string state = Directory.CreateTempSubdirectory().FullName;
     public void Dispose() => Directory.Delete(state, true);
 
-    sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> send) : HttpMessageHandler
+    sealed class Handler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {
+        public Handler(Func<HttpRequestMessage, HttpResponseMessage> send)
+            : this((request, _) => Task.FromResult(send(request))) { }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
-            => Task.FromResult(send(request));
+            => send(request, ct);
     }
     static HttpClient Client(Func<string, HttpResponseMessage> handle) => new(new Handler(r =>
     {
@@ -85,13 +87,19 @@ public sealed class HeadlessRunnerTests : IDisposable
     {
         int beats = 0;
         bool cleaned = false;
-        using var client = Client(path =>
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var client = new HttpClient(new Handler(async (request, ct) =>
         {
+            Assert.Equal("Bearer marker", request.Headers.Authorization?.ToString());
+            var path = request.RequestUri!.AbsolutePath;
             if (path == "/claim") return Claim();
             Assert.EndsWith("/heartbeat", path);
-            return new(++beats <= 2 ? HttpStatusCode.NoContent : HttpStatusCode.Conflict);
-        });
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (++beats <= 2) return new(HttpStatusCode.NoContent);
+            // This case exercises revocation of an active job, even if its worker was slow to start.
+            await started.Task.WaitAsync(ct);
+            return new(HttpStatusCode.Conflict);
+        })) { BaseAddress = new Uri("https://cloud.test/") };
         var runner = Runner(client, async (_, ct) =>
         {
             started.SetResult();
@@ -99,8 +107,8 @@ public sealed class HeadlessRunnerTests : IDisposable
             finally { cleaned = true; }
             return 0;
         });
-        await runner.PollAsync(default, TimeSpan.FromMilliseconds(100));
-        Assert.True(started.Task.IsCompleted && cleaned);
+        await runner.PollAsync(timeout.Token, TimeSpan.Zero).WaitAsync(timeout.Token);
+        Assert.True(cleaned);
         Assert.Equal(3, beats);
     }
 
