@@ -219,7 +219,7 @@ internal static class ReplayRunCommand
             cleanup.Register(CleanupStage.InputRelease, connector.Pending.ReleaseAsync);
             var preparation = new DesktopDeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Replay, endpoint, environment.BuildId, "2", environment.Profile,
                 "real", ["observe_v1", "guarded_dispatch_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds), TimeSpan.FromMilliseconds(25), 100,
-                Ms(limits.CleanupTimeoutMilliseconds)), clock, artifacts);
+                Ms(limits.CleanupTimeoutMilliseconds)) { AttachedDeviceId = target.Profile?.Device }, clock, artifacts);
             var playback = new GuaGuardedClickReplay(() => connector.Connection?.Click ?? throw new InvalidOperationException("PreparedGuardRequired"),
                 () => target.Verify(launcher.Process), RecordClick, TimeSpan.FromMilliseconds(25));
             ReplayOutcome outcome;

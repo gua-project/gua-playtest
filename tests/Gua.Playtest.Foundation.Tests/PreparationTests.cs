@@ -368,6 +368,26 @@ public sealed class PreparationTests
         finally { root.Delete(true); }
     }
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AttachedDeviceRemainsReservedUntilInputReleaseIsConfirmed(bool confirmed)
+    {
+        var device = Guid.NewGuid();
+        var clock = new Clock();
+        var connection = new Connection { ReleaseConfirmed = confirmed };
+        var policy = Policy() with { AttachedDeviceId = device, Endpoint = new Uri($"wss://device:7777/{device}") };
+        try
+        {
+            var outcome = await Execute(new(policy, clock, new Launcher(), new Connector(connection), new Trace()), clock);
+            Assert.Equal(1, connection.Releases);
+            Assert.Equal(confirmed, outcome.PostProcessingComplete);
+            if (confirmed) { using var next = DeviceReservation.Acquire(device); }
+            else Assert.Equal(PreparationCode.Busy, Assert.Throws<PreparationException>(() => DeviceReservation.Acquire(device)).Code);
+        }
+        finally { File.Delete(Path.Combine(DeviceReservation.DirectoryPath, device + ".lock")); }
+    }
+
+    [Theory]
     [InlineData(HostMode.Attach, 0)]
     [InlineData(HostMode.Launch, 1)]
     public async Task ReplayUsesNoPlannerAndOnlyLaunchOwnsAProcess(HostMode mode, int expected)

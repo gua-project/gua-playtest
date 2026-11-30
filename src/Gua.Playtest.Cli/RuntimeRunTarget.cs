@@ -9,10 +9,10 @@ using Gua.Testing;
 
 namespace Gua.Playtest.Cli;
 
-/// <summary>Owns the locked executable or device reservation until Run finalization returns.</summary>
+/// <summary>Keeps local launch evidence and authenticated attach configuration for one Run.</summary>
 internal sealed class RuntimeRunTarget : IDisposable
 {
-    private readonly FileStream lease;
+    private readonly FileStream? imageLock;
     private int disposed;
     private readonly string? secret;
     internal Uri Endpoint { get; }
@@ -25,16 +25,15 @@ internal sealed class RuntimeRunTarget : IDisposable
     private RuntimeRunTarget(Uri endpoint, FileStream image, LaunchCommand launch, string hash)
     {
         Endpoint = endpoint;
-        lease = image;
+        imageLock = image;
         Launch = launch;
         BuildSetting = new("gameExecutableSha256", hash.ToLowerInvariant(), "locked-image-and-OS-listener-owner");
     }
 
-    private RuntimeRunTarget(RuntimeNetworkProfile profile, FileStream reservation, string key)
+    private RuntimeRunTarget(RuntimeNetworkProfile profile, string key)
     {
         Profile = profile;
         Endpoint = profile.Endpoint;
-        lease = reservation;
         secret = key;
         Network = new GuaNetworkBridgeEndpoint(Endpoint.AbsoluteUri, key);
         BuildSetting = new("gameBuildId", profile.Build, "authenticated-game-ui-marker");
@@ -54,15 +53,10 @@ internal sealed class RuntimeRunTarget : IDisposable
             var profile = await RuntimeNetworkCommand.LoadProfileAsync(path, token);
             if (profile.Endpoint != endpoint || profile.Build != environment.BuildId)
                 throw new InvalidDataException("InvalidRuntimeProfile");
-            var reservation = RuntimeNetworkCommand.ReserveDevice(profile.Device) ?? throw new InvalidDataException("DeviceBusy");
-            try
-            {
-                var bytes = OperatingSystem.IsMacOS() ? RuntimeKeychain.Read(profile.CredentialTarget)
-                    : CloudCredentialCommand.ReadSecretBytes(profile.CredentialTarget);
-                try { return new(profile, reservation, Encoding.ASCII.GetString(bytes)); }
-                finally { CryptographicOperations.ZeroMemory(bytes); }
-            }
-            catch { reservation.Dispose(); throw; }
+            var bytes = OperatingSystem.IsMacOS() ? RuntimeKeychain.Read(profile.CredentialTarget)
+                : CloudCredentialCommand.ReadSecretBytes(profile.CredentialTarget);
+            try { return new(profile, Encoding.ASCII.GetString(bytes)); }
+            finally { CryptographicOperations.ZeroMemory(bytes); }
         }
 
         var executable = StaticPathAuthority.File(One("--executable"), roots, "RuntimeExecutableOutsideRoots");
@@ -107,6 +101,6 @@ internal sealed class RuntimeRunTarget : IDisposable
     public void Dispose()
     {
         Interlocked.Exchange(ref disposed, 1);
-        lease.Dispose();
+        imageLock?.Dispose();
     }
 }

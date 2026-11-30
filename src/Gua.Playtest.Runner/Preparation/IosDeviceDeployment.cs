@@ -12,8 +12,7 @@ public sealed class IosDeviceDeployment : IDeviceDeployment
     private readonly Func<string, string[], CancellationToken, Task> run;
 
     public IosDeviceDeployment(Guid device, string app, string bundle)
-        : this(device, app, bundle, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Gua.Playtest", "device-reservations"), RunToolAsync)
+        : this(device, app, bundle, DeviceReservation.DirectoryPath, RunToolAsync)
     {
         if (!OperatingSystem.IsMacOS()) throw new PlatformNotSupportedException("MacXcodeRequired");
     }
@@ -34,24 +33,16 @@ public sealed class IosDeviceDeployment : IDeviceDeployment
     IReservedDevice IDeviceDeployment.Reserve() => Reserve();
 
 
-    internal IReservedDevice Reserve()
-    {
-        Directory.CreateDirectory(reservations);
-        var path = Path.Combine(reservations, Id.ToString("D") + ".lock");
-        try { using var marker = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None); }
-        catch (IOException) when (File.Exists(path))
-        { throw new PreparationException(PreparationStage.Ownership, PreparationCode.Busy); }
-        return new Reservation(this, path);
-    }
+    internal IReservedDevice Reserve() => new Reservation(this, DeviceReservation.Acquire(Id, reservations));
 
-    private sealed class Reservation(IosDeviceDeployment device, string path) : IReservedDevice
+    private sealed class Reservation(IosDeviceDeployment device, DeviceReservation marker) : IReservedDevice
     {
         private bool uncertain;
 
         public bool Release()
         {
             if (uncertain) return false;
-            File.Delete(path);
+            marker.Dispose();
             return true;
         }
 

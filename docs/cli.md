@@ -205,7 +205,7 @@ WS では共有キーと操作内容を盗聴・改ざんできるため、信�
 Windows または macOS で Gua 1.3.0 の開発用ゲームを前面に置き、上記の手順で共有キーを登録する。
 Environment の `connection.endpoint` と `buildId` はローカルプロファイルの `endpoint` と `build` に合わせる。
 `connection.credential` は省略する。Run は端末を予約し、観測と guarded dispatch の接続ごとに SDK で認証する。
-ゲームの起動・終了は端末側で行う。プロファイル、入力、出力先は明示した許可ルートの配下に置く。
+接続解放を確認できない場合や Runner が異常終了した場合は端末予約が残る。復旧前に [端末予約の確認手順](preparation.md#ios-開発端末への配置) に従う。ゲームの起動・終了は端末側で行う。プロファイル、入力、出力先は明示した許可ルートの配下に置く。
 
 ```text
 click-run --network-profile <local.json> --scenario <scenario.json> --environment <environment.json> --target-id play --allow-root <root> --output-root <runs> --json

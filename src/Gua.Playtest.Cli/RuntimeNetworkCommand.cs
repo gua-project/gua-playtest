@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Gua.Playtest.GuaIntegration;
+using Gua.Playtest.Runner.Preparation;
 
 namespace Gua.Playtest.Cli;
 
@@ -45,14 +46,14 @@ internal static class RuntimeNetworkCommand
                 finally { CryptographicOperations.ZeroMemory(buffer); }
             }
 
-            using var lease = ReserveDevice(profile.Device);
-            if (lease is null) return await Result(2, "DeviceBusy");
+            using var lease = DeviceReservation.Acquire(profile.Device);
 
             var key = OperatingSystem.IsMacOS() ? RuntimeKeychain.Read(profile.CredentialTarget) : CloudCredentialCommand.ReadSecretBytes(profile.CredentialTarget);
             try { await RuntimeNetworkObservation.ObserveAsync(profile, key, ct); }
             finally { CryptographicOperations.ZeroMemory(key); }
             return await Result(0, "RuntimeBuildObserved");
         }
+        catch (PreparationException ex) when (ex.Code == PreparationCode.Busy) { return await Result(2, "DeviceBusy"); }
         catch (OperationCanceledException) { return ct.IsCancellationRequested ? await Result(4, "Interrupted") : await Result(2, "RuntimeTimeout"); }
         catch (InvalidDataException ex) when (ex.Message == "RuntimeBuildMismatch") { return await Result(2, "RuntimeBuildMismatch"); }
         catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException or UnauthorizedAccessException or
@@ -70,12 +71,4 @@ internal static class RuntimeNetworkCommand
         return new RuntimeNetworkProfile(settings.Device, settings.Endpoint, settings.TrustedIsolatedLan, settings.Build);
     }
 
-    internal static FileStream? ReserveDevice(Guid device)
-    {
-        var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Gua.Playtest", "device-reservations");
-        Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, device.ToString("D") + ".lock");
-        try { return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose); }
-        catch (IOException) when (File.Exists(path)) { return null; }
-    }
 }
