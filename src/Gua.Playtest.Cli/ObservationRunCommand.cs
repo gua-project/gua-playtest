@@ -404,7 +404,7 @@ internal static class ObservationRunCommand
             !environment.Permissions.Reads.Any(allowed => JsonNode.DeepEquals(allowed, read))))
             throw new InvalidDataException("ObservationOnlyCapabilityUnavailable");
     }
-    private static Dictionary<string, List<string>> Parse(string[] args, bool singleClick, bool sequence)
+    internal static Dictionary<string, List<string>> Parse(string[] args, bool singleClick, bool sequence)
     {
         var allowed = new List<string> { "--network-profile", "--allow-root", "--scenario", "--environment", "--executable", "--executable-sha256", "--working-directory", "--output-root", "--argument", "--child-env" };
         if (singleClick) allowed.Add("--target-id");

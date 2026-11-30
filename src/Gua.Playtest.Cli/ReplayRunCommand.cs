@@ -295,7 +295,7 @@ internal static class ReplayRunCommand
         "RuntimeStorageUnavailable", "ObservationOnlyCapabilityUnavailable", "RuntimeArgumentsInvalid", "RunAdmissionRejected", "RunAdmissionFailed",
         "ReplayLaneUnsupported", "ReplayInputChanged", "ManagedPlanRequired", "ReplayCandidateNotAccepted"
     };
-    private static Dictionary<string, List<string>> Parse(string[] args)
+    internal static Dictionary<string, List<string>> Parse(string[] args)
     {
         var allowed = new List<string> { "--network-profile", "--allow-root", "--plan", "--managed-root", "--allow-candidate", "--environment", "--executable", "--executable-sha256", "--working-directory", "--output-root", "--argument", "--child-env" };
         if (args.Length > 256) throw new InvalidDataException("RuntimeArgumentsRequired");

@@ -10,6 +10,25 @@ public sealed class PipelineTests : IDisposable
     public void Dispose() => Directory.Delete(root, true);
 
     [Theory]
+    [InlineData("observe-run", "--working-directory", false)]
+    [InlineData("click-run", "--executable", false)]
+    [InlineData("replay-run", "--network-profile", false)]
+    [InlineData("observe-run", "--working-directory", true)]
+    [InlineData("replay-run", "--executable", true)]
+    public async Task OnlyRunOptionsCanOverrideTheBuiltTarget(string command, string name, bool overwrite)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var run = new List<string> { command };
+        if (command == "replay-run") run.Add("--allow-candidate");
+        run.AddRange(overwrite ? [name, "override"] : ["--argument", name]);
+        var profile = Path.Combine(root, "profile.json");
+        File.WriteAllText(profile, JsonSerializer.Serialize(new { mode = "build-test", buildConfig = Path.Combine(root, "missing.json"),
+            product = "game.exe", run }));
+        using var output = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync(["pipeline", "--config", profile, "--json"], output));
+        Assert.Contains(overwrite ? "PipelineProfileInvalid" : "PipelineBuildFailed", output.ToString());
+    }
+    [Theory]
     [InlineData(17, "PipelineBuildFailed")]
     [InlineData(0, "PipelineProductInvalid")]
     public async Task FailedOrEmptyBuildNeverUsesAnOlderProduct(int buildExit, string expected)

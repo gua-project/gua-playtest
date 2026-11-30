@@ -119,10 +119,14 @@ internal static class PipelineCommand
             || profile.Product.Split('/', '\\').Any(part => part is "" or "." or "..")) return false;
         if (profile.Source is { } source && (source.Repository is null || source.Sha is null || source.TrustedRef is null
             || !Path.IsPathFullyQualified(source.Root ?? ""))) return false;
+        var command = profile.Run[0];
+        var options = command == "replay-run" ? ReplayRunCommand.Parse(profile.Run)
+            : ObservationRunCommand.Parse(profile.Run, singleClick: command != "observe-run", sequence: command == "fixed-click-run");
         if (profile.Ios is { } device)
             return OperatingSystem.IsMacOS() && profile.Mode == "build-deploy-test" && device.Device != Guid.Empty
                 && !string.IsNullOrWhiteSpace(device.Bundle) && profile.Product.EndsWith(".app", StringComparison.OrdinalIgnoreCase)
-                && profile.Run[0] is ("observe-run" or "click-run" or "replay-run") && profile.Run.Contains("--network-profile");
-        return OperatingSystem.IsWindows() && !profile.Run.Any(a => a is "--network-profile" or "--executable" or "--working-directory");
+                && profile.Run[0] is ("observe-run" or "click-run" or "replay-run") && options.ContainsKey("--network-profile");
+        return OperatingSystem.IsWindows() && !options.ContainsKey("--network-profile")
+            && !options.ContainsKey("--executable") && !options.ContainsKey("--working-directory");
     }
 }
