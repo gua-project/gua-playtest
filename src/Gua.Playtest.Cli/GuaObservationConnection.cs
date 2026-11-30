@@ -52,7 +52,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IRunObs
         : this(endpoint, build, profile, clock, success, failure, maxNodes, maxBytes, timeout, verifyOwner, recordCapture, enableClick, precondition, false) { }
     internal GuaObservationConnection(Uri endpoint, string build, string profile, IClock clock,
         PreparedCondition? success, PreparedCondition? failure, int maxNodes, int maxBytes, TimeSpan timeout, Action verifyOwner,
-        Action<BridgeReadCollection, HostIdentity> recordCapture, bool enableClick, PreparedCondition? precondition, bool scopedSnapshots)
+        Action<BridgeReadCollection, HostIdentity> recordCapture, bool enableClick, PreparedCondition? precondition, bool scopedSnapshots, GuaNetworkBridgeEndpoint? network = null, RuntimeNetworkProfile? networkProfile = null)
     {
         this.build = build; this.profile = profile; this.clock = clock; this.success = success; this.failure = failure;
         this.verifyOwner = verifyOwner;
@@ -61,7 +61,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IRunObs
         this.precondition = precondition;
         this.scopedSnapshots = scopedSnapshots;
         if (scopedSnapshots && enableClick) throw new ArgumentException("ScopedSnapshotCannotOwnClick");
-        createObservations = () => new(endpoint.AbsoluteUri, Enum.Parse<GuaObservationProfile>(profile), timeout, maxNodes, maxBytes);
+        createObservations = () => new(endpoint.AbsoluteUri, Enum.Parse<GuaObservationProfile>(profile), timeout, maxNodes, maxBytes, network, networkProfile);
         if (!scopedSnapshots) currentObservations = createObservations();
     }
     public ValueTask<HostIdentity> IdentifyAsync(CancellationToken token) => new(Task.Run(() =>

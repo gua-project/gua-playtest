@@ -24,12 +24,7 @@ internal static class RuntimeNetworkCommand
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS()) return await Result(2, "RuntimeKeyStoreUnavailable");
         try
         {
-            using var input = File.OpenRead(file);
-            if (input.Length > 4096) return await Result(2, "InvalidRuntimeProfile");
-            var bytes = new byte[(int)input.Length];
-            await input.ReadExactlyAsync(bytes, ct);
-            var settings = JsonSerializer.Deserialize<Profile>(bytes, Json) ?? throw new JsonException();
-            var profile = new RuntimeNetworkProfile(settings.Device, settings.Endpoint, settings.TrustedIsolatedLan, settings.Build);
+            var profile = await LoadProfileAsync(file, ct);
             if (action == "store-key")
             {
                 var buffer = new byte[67];
@@ -50,9 +45,7 @@ internal static class RuntimeNetworkCommand
                 finally { CryptographicOperations.ZeroMemory(buffer); }
             }
 
-            var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Gua.Playtest", "device-reservations");
-            Directory.CreateDirectory(directory);
-            using var lease = ReserveDevice(directory, profile.Device);
+            using var lease = ReserveDevice(profile.Device);
             if (lease is null) return await Result(2, "DeviceBusy");
 
             var key = OperatingSystem.IsMacOS() ? RuntimeKeychain.Read(profile.CredentialTarget) : CloudCredentialCommand.ReadSecretBytes(profile.CredentialTarget);
@@ -67,8 +60,20 @@ internal static class RuntimeNetworkCommand
         { return await Result(2, "RuntimeNetworkUnavailable"); }
     }
 
-    private static FileStream? ReserveDevice(string directory, Guid device)
+    internal static async Task<RuntimeNetworkProfile> LoadProfileAsync(string file, CancellationToken ct)
     {
+        using var input = File.OpenRead(file);
+        if (input.Length > 4096) throw new InvalidDataException("InvalidRuntimeProfile");
+        var bytes = new byte[(int)input.Length];
+        await input.ReadExactlyAsync(bytes, ct);
+        var settings = JsonSerializer.Deserialize<Profile>(bytes, Json) ?? throw new JsonException();
+        return new RuntimeNetworkProfile(settings.Device, settings.Endpoint, settings.TrustedIsolatedLan, settings.Build);
+    }
+
+    internal static FileStream? ReserveDevice(Guid device)
+    {
+        var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Gua.Playtest", "device-reservations");
+        Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, device.ToString("D") + ".lock");
         try { return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose); }
         catch (IOException) when (File.Exists(path)) { return null; }

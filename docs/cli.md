@@ -199,5 +199,20 @@ Windows または macOS から、起動済みの開発用ゲームの UI ツリ�
 WSS は OS の証明書信頼とホスト名照合を使う。リダイレクトは拒否する。
 WS では共有キーと操作内容を盗聴・改ざんできるため、信頼済み隔離 LAN に限り
 `trustedIsolatedLan` を `true` に設定する。Cloud の設定や資格情報は使わない。
-公開 SDK 1.2.0 の guarded dispatch と Recording が使う独立した接続には LAN 認証 API がない。
-LAN 上の Scenario/Replay、iOS 実機、正式 SDK による受入、Android は未検証。
+
+### 起動済みゲームの Scenario と Replay
+
+Windows または macOS で Gua 1.3.0 の開発用ゲームを前面に置き、上記の手順で共有キーを登録する。
+Environment の `connection.endpoint` と `buildId` はローカルプロファイルの `endpoint` と `build` に合わせる。
+`connection.credential` は省略する。Run は端末を予約し、観測と guarded dispatch の接続ごとに SDK で認証する。
+ゲームの起動・終了は端末側で行う。プロファイル、入力、出力先は明示した許可ルートの配下に置く。
+
+```text
+click-run --network-profile <local.json> --scenario <scenario.json> --environment <environment.json> --target-id play --allow-root <root> --output-root <runs> --json
+plan create --managed-root <plans> --allow-root <root> --scenario <scenario.json> --recording <saved-recording.json> --timing conditionSynchronized --json
+replay-run --network-profile <local.json> --managed-root <plans> --plan <candidate-plan.json> --allow-candidate --environment <environment.json> --allow-root <root> --output-root <runs> --json
+```
+
+Replay 前にゲームを承認済みの初期状態へ戻す。`observe-run` でも同じプロファイルを利用できる。
+Scenario・Plan・入力権限の制限、Run 結果と Trace の保存規則は各コマンドと共通。
+開発端末への自動インストール、Android、一般操作列の Replay はこの CLI の対象外。

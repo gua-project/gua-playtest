@@ -87,6 +87,7 @@ public static class CliApplication
             help += "\ngua-playtest fixed-click-run (Windows Player launch options) --target-id <id> ... (ordered guarded clicks; see docs/guild-herb.md)";
             help += "\ngua-playtest scripted-explore-run (explicit Windows launch options) --target-id <ui-id> (Player-only scripted Planner/Explore; see docs/scripted-explore-runtime.md)";
               help += "\ngua-playtest replay-run --managed-root <private-root> --plan <managed-plan.json> --environment <file> (explicit Windows launch options; one conditionSynchronized click; --allow-candidate required before adoption; see docs/replay-runtime.md)";
+            help += "\nobserve-run, click-run and replay-run accept --network-profile <local-json> for authenticated Windows/macOS LAN attach in place of executable/working-directory options.";
             await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "HelpShown", help }) : help);
             return 0;
         }
@@ -105,7 +106,7 @@ public static class CliApplication
                 CloudCredentialCommand.ReadStandardInputAsync);
         if (args is ["--version"])
         {
-            await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "VersionShown", version = "0.1.0-dev", guaVersion = "1.2.0" }) : "0.1.0-dev (Gua packages 1.2.0)");
+            await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "VersionShown", version = "0.1.0-dev", guaVersion = "1.3.0" }) : "0.1.0-dev (Gua packages 1.3.0)");
             return 0;
         }
         if (args.FirstOrDefault() == "dashboard")

@@ -34,14 +34,24 @@ public sealed class BridgeObservations : IDisposable
     private int interrupted;
     private readonly object gate = new();
 
+    private readonly RuntimeNetworkProfile? networkProfile;
+
     public BridgeObservations(string endpoint, GuaObservationProfile profile, TimeSpan requestTimeout,
         int maxNodes, int maxBytes)
+        : this(endpoint, profile, requestTimeout, maxNodes, maxBytes, null, null) { }
+
+    public BridgeObservations(string endpoint, GuaObservationProfile profile, TimeSpan requestTimeout,
+        int maxNodes, int maxBytes, GuaNetworkBridgeEndpoint? network, RuntimeNetworkProfile? networkProfile)
     {
         if (profile is not (GuaObservationProfile.Debug or GuaObservationProfile.Player) ||
             requestTimeout <= TimeSpan.Zero || maxNodes <= 0 || maxBytes <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxNodes));
         this.profile = profile; this.maxNodes = maxNodes; this.maxBytes = maxBytes;
-        context = new GuaWebSocketContext(endpoint, requestTimeout);
+        if ((network is null) != (networkProfile is null) ||
+            network is not null && (network.Address != networkProfile!.Endpoint || network.Address != new Uri(endpoint)))
+            throw new ArgumentException("RuntimeNetworkEndpointMismatch");
+        this.networkProfile = networkProfile;
+        context = network is null ? new GuaWebSocketContext(endpoint, requestTimeout) : new GuaWebSocketContext(network, requestTimeout);
     }
 
     /// <summary>Explicitly establishes a new snapshot/cursor boundary. Lost history is never
@@ -127,7 +137,7 @@ public sealed class BridgeObservations : IDisposable
         lock (gate)
         {
             var identity = Identify();
-            return new(context, profile, identity.SourceId);
+            return new(context, profile, identity.SourceId, networkProfile);
         }
     }
 
@@ -146,6 +156,11 @@ public sealed class BridgeObservations : IDisposable
         {
             ObjectDisposedException.ThrowIf(disposed || Volatile.Read(ref interrupted) != 0, this);
             ObservationCallDiagnostics.Call("get-version", context.GetVersion).EnsureCompatible("2", 1, ["observe_v1"]);
+            if (networkProfile is not null)
+            {
+                using var tree = JsonDocument.Parse(context.GetUiTreeJson());
+                RuntimeNetworkObservation.ConfirmBuild(tree.RootElement, networkProfile, default);
+            }
             var snapshot = ParseTransport(ObservationCallDiagnostics.Call("observe-snapshot", context.GetObserveSnapshotJson)).GetProperty("document");
             var status = ObservationCallDiagnostics.Call("context-status", context.GetContextStatus);
             var epoch = snapshot.GetProperty("sessionEpoch").GetUInt64();

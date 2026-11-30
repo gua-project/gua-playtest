@@ -20,8 +20,10 @@ public sealed class GuardedUiClick : IDisposable
     private GuaRemoteDispatchAttempt? attempt;
     private GuardedUiReceipt? receipt;
     private bool disposed;
-    internal GuardedUiClick(GuaWebSocketContext observation, GuaObservationProfile profile, string sourceId)
+    private readonly RuntimeNetworkProfile? networkProfile;
+    internal GuardedUiClick(GuaWebSocketContext observation, GuaObservationProfile profile, string sourceId, RuntimeNetworkProfile? networkProfile = null)
     {
+        this.networkProfile = networkProfile;
         this.observation = observation; this.profile = profile;
         // Public factory verifies guarded_dispatch_v1 and source identity on both connections.
         dispatch = observation.CreateGuardedDispatchSession(sourceId);
@@ -64,6 +66,7 @@ public sealed class GuardedUiClick : IDisposable
             if (!GuaDistribution.ValidateJson("ui-tree.schema.json", tree.RootElement.GetRawText()) ||
                 !BridgeSelectors.UiMatchesTree(selector, tree.RootElement, matches.Matches.Select(x => x.Id)))
                 return receipt = receipt with { Reason = "target-unconfirmed" };
+            if (networkProfile is not null) RuntimeNetworkObservation.ConfirmBuild(tree.RootElement, networkProfile, token);
             var after = observation.GetContextStatus();
             var revision = tree.RootElement.GetProperty("revision").GetUInt64();
             if (revision != status.Revision || after.Revision != revision || status.SessionEpoch != after.SessionEpoch ||

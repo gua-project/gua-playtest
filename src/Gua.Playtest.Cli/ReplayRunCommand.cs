@@ -71,7 +71,9 @@ internal static class ReplayRunCommand
         try
         {
             token.ThrowIfCancellationRequested();
-            if (!OperatingSystem.IsWindows()) throw new InvalidDataException("WindowsRuntimeRequired");
+
+            if (!OperatingSystem.IsWindows() && !(OperatingSystem.IsMacOS() && args.Contains("--network-profile", StringComparer.Ordinal)))
+                throw new InvalidDataException("WindowsRuntimeRequired");
             var options = Parse(args);
             string One(string name) => options.TryGetValue(name, out var values) && values.Count == 1 ? values[0] : throw new InvalidDataException("RuntimeArgumentsRequired");
             var roots = options.GetValueOrDefault("--allow-root") ?? throw new InvalidDataException("RuntimeArgumentsRequired");
@@ -98,35 +100,15 @@ internal static class ReplayRunCommand
             using var scenarioLock = LockInput(scenarioFile);
             using var recordingLock = LockInput(recordingFile);
             PackageCompatibility.CheckNative();
-            var redactor = new PersistenceRedactor([], ["password", "token", "authorization", "secretValue"]);
+            var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
+            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, environment.Profile == "Player", token);
+            var redactor = target.CreateRedactor();
             if (!File.Exists(Path.Combine(managedRoot, ".plan-authority"))) throw new InvalidDataException("ManagedPlanRequired");
             var manager = new PlanManager(managedRoot, redactor);
             bool accepted = await manager.IsAcceptedAsync(planPath, token);
             if (!accepted && !options.ContainsKey("--allow-candidate")) throw new InvalidDataException("ReplayCandidateNotAccepted");
             var driverName = "guarded-ui-replay";
-            var executable = StaticPathAuthority.File(One("--executable"), roots, "RuntimeExecutableOutsideRoots");
-            var working = StaticPathAuthority.Directory(One("--working-directory"), roots, "RuntimeWorkingDirectoryOutsideRoots");
-            var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
-            var hash = One("--executable-sha256");
-            if (hash.Length != 64 || hash.Any(c => !char.IsAsciiHexDigit(c)) || environment.BuildId != "sha256-" + hash.ToLowerInvariant())
-                throw new InvalidDataException("RuntimeBuildIdentityInvalid");
-            // Keep the image locked against replacement/write for the entire owned Run on Windows.
-            using var image = new FileStream(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (Convert.ToHexStringLower(await SHA256.HashDataAsync(image, token)) != hash.ToLowerInvariant())
-                throw new InvalidDataException("RuntimeBuildHashMismatch");
-            var endpoint = new Uri(environment.Connection.Endpoint, UriKind.Absolute);
-            if (endpoint.Scheme != "ws" || endpoint.Host != "127.0.0.1" || endpoint.AbsolutePath != "/" ||
-                endpoint.Port <= 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || endpoint.UserInfo.Length != 0)
-                throw new InvalidDataException("WindowsLoopbackRequired");
-            var child = ChildEnvironment(endpoint.Port, environment.Profile);
-            foreach (var binding in options.GetValueOrDefault("--child-env") ?? [])
-            {
-                var split = binding.IndexOf('=');
-                if (split <= 0 || binding[..split] is not ("APPDATA" or "FACTORY_SAVE_DIR") || child.ContainsKey(binding[..split]))
-                    throw new InvalidDataException("RuntimeChildEnvironmentInvalid");
-                child.Add(binding[..split], StaticPathAuthority.Directory(binding[(split + 1)..], roots, "RuntimeSaveOutsideRoots"));
-            }
-            var launch = new LaunchCommand(executable, working, options.GetValueOrDefault("--argument") ?? [], child);
+            var endpoint = target.Endpoint;
             var effective = EffectiveExecution.Resolve(scenario, environment);
             var limits = effective.Limits;
             TimeSpan Ms(long value) => TimeSpan.FromMilliseconds(value);
@@ -154,7 +136,7 @@ internal static class ReplayRunCommand
             // Inherited host environment is deliberately not read/persisted (and is not sandboxed).
             var environmentCopy = redactor.RedactDocument(JsonSerializer.SerializeToElement(environmentFile.CopyJson()), artifactLimits);
             var environmentCopyHash = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(environmentCopy)));
-            var runtimeConfiguration = ObservationRunCommand.EffectiveConfiguration(environmentCopyHash, limits, launch, hash, redactor, artifactLimits);
+            var runtimeConfiguration = target.Configuration(environmentCopyHash, limits, redactor, artifactLimits);
             var configuration = JsonNode.Parse(runtimeConfiguration.GetRawText())!.AsObject();
             configuration["driver"] = driverName; configuration["planSha256"] = replay.PlanSha256; configuration["recordingSha256"] = replay.RecordingSha256;
             runtimeConfiguration = JsonSerializer.SerializeToElement(configuration);
@@ -163,10 +145,10 @@ internal static class ReplayRunCommand
             RunAdmission.Require(admission, store.RunId, identity, environmentFile.Sha256, token);
             var metadata = new RunArtifactMetadata(environment.Profile.ToLowerInvariant(),
                 [new("driver", driverName, "explicit-command"), new("clock", "real", "explicit-command"),
-                    new("gameExecutableSha256", hash.ToLowerInvariant(), "locked-image-and-OS-listener-owner"),
+                    target.BuildSetting,
                     new("effectiveEnvironmentSha256", runtimeHash, "explicit-runtime-configuration"),
                     new("maxDurationMilliseconds", limits.MaxDurationMilliseconds.ToString(CultureInfo.InvariantCulture), "scenario-environment-minimum")],
-                new Dictionary<string, string> { ["Gua.Testing"] = "1.2.0" },
+                new Dictionary<string, string> { ["Gua.Testing"] = PackageCompatibility.PackageVersion },
                 [new("scenario", JsonSerializer.SerializeToElement(scenarioFile.CopyJson()), scenarioFile.CopyBytes(), Path.GetExtension(scenarioFile.Path)),
                     new("environment", JsonSerializer.SerializeToElement(environmentFile.CopyJson()), environmentFile.CopyBytes(), Path.GetExtension(environmentPath)),
                     new("plan", JsonSerializer.SerializeToElement(planFile.CopyJson()), planFile.CopyBytes(), Path.GetExtension(planPath)),
@@ -210,11 +192,10 @@ internal static class ReplayRunCommand
             var launcher = new Launcher();
             var connector = new Connector(address =>
             {
-                var process = launcher.Process ?? throw new InvalidOperationException("OwnedProcessIdentityRequired");
-                WindowsBridgeOwner.Require(address, process);
+                target.Verify(launcher.Process);
                 return new(address, environment.BuildId, environment.Profile, clock, success, null,
                     checked((int)limits.MaxObservationNodes), checked((int)limits.MaxObservationBytes), Ms(limits.WaitTimeoutMilliseconds),
-                    () => WindowsBridgeOwner.Require(address, process), (collection, host) =>
+                    () => target.Verify(launcher.Process), (collection, host) =>
                     {
                         // Worker-safe fact storage only. A late capture has no result authority
                         // and cannot append Before evidence once the primary snapshot begins.
@@ -232,15 +213,15 @@ internal static class ReplayRunCommand
                                 artifacts.Trace.EndStep(step, GuaTraceOutcome.Passed);
                             }, artifacts.MarkCaptureFailure);
                         }
-                    }, true, precondition) { Timing = observationTiming };
+                    }, true, precondition, false, target.Network, target.Profile) { Timing = observationTiming };
             });
             var cleanup = new OwnedCleanup();
             cleanup.Register(CleanupStage.InputRelease, connector.Pending.ReleaseAsync);
-            var preparation = new DesktopDeploymentProvider(launcher, connector).CreatePreparation(new(HostMode.Launch, PlayMode.Replay, endpoint, environment.BuildId, "2", environment.Profile,
-                "real", ["observe_v1", "guarded_dispatch_v1"], true, true, launch, Ms(limits.PrepareTimeoutMilliseconds), TimeSpan.FromMilliseconds(25), 100,
+            var preparation = new DesktopDeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Replay, endpoint, environment.BuildId, "2", environment.Profile,
+                "real", ["observe_v1", "guarded_dispatch_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds), TimeSpan.FromMilliseconds(25), 100,
                 Ms(limits.CleanupTimeoutMilliseconds)), clock, artifacts);
             var playback = new GuaGuardedClickReplay(() => connector.Connection?.Click ?? throw new InvalidOperationException("PreparedGuardRequired"),
-                () => WindowsBridgeOwner.Require(endpoint, launcher.Process!), RecordClick, TimeSpan.FromMilliseconds(25));
+                () => target.Verify(launcher.Process), RecordClick, TimeSpan.FromMilliseconds(25));
             ReplayOutcome outcome;
             try
             {
@@ -308,7 +289,7 @@ internal static class ReplayRunCommand
     }
     private static readonly HashSet<string> Refusals = new(StringComparer.Ordinal)
     {
-        "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
+        "InvalidRuntimeProfile", "DeviceBusy", "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
         "RuntimeExecutableOutsideRoots", "RuntimeWorkingDirectoryOutsideRoots", "RuntimeOutputOutsideRoots", "RuntimeBuildIdentityInvalid",
         "RuntimeBuildHashMismatch", "WindowsLoopbackRequired", "RuntimeChildEnvironmentInvalid", "RuntimeSaveOutsideRoots",
         "RuntimeStorageUnavailable", "ObservationOnlyCapabilityUnavailable", "RuntimeArgumentsInvalid", "RunAdmissionRejected", "RunAdmissionFailed",
@@ -316,7 +297,7 @@ internal static class ReplayRunCommand
     };
     private static Dictionary<string, List<string>> Parse(string[] args)
     {
-        var allowed = new List<string> { "--allow-root", "--plan", "--managed-root", "--allow-candidate", "--environment", "--executable", "--executable-sha256", "--working-directory", "--output-root", "--argument", "--child-env" };
+        var allowed = new List<string> { "--network-profile", "--allow-root", "--plan", "--managed-root", "--allow-candidate", "--environment", "--executable", "--executable-sha256", "--working-directory", "--output-root", "--argument", "--child-env" };
         if (args.Length > 256) throw new InvalidDataException("RuntimeArgumentsRequired");
         var result = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         for (int i = 1; i < args.Length; i++)

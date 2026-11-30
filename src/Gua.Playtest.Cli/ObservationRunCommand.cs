@@ -59,9 +59,13 @@ internal static class ObservationRunCommand
     {
         try
         {
-            if (!OperatingSystem.IsWindows()) throw new InvalidDataException("WindowsRuntimeRequired");
+
             singleClick |= scriptedExplore || sequence;
+            if (!OperatingSystem.IsWindows() && !(OperatingSystem.IsMacOS() && args.Contains("--network-profile", StringComparer.Ordinal)))
+                throw new InvalidDataException("WindowsRuntimeRequired");
             var options = Parse(args, singleClick, sequence);
+            if (options.ContainsKey("--network-profile") && (scriptedExplore || sequence))
+                throw new InvalidDataException("RuntimeArgumentsInvalid");
             token.ThrowIfCancellationRequested();
             string One(string name) => options.TryGetValue(name, out var values) && values.Count == 1 ? values[0] : throw new InvalidDataException("RuntimeArgumentsRequired");
             var roots = options.GetValueOrDefault("--allow-root") ?? throw new InvalidDataException("RuntimeArgumentsRequired");
@@ -97,30 +101,9 @@ internal static class ObservationRunCommand
                 !environment.Permissions.Reads.Any(allowed => JsonNode.DeepEquals(read, allowed))))
                 throw new InvalidDataException("ScriptedExplorePublicUiRequired");
             var driverName = sequence ? "fixed-ui-clicks" : scriptedExplore ? "scripted-ui-explore" : singleClick ? "single-ui-click" : "observation-only";
-            var executable = StaticPathAuthority.File(One("--executable"), roots, "RuntimeExecutableOutsideRoots");
-            var working = StaticPathAuthority.Directory(One("--working-directory"), roots, "RuntimeWorkingDirectoryOutsideRoots");
             var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
-            var hash = One("--executable-sha256");
-            if (hash.Length != 64 || hash.Any(c => !char.IsAsciiHexDigit(c)) || environment.BuildId != "sha256-" + hash.ToLowerInvariant())
-                throw new InvalidDataException("RuntimeBuildIdentityInvalid");
-            // Keep the image locked against replacement/write for the entire owned Run on Windows.
-            using var image = new FileStream(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (Convert.ToHexStringLower(await SHA256.HashDataAsync(image, token)) != hash.ToLowerInvariant())
-                throw new InvalidDataException("RuntimeBuildHashMismatch");
-            var endpoint = new Uri(environment.Connection.Endpoint, UriKind.Absolute);
-            if (endpoint.Scheme != "ws" || endpoint.Host != "127.0.0.1" || endpoint.AbsolutePath != "/" ||
-                endpoint.Port <= 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || endpoint.UserInfo.Length != 0)
-                throw new InvalidDataException("WindowsLoopbackRequired");
-            var child = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["GUA_BRIDGE_PORT"] = endpoint.Port.ToString(CultureInfo.InvariantCulture) };
-            if (scriptedExplore || sequence) child.Add("GUA_OBSERVATION_PROFILE", "player");
-            foreach (var binding in options.GetValueOrDefault("--child-env") ?? [])
-            {
-                var split = binding.IndexOf('=');
-                if (split <= 0 || binding[..split] is not ("APPDATA" or "FACTORY_SAVE_DIR") || child.ContainsKey(binding[..split]))
-                    throw new InvalidDataException("RuntimeChildEnvironmentInvalid");
-                child.Add(binding[..split], StaticPathAuthority.Directory(binding[(split + 1)..], roots, "RuntimeSaveOutsideRoots"));
-            }
-            var launch = new LaunchCommand(executable, working, options.GetValueOrDefault("--argument") ?? [], child);
+            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, scriptedExplore || sequence, token);
+            var endpoint = target.Endpoint;
             var effective = EffectiveExecution.Resolve(scenario, environment);
             var limits = effective.Limits;
             TimeSpan Ms(long value) => TimeSpan.FromMilliseconds(value);
@@ -135,14 +118,14 @@ internal static class ObservationRunCommand
             // Reduce, never raise the Environment's aggregate ceiling.
             int fileBytes = checked((int)Math.Min(16 * 1024 * 1024, (limits.TraceMaxBytes - 65536) / 2));
             var artifactLimits = new ArtifactLimits(fileBytes, limits.TraceMaxBytes, checked((int)Math.Min(100000, limits.TraceMaxEvents)), Math.Min(65536, fileBytes));
-            var redactor = new PersistenceRedactor([], ["password", "token", "authorization", "secretValue"]);
+            var redactor = target.CreateRedactor();
             var store = RunArtifactStore.Create(destination, artifactLimits, redactor);
             var scenarioFile = scenarioReport.Files.Values.Single(); var environmentFile = environmentReport.Files.Values.Single();
             // Grouping describes actual explicit launch conditions, not just the source file.
             // Inherited host environment is deliberately not read/persisted (and is not sandboxed).
             var environmentCopy = redactor.RedactDocument(JsonSerializer.SerializeToElement(environmentFile.CopyJson()), artifactLimits);
             var environmentCopyHash = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(environmentCopy)));
-            var runtimeConfiguration = EffectiveConfiguration(environmentCopyHash, limits, launch, hash, redactor, artifactLimits, targetId);
+            var runtimeConfiguration = target.Configuration(environmentCopyHash, limits, redactor, artifactLimits, targetId);
             if (scriptedExplore)
             {
                 var configured = JsonNode.Parse(runtimeConfiguration.GetRawText())!.AsObject();
@@ -162,10 +145,10 @@ internal static class ObservationRunCommand
             RunAdmission.Require(admission, store.RunId, identity, environmentFile.Sha256, token);
             var metadata = new RunArtifactMetadata(environment.Profile.ToLowerInvariant(),
                 [new("driver", driverName, "explicit-command"), new("clock", "real", "explicit-command"),
-                    new("gameExecutableSha256", hash.ToLowerInvariant(), "locked-image-and-OS-listener-owner"),
+                    target.BuildSetting,
                     new("effectiveEnvironmentSha256", runtimeHash, "explicit-runtime-configuration"),
                     new("maxDurationMilliseconds", limits.MaxDurationMilliseconds.ToString(CultureInfo.InvariantCulture), "scenario-environment-minimum")],
-                new Dictionary<string, string> { ["Gua.Testing"] = "1.2.0" },
+                new Dictionary<string, string> { ["Gua.Testing"] = PackageCompatibility.PackageVersion },
                 [new("scenario", JsonSerializer.SerializeToElement(scenarioFile.CopyJson()), scenarioFile.CopyBytes(), Path.GetExtension(scenarioPath)),
                     new("environment", JsonSerializer.SerializeToElement(environmentFile.CopyJson()), environmentFile.CopyBytes(), Path.GetExtension(environmentPath)),
                     new("effective-runtime", runtimeConfiguration)], identity, DateTimeOffset.UtcNow);
@@ -211,11 +194,10 @@ internal static class ObservationRunCommand
             var launcher = new Launcher();
             var connector = new Connector(address =>
             {
-                var process = launcher.Process ?? throw new InvalidOperationException("OwnedProcessIdentityRequired");
-                WindowsBridgeOwner.Require(address, process);
+                target.Verify(launcher.Process);
                 return new(address, environment.BuildId, environment.Profile, clock, success, null,
                     checked((int)limits.MaxObservationNodes), checked((int)limits.MaxObservationBytes), Ms(limits.WaitTimeoutMilliseconds),
-                    () => WindowsBridgeOwner.Require(address, process), (collection, host) =>
+                    () => target.Verify(launcher.Process), (collection, host) =>
                     {
                         // Worker-safe fact storage only. A late capture has no result authority
                         // and cannot append Before evidence once the primary snapshot begins.
@@ -233,7 +215,7 @@ internal static class ObservationRunCommand
                                 artifacts.Trace.EndStep(step, GuaTraceOutcome.Passed);
                             }, artifacts.MarkCaptureFailure);
                         }
-                    }, singleClick && !scriptedExplore, precondition, scopedSnapshots: scriptedExplore) { Timing = observationTiming, BindClickSequence = sequence };
+                    }, singleClick && !scriptedExplore, precondition, scriptedExplore, target.Network, target.Profile) { Timing = observationTiming, BindClickSequence = sequence };
             });
             var cleanup = new OwnedCleanup();
             cleanup.Register(CleanupStage.InputRelease, connector.Pending.ReleaseAsync);
@@ -251,7 +233,7 @@ internal static class ObservationRunCommand
             {
                 explore = new(endpoint, () => connector.Connection!, clock, targetId!, checked((int)limits.MaxObservationNodes),
                     checked((int)limits.MaxObservationBytes), Ms(limits.WaitTimeoutMilliseconds),
-                    () => WindowsBridgeOwner.Require(endpoint, launcher.Process!), RecordClick, CreateRecording,
+                    () => target.Verify(launcher.Process), RecordClick, CreateRecording,
                     (logicalId, snapshot) =>
                     {
                         lock (captureGate)
@@ -284,8 +266,8 @@ internal static class ObservationRunCommand
                     });
                 cleanup.Register(CleanupStage.ResourceRelease, explore.ReleaseAsync);
             }
-            var preparation = new DesktopDeploymentProvider(launcher, connector).CreatePreparation(new(HostMode.Launch, PlayMode.Explore, endpoint, environment.BuildId, "2", environment.Profile,
-                "real", singleClick && !scriptedExplore ? ["observe_v1", "guarded_dispatch_v1"] : ["observe_v1"], true, true, launch, Ms(limits.PrepareTimeoutMilliseconds), TimeSpan.FromMilliseconds(25), 100,
+            var preparation = new DesktopDeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Explore, endpoint, environment.BuildId, "2", environment.Profile,
+                "real", singleClick && !scriptedExplore ? ["observe_v1", "guarded_dispatch_v1"] : ["observe_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds), TimeSpan.FromMilliseconds(25), 100,
                 Ms(limits.CleanupTimeoutMilliseconds)), clock, artifacts);
             PreparedHost? prepared = null;
             var outcome = await RunExecutor.ExecuteAsync(run, clock, cleanup,
@@ -303,14 +285,14 @@ internal static class ObservationRunCommand
                             var feed = connector.Connection!;
                             if (index > 0) feed.NextGuardedClick(cancel);
                             if (!await SingleUiDriver.ExecuteStepAsync(session, clock, feed, targets[index], RecordClick,
-                                () => WindowsBridgeOwner.Require(endpoint, launcher.Process!), token, null, index == targets.Count - 1))
+                                () => target.Verify(launcher.Process), token, null, index == targets.Count - 1))
                                 break;
                         }
                         return false;
                     }
                     if (singleClick)
                         return await SingleUiDriver.ExecuteAsync(session, clock, connector.Connection!, targetId!, RecordClick,
-                            () => WindowsBridgeOwner.Require(endpoint, launcher.Process!), token, CreateRecording);
+                            () => target.Verify(launcher.Process), token, CreateRecording);
                     await RunMonitor.AwaitAsync(session, clock, clock, prepared!.Feed,
                         // The executor operation token also signals its deadline. Only the
                         // actual caller token may be classified as a user's cancellation.
@@ -389,7 +371,7 @@ internal static class ObservationRunCommand
     }
     private static readonly HashSet<string> Refusals = new(StringComparer.Ordinal)
     {
-        "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
+        "InvalidRuntimeProfile", "DeviceBusy", "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
         "RuntimeExecutableOutsideRoots", "RuntimeWorkingDirectoryOutsideRoots", "RuntimeOutputOutsideRoots", "RuntimeBuildIdentityInvalid",
         "RuntimeBuildHashMismatch", "WindowsLoopbackRequired", "RuntimeChildEnvironmentInvalid", "RuntimeSaveOutsideRoots",
         "RuntimeStorageUnavailable", "ObservationOnlyCapabilityUnavailable", "RuntimeArgumentsInvalid", "ScriptedExplorePublicUiRequired",
@@ -424,7 +406,7 @@ internal static class ObservationRunCommand
     }
     private static Dictionary<string, List<string>> Parse(string[] args, bool singleClick, bool sequence)
     {
-        var allowed = new List<string> { "--allow-root", "--scenario", "--environment", "--executable", "--executable-sha256", "--working-directory", "--output-root", "--argument", "--child-env" };
+        var allowed = new List<string> { "--network-profile", "--allow-root", "--scenario", "--environment", "--executable", "--executable-sha256", "--working-directory", "--output-root", "--argument", "--child-env" };
         if (singleClick) allowed.Add("--target-id");
         if (args.Length > 256 || args.Length % 2 != 1) throw new InvalidDataException("RuntimeArgumentsRequired");
         var result = new Dictionary<string, List<string>>(StringComparer.Ordinal);
