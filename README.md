@@ -58,3 +58,4 @@ Windows の [ヘッドレス Runner](docs/cli.md#ヘッドレス-runnerwindows) 
 ローカルプロファイルまたは CLI で [GitHub ソースの準備](docs/cli.md#github-ソースの準備) を実行し、承認 ref に含まれるコミットを専用ディレクトリに展開できる。
 [ゲームのビルド](docs/cli.md#ゲームのビルド) では、承認済みローカル設定から Godot の Windows エクスポートまたはカスタムコマンドを実行できる。
 iOS 開発端末へのインストール・起動には [deploy-ios と Deployment Provider](docs/preparation.md#ios-開発端末への配置) を利用する。
+開発用ゲームの共有キー認証とビルド確認には [Runtime の LAN 観測](docs/cli.md#開発用-runtime-の-lan-観測) を使う。

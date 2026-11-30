@@ -1,0 +1,98 @@
+using System.Net;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using Gua.Playtest.GuaIntegration;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Logging;
+using Xunit;
+
+namespace Gua.Playtest.Foundation.Tests;
+
+public sealed class RuntimeNetworkTests
+{
+    [Theory]
+    [InlineData("ws://localhost:80", false)]
+    [InlineData("wss://secret@localhost:80", false)]
+    [InlineData("wss://localhost:80/?key=secret", false)]
+    [InlineData("ws://localhost:80/key", true)]
+    public void RejectsUnapprovedDestination(string url, bool isolated)
+        => Assert.Throws<ArgumentException>(() => new RuntimeNetworkProfile(Guid.NewGuid(), url, isolated, "approved"));
+
+    [Theory]
+    [InlineData("success")]
+    [InlineData("wrong-key")]
+    [InlineData("wrong-build")]
+    [InlineData("wrong-ack")]
+    [InlineData("invalid-certificate")]
+    public async Task AuthenticatesEveryNewConnectionBeforeObserving(string mode)
+    {
+        var key = RandomNumberGenerator.GetHexString(64, lowercase: true);
+        var observed = 0;
+        var accepted = 0;
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0, listen =>
+        {
+            if (mode == "invalid-certificate") listen.UseHttps(cert);
+        }));
+        await using var server = builder.Build();
+        server.UseWebSockets();
+        server.Run(async context =>
+        {
+            using var socket = await context.WebSockets.AcceptWebSocketAsync();
+            Interlocked.Increment(ref accepted);
+            var buffer = new byte[1024];
+            var received = await socket.ReceiveAsync(buffer.AsMemory(), context.RequestAborted);
+            if (Encoding.UTF8.GetString(buffer, 0, received.Count) != key)
+            {
+                await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "", context.RequestAborted);
+                return;
+            }
+            async Task Send(object value) => await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(value).AsMemory(), WebSocketMessageType.Text, true, context.RequestAborted);
+            if (mode == "wrong-ack")
+            {
+                await Send(new { type = "snapshot" });
+                return;
+            }
+            await Send(new { type = "authenticated" });
+            await Send(new { type = "snapshot", snapshot = new { } });
+            received = await socket.ReceiveAsync(buffer.AsMemory(), context.RequestAborted);
+            using var command = JsonDocument.Parse(buffer.AsMemory(0, received.Count));
+            if (command.RootElement.GetProperty("type").GetString() != "get_ui_tree") return;
+            Interlocked.Increment(ref observed);
+            var node = new { id = "playtest-build.actual", role = "text", visible = true, enabled = true, bounds = new { }, actions = Array.Empty<string>() };
+            await Send(new { id = command.RootElement.GetProperty("id"), ok = true, result = new
+                { schemaVersion = 2, frameSequence = 1, revision = 1, screen = "fixture", nodes = new[] { node } } });
+        });
+        await server.StartAsync();
+        var profile = new RuntimeNetworkProfile(Guid.NewGuid(), server.Urls.Single().Replace("http", "ws"), true,
+            mode == "wrong-build" ? "different" : "actual");
+        var credential = Encoding.ASCII.GetBytes(mode == "wrong-key" ? RandomNumberGenerator.GetHexString(64, lowercase: true) : key);
+        Task Observe() => RuntimeNetworkObservation.ObserveAsync(profile, credential, CancellationToken.None);
+        if (mode == "success")
+        {
+            await Observe();
+            await Observe();
+            Assert.Equal(2, accepted);
+            Assert.Equal(2, observed);
+        }
+        else if (mode == "invalid-certificate")
+        {
+            await Assert.ThrowsAsync<WebSocketException>(Observe);
+            Assert.Equal(0, accepted);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<InvalidDataException>(Observe);
+            Assert.Equal(mode switch { "wrong-build" => "RuntimeBuildMismatch", "wrong-ack" => "RuntimeAuthenticationFailed", _ => "InvalidRuntimeFrame" }, error.Message);
+            Assert.Equal(mode == "wrong-build" ? 1 : 0, observed);
+        }
+    }
+}
