@@ -68,16 +68,21 @@ public static class RuntimeNetworkObservation
             }
             if (id.GetInt32() != 1 || !reply.GetProperty("ok").GetBoolean())
                 throw new InvalidDataException("RuntimeObservationFailed");
-            var tree = reply.GetProperty("result");
-            if (!GuaDistribution.ValidateJson("ui-tree.schema.json", tree.GetRawText()))
-                throw new InvalidDataException("InvalidRuntimeTree");
-            // The approved development fixture publishes its compiled build identifier as a UI node.
-            var markers = tree.GetProperty("nodes").EnumerateArray().Select(node => node.GetProperty("id").GetString())
-                .Where(name => name?.StartsWith("playtest-build.", StringComparison.Ordinal) == true).ToArray();
-            if (markers.Length != 1 || markers[0] != "playtest-build." + profile.Build)
-                throw new InvalidDataException("RuntimeBuildMismatch");
+            ConfirmBuild(reply.GetProperty("result"), profile, ct);
             return;
         }
+    }
+
+    internal static void ConfirmBuild(JsonElement tree, RuntimeNetworkProfile profile, CancellationToken token)
+    {
+        if (!GuaDistribution.ValidateJson("ui-tree.schema.json", tree.GetRawText()))
+            throw new InvalidDataException("InvalidRuntimeTree");
+        // The approved development fixture publishes its compiled build identifier as a UI node.
+        var markers = tree.GetProperty("nodes").EnumerateArray().Select(node => node.GetProperty("id").GetString())
+            .Where(name => name?.StartsWith("playtest-build.", StringComparison.Ordinal) == true).ToArray();
+        if (markers.Length != 1 || markers[0] != "playtest-build." + profile.Build)
+            throw new InvalidDataException("RuntimeBuildMismatch");
+        token.ThrowIfCancellationRequested();
     }
 
     private static async Task<JsonDocument> ReceiveAsync(ClientWebSocket socket, int limit, CancellationToken token)
