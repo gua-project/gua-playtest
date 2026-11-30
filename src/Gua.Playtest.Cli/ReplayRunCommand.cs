@@ -236,9 +236,9 @@ internal static class ReplayRunCommand
             });
             var cleanup = new OwnedCleanup();
             cleanup.Register(CleanupStage.InputRelease, connector.Pending.ReleaseAsync);
-            var preparation = new HostPreparation(new(HostMode.Launch, PlayMode.Replay, endpoint, environment.BuildId, "2", environment.Profile,
+            var preparation = new DesktopDeploymentProvider(launcher, connector).CreatePreparation(new(HostMode.Launch, PlayMode.Replay, endpoint, environment.BuildId, "2", environment.Profile,
                 "real", ["observe_v1", "guarded_dispatch_v1"], true, true, launch, Ms(limits.PrepareTimeoutMilliseconds), TimeSpan.FromMilliseconds(25), 100,
-                Ms(limits.CleanupTimeoutMilliseconds)), clock, launcher, connector, artifacts);
+                Ms(limits.CleanupTimeoutMilliseconds)), clock, artifacts);
             var playback = new GuaGuardedClickReplay(() => connector.Connection?.Click ?? throw new InvalidOperationException("PreparedGuardRequired"),
                 () => WindowsBridgeOwner.Require(endpoint, launcher.Process!), RecordClick, TimeSpan.FromMilliseconds(25));
             ReplayOutcome outcome;

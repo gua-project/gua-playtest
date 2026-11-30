@@ -240,6 +240,133 @@ public sealed class PreparationTests
         { return (await preparation.PrepareAsync(session, owned, setup, planner, token)).Boundary; },
             (_, _) => ValueTask.FromResult(true));
     }
+    private sealed class DeviceConnector(Guid expected, Uri endpoint, Connection connection, bool offline) : IAuthenticatedDeviceConnector
+    {
+        public int Attempts { get; private set; }
+        public ValueTask<IPreparationConnection> ConnectAsync(Guid id, Uri address, CancellationToken token)
+        {
+            Assert.Equal(expected, id);
+            Assert.Equal(endpoint, address);
+            Attempts++;
+            if (offline) throw new ConnectionNotReadyException();
+            return ValueTask.FromResult<IPreparationConnection>(connection);
+        }
+    }
+
+    private sealed class MacCodesignFactAttribute : FactAttribute
+    {
+        public MacCodesignFactAttribute() { if (!OperatingSystem.IsMacOS()) Skip = "Requires macOS codesign"; }
+    }
+
+    [MacCodesignFact]
+    public async Task IosDeploymentChecksRealCodesignRequirementBeforeInstall()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var app = root.CreateSubdirectory("Signed.app");
+            var contents = app.CreateSubdirectory("Contents");
+            var executable = Path.Combine(contents.CreateSubdirectory("MacOS").FullName, "Demo");
+            File.Copy("/bin/echo", executable);
+            File.WriteAllText(Path.Combine(contents.FullName, "Info.plist"),
+                """<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.sample</string><key>CFBundleExecutable</key><string>Demo</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>""");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await IosDeviceDeployment.RunToolAsync("/usr/bin/codesign", ["--force", "--sign", "-", app.FullName], timeout.Token);
+            var dispatched = 0;
+            IosDeviceDeployment Device(string bundle) => new(Guid.NewGuid(), app.FullName, bundle, root.FullName,
+                (tool, args, token) =>
+                {
+                    if (tool == "/usr/bin/codesign") return IosDeviceDeployment.RunToolAsync(tool, args, token);
+                    dispatched++;
+                    return Task.CompletedTask;
+                });
+            await Device("test.sample").DeployAsync(timeout.Token);
+            Assert.Equal(2, dispatched);
+            await Assert.ThrowsAsync<IOException>(() => Device("test.other").DeployAsync(timeout.Token));
+            Assert.Equal(2, dispatched);
+        }
+        finally { root.Delete(true); }
+    }
+    [Fact]
+    public async Task InterruptedDeviceOperationKeepsItsReservation()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var cancellation = new CancellationTokenSource();
+            var device = new IosDeviceDeployment(Guid.NewGuid(), root.CreateSubdirectory("Sample.app").FullName,
+                "test.sample", root.FullName, (_, args, token) =>
+                {
+                    if (args.Contains("install")) cancellation.Cancel();
+                    token.ThrowIfCancellationRequested();
+                    return Task.CompletedTask;
+                });
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => device.DeployAsync(cancellation.Token));
+            Assert.Equal(PreparationCode.Busy, Assert.Throws<PreparationException>(() => device.Reserve()).Code);
+        }
+        finally { root.Delete(true); }
+    }
+    [Theory]
+    [InlineData("ready")]
+    [InlineData("wrong-build")]
+    [InlineData("offline")]
+    [InlineData("install-failure")]
+    [InlineData("launch-failure")]
+    [InlineData("stale-capture")]
+    [InlineData("busy")]
+    [InlineData("release-failure")]
+    public async Task IosDeploymentUsesDeviceReservationAndAttestedAttach(string mode)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var app = root.CreateSubdirectory("Sample Player.app").FullName;
+            var id = Guid.NewGuid();
+            var clock = new Clock();
+            var policy = Policy() with { Endpoint = new Uri($"wss://test-device:7777/{id}") };
+            var connection = new Connection { ReleaseConfirmed = mode != "release-failure", Stale = mode == "stale-capture" };
+            if (mode == "wrong-build") connection.Identity = connection.Identity with { AttestedGameBuildId = "other" };
+            var connector = new DeviceConnector(id, policy.Endpoint, connection, mode == "offline");
+            var calls = new List<string[]>();
+            var device = new IosDeviceDeployment(id, app, "test.sample", root.FullName, (tool, args, _) =>
+            {
+                calls.Add([tool, ..args]);
+                if ((mode == "install-failure" && calls.Count == 2) || (mode == "launch-failure" && calls.Count == 3)) throw new IOException();
+                return Task.CompletedTask;
+            });
+            var provider = new IosDeploymentProvider(device, connector);
+            var trace = new Trace();
+            if (mode == "busy") device.Reserve();
+            var outcome = await Execute(provider.CreatePreparation(policy, clock, trace), clock);
+            Assert.Equal(mode is "busy" or "release-failure" or "install-failure" or "launch-failure", File.Exists(Path.Combine(root.FullName, id + ".lock")));
+            Assert.Equal(mode switch { "busy" => 0, "install-failure" => 2, _ => 3 }, calls.Count);
+            if (calls.Count > 0)
+            {
+                Assert.Equal(["/usr/bin/codesign", "--verify", "--strict", "-R", "=identifier \"test.sample\" and info[CFBundleIdentifier] = \"test.sample\"", app], calls[0]);
+                Assert.Equal(["/usr/bin/xcrun", "devicectl", "device", "install", "app", "--device", id.ToString(), app], calls[1]);
+            }
+            if (calls.Count == 3)
+                Assert.Equal(["/usr/bin/xcrun", "devicectl", "device", "process", "launch", "--device", id.ToString(), "test.sample"], calls[2]);
+            Assert.Equal(mode switch { "busy" or "install-failure" or "launch-failure" => 0, "offline" => policy.ConnectAttempts, _ => 1 }, connector.Attempts);
+            Assert.Equal(mode is "ready" or "release-failure" or "stale-capture" ? 1 : 0, connection.Synchronizations);
+            if (mode == "ready")
+            {
+                Assert.Equal(ResultStatus.Unverified, outcome.Primary.Status);
+                Assert.True(outcome.PostProcessingComplete);
+                Assert.Contains(new(PreparationStage.Ready, PreparationCode.Completed), trace.Events);
+            }
+            if (mode == "release-failure") Assert.False(outcome.PostProcessingComplete);
+            if (mode is "busy" or "install-failure" or "launch-failure" or "offline" or "wrong-build" or "stale-capture")
+            {
+                Assert.Equal(ResultStatus.Failed, outcome.Primary.Status);
+                var expected = mode switch { "busy" => PreparationCode.Busy, "install-failure" or "launch-failure" => PreparationCode.LaunchFailed, "stale-capture" => PreparationCode.StaleObservation,
+                    "offline" => PreparationCode.ConnectionFailed, _ => PreparationCode.IdentityMismatch };
+                Assert.Contains(trace.Events, e => e.Code == expected);
+            }
+            Assert.Throws<ArgumentException>(() => provider.CreatePreparation(policy with { RequireBuildAttestation = false }, clock, trace));
+        }
+        finally { root.Delete(true); }
+    }
     [Theory]
     [InlineData(HostMode.Attach, 0)]
     [InlineData(HostMode.Launch, 1)]
