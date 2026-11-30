@@ -102,7 +102,7 @@ internal static class ObservationRunCommand
                 throw new InvalidDataException("ScriptedExplorePublicUiRequired");
             var driverName = sequence ? "fixed-ui-clicks" : scriptedExplore ? "scripted-ui-explore" : singleClick ? "single-ui-click" : "observation-only";
             var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
-            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, scriptedExplore || sequence, token);
+            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, scriptedExplore || sequence, token, deployment);
             var endpoint = target.Endpoint;
             var effective = EffectiveExecution.Resolve(scenario, environment);
             var limits = effective.Limits;
@@ -266,7 +266,7 @@ internal static class ObservationRunCommand
                     });
                 cleanup.Register(CleanupStage.ResourceRelease, explore.ReleaseAsync);
             }
-            var preparation = target.DeploymentProvider(launcher, connector, deployment).CreatePreparation(new(target.Mode, PlayMode.Explore, endpoint, environment.BuildId, "2", environment.Profile,
+            var preparation = target.DeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Explore, endpoint, environment.BuildId, "2", environment.Profile,
                 "real", singleClick && !scriptedExplore ? ["observe_v1", "guarded_dispatch_v1"] : ["observe_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds), TimeSpan.FromMilliseconds(25), 100,
                 Ms(limits.CleanupTimeoutMilliseconds)) { AttachedDeviceId = deployment is null ? target.Profile?.Device : null }, clock, artifacts);
             PreparedHost? prepared = null;

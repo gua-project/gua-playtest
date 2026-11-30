@@ -32,7 +32,7 @@ internal static class PipelineCommand
             using var input = File.OpenRead(file);
             if (input.Length > CliApplication.MaxDocumentBytes) return await Invalid();
             var profile = await JsonSerializer.DeserializeAsync<Profile>(input, Json, token);
-            if (profile is null || !Valid(profile) || upload && (!Path.IsPathFullyQualified(profile.UploadProvider ?? "") || !File.Exists(profile.UploadProvider))) return await Invalid();
+            if (profile is null || !Valid(profile) || upload && !Path.IsPathFullyQualified(profile.UploadProvider ?? "")) return await Invalid();
             token.ThrowIfCancellationRequested();
 
             string? project = null;

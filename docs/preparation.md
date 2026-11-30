@@ -295,4 +295,4 @@ Windows の既存の observe-run / replay-run 等は DesktopDeploymentProvider �
 
 端末 UUID ごとの予約は同じ Mac・ユーザーの Runner 間で共有する。単独 CLI は起動応答まで、Run は入力・接続などの解放確認まで保持する。競合時は Busy。別ユーザー・別 Mac・Xcode からの手動操作は排他の対象外である。Runner 異常終了、インストールまたは起動の失敗・中断（応答喪失を含む）、Run の解放未確認では予約が残る。対象 Runner の停止、端末上のインストール・実行状態と入力解放を確認してから、ユーザーの LocalApplicationData 配下の Gua.Playtest/device-reservations にある該当 UUID の .lock だけを手動で削除する。
 
-認証付き LAN の実装は [Playtest #72](https://github.com/gua-project/gua-playtest/issues/72)、開発用ビルドの実機検証は [Gua #202](https://github.com/gua-project/gua/issues/202)、正式 SDK の統合は [Gua #203](https://github.com/gua-project/gua/issues/203) に依存する。現時点で公開 CLI が iOS 上の Run を完走する経路はない。自動試験はツール引数、端末競合、キャンセル、誤ビルド・未接続時の停止と解放を代替コネクタで検証する。実機での署名、USB／無線、認証、初期観測は未検証。Android ADB は対象外。
+[PR #78 の実機検証](https://github.com/gua-project/gua-playtest/pull/78) では、Windows と Mac の製品 CLI から起動済みの iPhone アプリに認証付き LAN で接続し、固定1クリックの Scenario と Replay の結果を保存した。[プレイテストパイプライン](cli.md#プレイテストパイプライン) の build-deploy-test は、macOS で作成した .app を配置してから同じ Run に接続する。この一括経路の iPhone 実機検証は未実施。自動試験では署名ツールの引数、端末競合、取消、誤ビルド・未接続時の停止と解放を扱う。Android ADB は対象外。
