@@ -32,6 +32,29 @@ public sealed class HeadlessRunnerTests : IDisposable
         new(client, () => "marker", state, new Dictionary<string, string[]> { ["local"] = ["observe-run"] }, run);
 
     [Fact]
+    public async Task ClaimedPipelineReportsTheExitOfItsLocalProfile()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var file = Path.Combine(state, "pipeline.json");
+        File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(new { mode = "build-test",
+            source = new { repository = "invalid", trustedRef = "refs/heads/main", sha = new string('a', 40), root = state },
+            buildConfig = Path.Combine(state, "never-started"), product = "game.exe", run = new[] { "observe-run" } }));
+        string? completion = null;
+        using var client = new HttpClient(new Handler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/claim") return Claim();
+            if (request.RequestUri.AbsolutePath.EndsWith("/complete")) completion = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return new(HttpStatusCode.NoContent);
+        })) { BaseAddress = new Uri("https://cloud.test/") };
+        using var output = new StringWriter();
+        var runner = new HeadlessRunner(client, () => "marker", state, new Dictionary<string, string[]> {
+            ["local"] = ["pipeline", "--config", file, "--json"] },
+            (argv, ct) => CliApplication.ExecuteAsync(argv, output, ct));
+        await runner.PollAsync(default);
+        Assert.Contains("PipelineSourceFailed", output.ToString());
+        Assert.Contains("CliExit2", completion);
+    }
+    [Fact]
     public async Task OversizedReplyStopsListener()
     {
         using var client = Client(_ => new(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[8193]) });

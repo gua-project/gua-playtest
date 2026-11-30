@@ -78,6 +78,7 @@ public static class CliApplication
             var help = "gua-playtest validate --allow-root <existing-directory> <json-or-yaml-file>\ngua-playtest validate --gua-schema <packaged-schema-name> <json-file>\ngua-playtest doctor --native\ngua-playtest plan create|accept (see docs/cli.md)\ngua-playtest report --allow-root <root> --trace <saved-trace-directory> [--output <new-html>]\ngua-playtest explore --allow-root <root> --scenario <file> --environment <file>\ngua-playtest replay --allow-root <root> --plan <file> --environment <file>\ngua-playtest dashboard --registry <file> --artifact-root <root> --allow-root <root> --port <1024..65535>\nUse --json for one final JSON document. Execution requires an approved runtime composition.";
             help += "\ngua-playtest runtime-network store-key|observe --profile <local-json>";
             help += "\ngua-playtest deploy-ios --device <CoreDevice-UUID> --app <absolute.app> --bundle <bundle-id> (macOS, install and launch only)";
+            help += "\ngua-playtest pipeline --config <absolute-local-json> [--upload]";
             help += "\ngua-playtest build --config <local-json>";
             help += "\ngua-playtest source-prepare --repository <github-https-url.git> --trusted-ref <full-ref> --sha <commit> --root <private-directory> --checkout <name>";
             help += "\ngua-playtest headless [--connect --origin <https-origin> --project <id> --profiles <json> --state <private-directory>]";
@@ -95,6 +96,8 @@ public static class CliApplication
             return await RuntimeNetworkCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "deploy-ios")
             return await DeployIosAsync(args, output, diagnostics, json, cancellationToken);
+        if (args.FirstOrDefault() == "pipeline")
+            return await PipelineCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "build")
             return await BuildCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "source-prepare")

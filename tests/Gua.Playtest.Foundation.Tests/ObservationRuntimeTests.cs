@@ -81,6 +81,63 @@ public sealed class ObservationRuntimeTests : IDisposable
     private static bool IsExited(int id)
     { try { using var process = Process.GetProcessById(id); return process.HasExited; } catch (ArgumentException) { return true; } }
 
+
+    [Theory]
+    [InlineData("test-only")]
+    [InlineData("build-test")]
+    [InlineData("build-deploy-test")]
+    [InlineData("test-only", true)]
+    public async Task PipelineUsesCurrentAttemptAndSettlesOwnedRuntime(string mode, bool upload = false)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var run = (await Inputs("success", Port())).Where(a => a != "--json").ToList();
+        var buildState = Directory.CreateTempSubdirectory();
+        try
+        {
+            string? buildConfig = null, product = null;
+            if (mode != "test-only")
+            {
+                product = "Gua.Playtest.ProcessProbe.exe";
+                var probe = Path.GetDirectoryName(run[run.IndexOf("--argument") + 1])!;
+                var hash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(probe, product))));
+                run[run.IndexOf("--executable-sha256") + 1] = hash;
+                var envFile = run[run.IndexOf("--environment") + 1];
+                var env = JsonNode.Parse(File.ReadAllText(envFile))!;
+                env["buildId"] = "sha256-" + hash;
+                File.WriteAllText(envFile, env.ToJsonString());
+                foreach (var option in new[] { "--executable", "--working-directory", "--argument" })
+                    run.RemoveRange(run.IndexOf(option), 2);
+                File.WriteAllText(Path.Combine(root, "export.cmd"),
+                    $"""@xcopy "{probe}\*" "%GUA_BUILD_OUTPUT%" /e /i /q /y >nul""" + "\r\n@exit /b %errorlevel%");
+                buildConfig = Path.Combine(root, "build.json");
+                File.WriteAllText(buildConfig, JsonSerializer.Serialize(new { provider = "custom",
+                    executable = Path.Combine(Environment.SystemDirectory, "cmd.exe"), projectDirectory = root,
+                    stateDirectory = buildState.FullName, timeoutSeconds = 30, arguments = new[] { "/d", "/c", "export.cmd" } }));
+            }
+            var profile = Path.Combine(root, "pipeline.json");
+            var uploadProvider = upload ? Path.ChangeExtension(run[run.IndexOf("--argument") + 1], ".exe") : "missing";
+            File.WriteAllText(profile, JsonSerializer.Serialize(new { mode, run, buildConfig, product, uploadProvider }));
+            using var output = new StringWriter();
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            string[] command = upload ? ["pipeline", "--config", profile, "--upload", "--json"] : ["pipeline", "--config", profile, "--json"];
+            var exit = await CliApplication.ExecuteAsync(command, output, stop.Token);
+            Assert.True(exit == 0, output.ToString());
+            using var result = JsonDocument.Parse(output.ToString());
+            if (upload) Assert.Equal("Succeeded", result.RootElement.GetProperty("upload").GetString());
+            var saved = upload ? result.RootElement.GetProperty("run") : result.RootElement;
+            var details = saved.GetProperty("details");
+            Assert.Equal("GoalSatisfied", saved.GetProperty("code").GetString());
+            Assert.True(details.GetProperty("postProcessingComplete").GetBoolean());
+            Assert.True(File.Exists(Path.Combine(details.GetProperty("artifactDirectory").GetString()!, "result.json")));
+            Assert.True(IsExited(int.Parse(File.ReadAllText(Path.Combine(root, "pid")))));
+            if (product is not null)
+            {
+                var attempt = Assert.Single(buildState.GetDirectories(), d => d.Name != "cache");
+                Assert.True(File.Exists(Path.Combine(attempt.FullName, mode == "build-deploy-test" ? "deployed" : "output", product)));
+            }
+        }
+        finally { buildState.Delete(true); }
+    }
     [Fact]
     public async Task Compact_start_entrypoint_omits_only_timing_diagnostics_and_retains_real_result()
     {

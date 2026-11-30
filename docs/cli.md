@@ -101,7 +101,7 @@ Gua.Testing 1.2.0 の API を使う経路でも、ホスト側で状態確認と
 gua-playtest headless --connect --origin https://cloud.example --project sample --profiles C:\Runner\profiles.json --state C:\Runner\state --json
 ```
 
-profiles.json はプロファイル ID から既存 CLI の引数配列への JSON オブジェクト。例えば `{"observe":["observe-run", ...]}` の `...` に、手元で動作確認した observe-run の全引数を JSON 文字列として指定する。observe-run、click-run、fixed-click-run、scripted-explore-run、replay-run、source-prepare、build を受け付ける。絶対パスを使い、プロファイル、参照先、状態ディレクトリは信頼するローカル管理者と実行ユーザーだけが変更できる場所に置く。変更の反映には再起動が必要。同じ Runner は再起動後も同じ状態ディレクトリを使用する。
+profiles.json はプロファイル ID から既存 CLI の引数配列への JSON オブジェクト。例えば `{"observe":["observe-run", ...]}` の `...` に、手元で動作確認した observe-run の全引数を JSON 文字列として指定する。observe-run、click-run、fixed-click-run、scripted-explore-run、replay-run、source-prepare、build、pipeline を受け付ける。絶対パスを使い、プロファイル、参照先、状態ディレクトリは信頼するローカル管理者と実行ユーザーだけが変更できる場所に置く。変更の反映には再起動が必要。同じ Runner は再起動後も同じ状態ディレクトリを使用する。
 
 ### ジョブ API の暫定契約
 
@@ -216,3 +216,36 @@ replay-run --network-profile <local.json> --managed-root <plans> --plan <candida
 Replay 前にゲームを承認済みの初期状態へ戻す。`observe-run` でも同じプロファイルを利用できる。
 Scenario・Plan・入力権限の制限、Run 結果と Trace の保存規則は各コマンドと共通。
 開発端末への自動インストール、Android、一般操作列の Replay はこの CLI の対象外。
+
+## プレイテストパイプライン
+
+`gua-playtest pipeline --config <絶対パス> --json` は、承認済みのローカル JSON から1回の実行を開始する。Cloud 登録や資格情報は不要。Windows のヘッドレス Runner では同じ引数配列を profiles.json のプロファイル ID に登録する。Cloud が選ぶのは ID だけで、ビルドコマンド・接続先・成果物の場所は手元で決める。
+
+| mode | 起動までの工程 |
+| --- | --- |
+| test-only | `run` に既存の製品 CLI 引数をそのまま記述。Windows の既存 EXE の起動、または Windows/macOS から起動済みゲームへの認証付き LAN Attach。 |
+| build-test | Windows の Build Provider が新規試行に生成した `product` を出力場所から起動。 |
+| build-deploy-test | Windows は同一試行の output ディレクトリ全体を隣の deployed にアトミックに移してから起動。macOS は署名済み .app を iOS に配置・起動して LAN Attach。 |
+
+Windows の build-test プロファイル例。パスと期待ハッシュは自分の成果物のものに置き換える。
+
+```json
+{
+  "mode": "build-test",
+  "buildConfig": "C:\\Runner\\build.json",
+  "product": "game.exe",
+  "run": ["observe-run", "--allow-root", "C:\\Runner", "--scenario", "C:\\Runner\\scenario.json",
+    "--environment", "C:\\Runner\\environment.json", "--executable-sha256", "<承認した64桁のSHA256>",
+    "--output-root", "C:\\Runner\\runs"]
+}
+```
+
+`buildConfig` は [build の設定](#ゲームのビルド)。`product` はその試行の GUA_BUILD_OUTPUT 配下の相対パス。Windows の実行ファイル・作業ディレクトリはパイプラインが供給し、既存の Run が Environment と EXE のハッシュを照合する。テスト対象は observe-run、click-run、fixed-click-run、scripted-explore-run、replay-run。利用できる OS と必要な引数は各コマンドに従う。
+
+ビルド前に GitHub のソースを取得するには `source` に `repository`、`trustedRef`、`sha`、`root` を指定する。[source-prepare](#github-ソースの準備) と同じ検証を使い、一意な checkout をビルドの作業ディレクトリに渡す。既存のローカルプロジェクトを使う場合は source を省略する。checkout、ビルドログ、出力は調査用に保持する。これらのディレクトリと設定は実行ユーザーだけが変更できる場所に置く。
+
+iOS は macOS 上の custom ビルドで `product` に署名済み .app を指定し、`ios` に `device`（CoreDevice UUID）と `bundle`（Bundle ID）を指定する。run は observe-run、click-run または replay-run に [--network-profile](#起動済みゲームの-scenario-と-replay) を渡す。接続プロファイルと配置先の UUID を照合し、同じ準備処理が端末予約・インストール・起動・認証・ビルド照合・解放を所有する。端末のアプリは起動したままにする。Android は対象外。
+
+Source、Build、生成物確認、配置で失敗したら後続の工程を停止する。Ctrl+C またはリース失効を実行中の工程に伝え、所有したプロセスと接続の終了処理を待つ。付属ツールの期限・不確実な端末解放・Run 結果の優先順位は各 Provider の契約に従う。Run 開始後は既存 CLI と同じ合否・終了コード・保存場所を返す。
+
+アップロードを行う場合だけ、ローカル設定の `uploadProvider` に承認済み送信プログラムの絶対パスを設定し、起動引数の末尾に `--upload` を加える。両方を指定した場合に限り、後処理が完了した Run（失敗判定を含む）の `--run-id <id> --artifact-directory <dir>` をシェルを介さず渡す。プログラムは5分以内に終了コード0で受理を通知する。送信対象の選別、HTTPS と資格情報、永続 outbox・再送は送信 Provider の責務（[#71](https://github.com/gua-project/gua-playtest/issues/71)）。標準の送信プログラムは同梱していない。ローカル実行ではこの工程を起動しない。送信を指定した Run の JSON は元の結果を run・元の終了コードを runExit に保持し、upload に Succeeded / Failed / TimedOut / Interrupted / Skipped を記録する。Run の非ゼロ終了を優先し、成功 Run の送信失敗・期限超過は終了12、中断は終了4。ジョブ完了通知は従来どおりヘッドレス Runner が扱う。

@@ -59,3 +59,4 @@ Windows の [ヘッドレス Runner](docs/cli.md#ヘッドレス-runnerwindows) 
 [ゲームのビルド](docs/cli.md#ゲームのビルド) では、承認済みローカル設定から Godot の Windows エクスポートまたはカスタムコマンドを実行できる。
 iOS 開発端末へのインストール・起動には [deploy-ios と Deployment Provider](docs/preparation.md#ios-開発端末への配置) を利用する。
 開発用ゲームの共有キー認証、Scenario の実行、Recording の再生には [起動済みゲームへの LAN 接続](docs/cli.md#起動済みゲームの-scenario-と-replay) を使う。
+ソース取得、ビルド、配置、起動から結果保存までを手動またはヘッドレスジョブで実行するには [プレイテストパイプライン](docs/cli.md#プレイテストパイプライン) を使う。

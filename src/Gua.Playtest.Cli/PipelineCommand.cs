@@ -1,0 +1,128 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Gua.Playtest.Runner.Artifacts;
+
+namespace Gua.Playtest.Cli;
+
+internal sealed record PipelineIosTarget(Guid Device, string App, string Bundle);
+
+internal static class PipelineCommand
+{
+    private sealed record Source(string Repository, string TrustedRef, string Sha, string Root);
+    private sealed record Ios(Guid Device, string Bundle);
+    private sealed record Profile(string Mode, string[] Run, string? BuildConfig = null, string? Product = null,
+        Source? Source = null, Ios? Ios = null, string? UploadProvider = null);
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = false, AllowDuplicateProperties = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, RespectRequiredConstructorParameters = true
+    };
+
+    internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics,
+        bool json, CancellationToken token)
+    {
+        var stage = "Profile";
+        Task<int> Invalid() => CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "Pipeline" + stage + "Invalid", 2);
+        try
+        {
+            bool upload = args is ["pipeline", "--config", _, "--upload"];
+            if (upload) args = args[..^1];
+            if (args is not ["pipeline", "--config", var file] || !Path.IsPathFullyQualified(file)) return await Invalid();
+            using var input = File.OpenRead(file);
+            if (input.Length > CliApplication.MaxDocumentBytes) return await Invalid();
+            var profile = await JsonSerializer.DeserializeAsync<Profile>(input, Json, token);
+            if (profile is null || !Valid(profile) || upload && (!Path.IsPathFullyQualified(profile.UploadProvider ?? "") || !File.Exists(profile.UploadProvider))) return await Invalid();
+            token.ThrowIfCancellationRequested();
+
+            string? project = null;
+            if (profile.Source is { } source)
+            {
+                stage = "Source";
+                var name = Guid.NewGuid().ToString("N");
+                var exit = await GitSourceCommand.ExecuteAsync(["source-prepare", "--repository", source.Repository,
+                    "--trusted-ref", source.TrustedRef, "--sha", source.Sha, "--root", source.Root, "--checkout", name],
+                    TextWriter.Null, diagnostics, json, token);
+                if (exit != 0) return await StageResult(exit);
+                project = Path.Combine(source.Root, "checkout-" + name);
+            }
+
+            var run = profile.Run.ToList();
+            PipelineIosTarget? ios = null;
+            if (profile.BuildConfig is { } config)
+            {
+                stage = "Build";
+                string? products = null;
+                var exit = await BuildCommand.ExecuteAsync(["build", "--config", config], TextWriter.Null,
+                    diagnostics, json, token, project, path => products = path);
+                if (exit != 0) return await StageResult(exit);
+                token.ThrowIfCancellationRequested();
+
+                stage = "Product";
+                var root = products ?? throw new InvalidDataException();
+                var relative = profile.Product!;
+                if (profile.Ios is { } device)
+                {
+                    var app = ArtifactPathAuthority.AuthorizeDirectory(Path.Combine(root, relative), [root], "InvalidBuildProduct");
+                    ios = new(device.Device, app, device.Bundle);
+                }
+                else
+                {
+                    var executable = ArtifactPathAuthority.AuthorizeFile(Path.Combine(root, relative), [root], "InvalidBuildProduct");
+                    if (profile.Mode == "build-deploy-test")
+                    {
+                        stage = "Deploy";
+                        // Publish the complete attempt atomically, including its adjacent game data.
+                        var deployed = Path.Combine(Path.GetDirectoryName(root)!, "deployed");
+                        token.ThrowIfCancellationRequested();
+                        Directory.Move(root, deployed);
+                        executable = Path.Combine(deployed, Path.GetRelativePath(root, executable));
+                        root = deployed;
+                    }
+                    run.AddRange(["--allow-root", root, "--executable", executable, "--working-directory", Path.GetDirectoryName(executable)!]);
+                }
+            }
+
+            token.ThrowIfCancellationRequested();
+            var argv = run.ToArray();
+            // Preparation inside the Run owns deployment/launch, readiness and cleanup through terminal settlement.
+            async Task<int> Play(TextWriter writer, bool asJson)
+            {
+                if (ios is null) return await CliApplication.ExecuteAsync(asJson ? [.. argv, "--json"] : argv, writer, diagnostics, token);
+                return argv[0] == "replay-run"
+                    ? await ReplayRunCommand.ExecuteAsync(argv, writer, diagnostics, asJson, token, deployment: ios)
+                    : await ObservationRunCommand.ExecuteAsync(argv, writer, diagnostics, asJson, token,
+                        singleClick: argv[0] == "click-run", deployment: ios);
+            }
+            if (!upload) return await Play(output, json);
+            using var captured = new StringWriter();
+            int playExit = await Play(captured, true);
+            return await PipelineUpload.CompleteAsync(profile.UploadProvider!, captured.ToString(), playExit,
+                output, diagnostics, json, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return await StageResult(4); }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            JsonException or ArgumentException or NotSupportedException) { return await Invalid(); }
+
+        Task<int> StageResult(int exit) => CommandOutput.WriteAsync(output, diagnostics, json,
+            exit == 4 ? "Interrupted" : "Invalid", "Pipeline" + stage + (exit == 4 ? "Interrupted" : "Failed"), exit);
+    }
+
+    private static bool Valid(Profile profile)
+    {
+        if (profile.Run is not [("observe-run" or "click-run" or "replay-run" or "fixed-click-run" or "scripted-explore-run"), ..]
+            || profile.Run.Any(a => a is null or "--json")) return false;
+        if (profile.Mode == "test-only")
+            return profile.Source is null && profile.BuildConfig is null && profile.Product is null && profile.Ios is null;
+        if (profile.Mode is not ("build-test" or "build-deploy-test") || !Path.IsPathFullyQualified(profile.BuildConfig ?? "")
+            || string.IsNullOrWhiteSpace(profile.Product) || Path.IsPathRooted(profile.Product)
+            || profile.Product.Split('/', '\\').Any(part => part is "" or "." or "..")) return false;
+        if (profile.Source is { } source && (source.Repository is null || source.Sha is null || source.TrustedRef is null
+            || !Path.IsPathFullyQualified(source.Root ?? ""))) return false;
+        if (profile.Ios is { } device)
+            return OperatingSystem.IsMacOS() && profile.Mode == "build-deploy-test" && device.Device != Guid.Empty
+                && !string.IsNullOrWhiteSpace(device.Bundle) && profile.Product.EndsWith(".app", StringComparison.OrdinalIgnoreCase)
+                && profile.Run[0] is ("observe-run" or "click-run" or "replay-run") && profile.Run.Contains("--network-profile");
+        return OperatingSystem.IsWindows() && !profile.Run.Any(a => a is "--network-profile" or "--executable" or "--working-directory");
+    }
+}

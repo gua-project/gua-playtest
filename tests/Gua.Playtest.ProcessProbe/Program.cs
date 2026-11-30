@@ -4,6 +4,11 @@ using Gua.Testing;
 using Gua.Core;
 using Gua.Runtime;
 
+if (args is ["--run-id", var uploadId, "--artifact-directory", var artifactDirectory])
+{
+    using var result = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(Path.Combine(artifactDirectory, "result.json")));
+    return result.RootElement.GetProperty("runId").GetString() == uploadId ? 0 : 3;
+}
 if (args is ["build-child", var marker])
 {
     File.WriteAllText(marker + ".tmp", Environment.ProcessId.ToString());

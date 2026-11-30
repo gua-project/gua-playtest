@@ -93,6 +93,21 @@ internal sealed class RuntimeRunTarget : IDisposable
                 clock = "real", hostMode = "attach", sourceEnvironmentCopySha256 = hash, device = Profile!.Device, limits, clickTargetId = targetId }), artifactLimits)
             : ObservationRunCommand.EffectiveConfiguration(hash, limits, Launch, BuildSetting.Value, redactor, artifactLimits, targetId);
 
+    private sealed class BoundConnector(RuntimeNetworkProfile profile, IPreparationConnector connector) : IAuthenticatedDeviceConnector
+    {
+        public ValueTask<IPreparationConnection> ConnectAsync(Guid device, Uri endpoint, CancellationToken token)
+            => profile.Device == device && profile.Endpoint == endpoint ? connector.ConnectAsync(endpoint, token)
+                : throw new InvalidDataException("InvalidRuntimeProfile");
+    }
+
+    internal IDeploymentProvider DeploymentProvider(IProcessLauncher launcher, IPreparationConnector connector, PipelineIosTarget? deployment)
+    {
+        if (deployment is null) return new DesktopDeploymentProvider(launcher, connector);
+        if (Profile is null || Profile.Device != deployment.Device) throw new InvalidDataException("InvalidRuntimeProfile");
+        return new IosDeploymentProvider(new IosDeviceDeployment(deployment.Device, deployment.App, deployment.Bundle),
+            new BoundConnector(Profile, connector));
+    }
+
     internal void Verify(IOwnedProcessIdentity? process)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);

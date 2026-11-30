@@ -47,7 +47,8 @@ internal static class BuildCommand
         RespectRequiredConstructorParameters = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
-    internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken ct)
+    internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken ct,
+        string? preparedProject = null, Action<string>? built = null)
     {
         string? attempt = null;
         Task<int> Result(int exit, string code, int? processExit = null) => CommandOutput.WriteAsync(output, diagnostics,
@@ -62,6 +63,7 @@ internal static class BuildCommand
             await input.ReadExactlyAsync(bytes, ct);
             using var configStream = new MemoryStream(bytes, writable: false);
             var config = JsonSerializer.Deserialize<BuildConfig>(configStream, Json);
+            if (config is not null && preparedProject is not null) config = config with { ProjectDirectory = preparedProject };
             if (config is null || !Path.IsPathFullyQualified(config.ProjectDirectory ?? "")
                 || !Path.IsPathFullyQualified(config.StateDirectory ?? "") || !Path.IsPathFullyQualified(config.Executable ?? "")
                 || !File.Exists(config.Executable) || !Directory.Exists(config.ProjectDirectory)
@@ -99,8 +101,9 @@ internal static class BuildCommand
             {
                 var exit = await RunAsync(start, run, deadline.Token);
                 deadline.Token.ThrowIfCancellationRequested();
-                return exit == 0 && provider.HasOutput(products)
-                    ? await Result(0, "BuildSucceeded", exit) : await Result(2, "BuildFailed", exit);
+                if (exit != 0 || !provider.HasOutput(products)) return await Result(2, "BuildFailed", exit);
+                built?.Invoke(products);
+                return await Result(0, "BuildSucceeded", exit);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             { return await Result(2, "BuildTimedOut"); }
