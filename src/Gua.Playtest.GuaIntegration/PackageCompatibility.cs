@@ -7,8 +7,8 @@ namespace Gua.Playtest.GuaIntegration;
 
 public static class PackageCompatibility
 {
-    public const string PackageVersion = "1.2.0";
-    public const string SourceCommit = "2e12fb3cfdf822418f349515027d6f620c5ee63b";
+    public const string PackageVersion = "1.3.0";
+    public const string SourceCommit = "0fb89f7401113e51e596b6ccb72d3e2d6db3ffc7";
 
     /// <summary>Checks packaged native core/runtime only. Does not attach, launch or operate a game.</summary>
     public static void CheckNative()

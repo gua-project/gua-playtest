@@ -45,19 +45,24 @@ internal static class CloudCredentialCommand
                 return await Result(2, "CloudTokenInputInvalid");
 
             cancellation.ThrowIfCancellationRequested();
-            var pinned = GCHandle.Alloc(bytes, GCHandleType.Pinned);
-            try
-            {
-                var credential = new Credential { Type = 1, TargetName = target, BlobSize = (uint)count,
-                    Blob = pinned.AddrOfPinnedObject(), Persist = 2 }; // Generic, current user on this computer.
-                if (!CredWrite(ref credential, 0)) return await Result(2, "CloudCredentialStoreUnavailable");
-            }
-            finally { pinned.Free(); }
+            if (!Store(target, bytes, count)) return await Result(2, "CloudCredentialStoreUnavailable");
             return await Result(0, "LocalCloudCredentialStored");
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return await Result(4, "CloudAuthInterrupted"); }
         catch (IOException) { return await Result(2, "CloudTokenInputUnavailable"); }
         finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    internal static bool Store(string target, byte[] bytes, int count)
+    {
+        var pinned = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+        try
+        {
+            var credential = new Credential { Type = 1, TargetName = target, BlobSize = (uint)count,
+                Blob = pinned.AddrOfPinnedObject(), Persist = 2 };
+            return CredWrite(ref credential, 0);
+        }
+        finally { pinned.Free(); }
     }
 
     internal static bool TryTarget(string origin, string project, out string target)
@@ -74,6 +79,13 @@ internal static class CloudCredentialCommand
 
     internal static string ReadToken(string target)
     {
+        var bytes = ReadSecretBytes(target);
+        try { return Encoding.ASCII.GetString(bytes); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    internal static byte[] ReadSecretBytes(string target)
+    {
         if (!CredRead(target, 1, 0, out var pointer)) throw new InvalidDataException();
         try
         {
@@ -84,9 +96,9 @@ internal static class CloudCredentialCommand
             {
                 Marshal.Copy(credential.Blob, bytes, 0, bytes.Length);
                 if (bytes.AsSpan().ContainsAnyExceptInRange((byte)33, (byte)126)) throw new InvalidDataException();
-                return Encoding.ASCII.GetString(bytes);
+                return bytes;
             }
-            finally { CryptographicOperations.ZeroMemory(bytes); }
+            catch { CryptographicOperations.ZeroMemory(bytes); throw; }
         }
         finally { CredFree(pointer); }
     }

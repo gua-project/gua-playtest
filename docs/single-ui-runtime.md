@@ -1,5 +1,7 @@
 # One guarded UI click
 
+起動済みの端末への接続は [LAN プロファイルを使う実行手順](cli.md#起動済みゲームの-scenario-と-replay) を参照。
+
 `click-run` runs one explicitly selected UI click through the same Windows launch,
 build hash/owned-listener checks, Preparing boundary, RunSession reservation,
 RunMonitor condition evaluation and RunResult/Trace/cleanup as `observe-run`.

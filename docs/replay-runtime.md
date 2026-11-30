@@ -1,5 +1,7 @@
 # One guarded click Replay on Windows
 
+起動済みの端末への接続は [LAN プロファイルを使う実行手順](cli.md#起動済みゲームの-scenario-と-replay) を参照。
+
 `replay-run` executes a private managed Plan through ReplayDriver, Gua's public UI
 scheduler, remote atomic guarded dispatch, independent Goal evaluation and owned cleanup.
 It has no Planner port. Offline `replay`, `observe-run` and `click-run` keep their contracts.

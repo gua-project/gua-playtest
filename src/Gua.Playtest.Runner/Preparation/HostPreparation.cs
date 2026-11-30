@@ -43,6 +43,7 @@ public sealed class HostPreparation
     private Func<RunFailureException?>? initialLifecycleFailure;
     private readonly IDeviceDeployment? device;
     private IReservedDevice? reservation;
+    private DeviceReservation? attachedDevice;
     public HostPreparation(PreparationPolicy policy, IClock clock, IProcessLauncher launcher,
         IPreparationConnector connector, IPreparationTrace trace)
         : this(policy, clock, launcher, connector, trace, null) { }
@@ -64,6 +65,8 @@ public sealed class HostPreparation
             policy.Capabilities is null || policy.Capabilities.Count > 1000 || policy.Capabilities.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 128) ||
             (policy.HostMode == HostMode.Launch) != (policy.Launch is not null) || policy.ConnectAttempts is < 1 or > 100)
             throw new ArgumentException("PreparationPolicyInvalid", nameof(policy));
+        if (policy.AttachedDeviceId is { } id && (id == Guid.Empty || device is not null || policy.HostMode != HostMode.Attach || !policy.RequireBuildAttestation))
+            throw new ArgumentException("AttestedDeviceAttachRequired", nameof(policy));
         foreach (var duration in new[] { policy.OperationTimeout, policy.RetryDelay, policy.ShutdownTimeout })
             if (duration <= TimeSpan.Zero || duration > TimeSpan.FromDays(1)) throw new ArgumentException("PreparationLimitInvalid", nameof(policy));
         if (policy.Navigation is { } navigation && (NavigationPreparationCheck.ValidatePolicy(navigation) != "Valid" ||
@@ -124,6 +127,7 @@ public sealed class HostPreparation
                     return ValueTask.FromResult(false);
             }
             if (reservation?.Release() == false) return ValueTask.FromResult(false);
+            attachedDevice?.Dispose();
             lock (LeaseLock) ActiveEndpoints.Remove(key);
             return ValueTask.FromResult(true);
         }, () => { lock (LeaseLock) ownershipClosed = true; }); }
@@ -132,6 +136,15 @@ public sealed class HostPreparation
             // No host/provider work can have started before this initial registration.
             lock (LeaseLock) { ownershipClosed = true; ActiveEndpoints.Remove(key); }
             throw;
+        }
+        if (policy.AttachedDeviceId is { } id)
+        {
+            await Step(PreparationStage.Ownership, preparationDeadline, token =>
+            {
+                token.ThrowIfCancellationRequested();
+                attachedDevice = DeviceReservation.Acquire(id);
+                return ValueTask.FromResult(true);
+            }, cancellationToken).ConfigureAwait(false);
         }
         if (device is not null)
         {

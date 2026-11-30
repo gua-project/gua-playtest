@@ -173,3 +173,46 @@ Godot の Windows 用設定例。プロジェクトには同名の Windows Deskt
 JSON の `details.attempt` でログの場所を特定できる。子の終了を通常観測した場合は `details.processExit` に元の終了コードを残す。標準出力と標準エラーは各試行の `stdout.log`・`stderr.log` に先頭各1 MiBまで保存する。秘密値を含み得るため状態ディレクトリは実行ユーザー専用とする。失敗・中断時の出力は不完全な状態で調査用に残る。期限・取消時は実行中のプロセスツリーを停止する。ヘッドレス完了通知には既存の CliExit を使い、ログや出力はローカルに保持する。
 
 初期対応は Windows x64 の Godot 4.7 stable（最小プロジェクトの release export と生成 EXE のヘッドレス起動）と Windows のカスタムコマンド。Unity Editor、他 OS での実ビルド、Cloud の実ジョブキューは未検証。
+
+## 開発用 Runtime の LAN 観測
+
+Windows または macOS から、起動済みの開発用ゲームの UI ツリーとゲームビルドを確認できる。
+従来の Loopback コマンドはそのまま使える。LAN では Runner PC に次のローカル JSON を置く。
+
+```json
+{
+  "device": "9019cf69-a956-420f-937e-7b01fb2d87c1",
+  "endpoint": "wss://iphone-dev.example:8765",
+  "trustedIsolatedLan": false,
+  "build": "ios-dev-12"
+}
+```
+
+開発用ゲームは UI ツリーに `playtest-build.ios-dev-12` という ID のノードを一つだけ公開する。
+末尾には実際に組み込んだゲームビルドの ID を使う。別ビルド、欠落、複数の識別ノードはエラーになる。
+端末ごとに固有の共有キーを発行し、CoreDevice UUID と接続先 URL の組に登録する。
+
+1. ゲームの Network モードを設定し、同じキーを Runner の `gua-playtest runtime-network store-key --profile <絶対パス>` に標準入力で渡す。キーは小文字の16進数64桁。Windows はパイプ入力を要求する。保存先は Windows 資格情報マネージャーまたは macOS キーチェーン。
+2. `gua-playtest runtime-network observe --profile <絶対パス> --json` を実行する。`RuntimeBuildObserved` は認証済み接続で取得した UI ツリーのビルド照合成功を表す。キーやツリーの内容は出力しない。
+3. 再接続時は同じコマンドを実行する。新しい接続ごとにキーを照合する。タイムアウトは10秒。コマンドは端末予約を取得してから接続し、終了時に解放する。
+
+WSS は OS の証明書信頼とホスト名照合を使う。リダイレクトは拒否する。
+WS では共有キーと操作内容を盗聴・改ざんできるため、信頼済み隔離 LAN に限り
+`trustedIsolatedLan` を `true` に設定する。Cloud の設定や資格情報は使わない。
+
+### 起動済みゲームの Scenario と Replay
+
+Windows または macOS で Gua 1.3.0 の開発用ゲームを前面に置き、上記の手順で共有キーを登録する。
+Environment の `connection.endpoint` と `buildId` はローカルプロファイルの `endpoint` と `build` に合わせる。
+`connection.credential` は省略する。Run は端末を予約し、観測と guarded dispatch の接続ごとに SDK で認証する。
+接続解放を確認できない場合や Runner が異常終了した場合は端末予約が残る。復旧前に [端末予約の確認手順](preparation.md#ios-開発端末への配置) に従う。ゲームの起動・終了は端末側で行う。プロファイル、入力、出力先は明示した許可ルートの配下に置く。
+
+```text
+click-run --network-profile <local.json> --scenario <scenario.json> --environment <environment.json> --target-id play --allow-root <root> --output-root <runs> --json
+plan create --managed-root <plans> --allow-root <root> --scenario <scenario.json> --recording <saved-recording.json> --timing conditionSynchronized --json
+replay-run --network-profile <local.json> --managed-root <plans> --plan <candidate-plan.json> --allow-candidate --environment <environment.json> --allow-root <root> --output-root <runs> --json
+```
+
+Replay 前にゲームを承認済みの初期状態へ戻す。`observe-run` でも同じプロファイルを利用できる。
+Scenario・Plan・入力権限の制限、Run 結果と Trace の保存規則は各コマンドと共通。
+開発端末への自動インストール、Android、一般操作列の Replay はこの CLI の対象外。
