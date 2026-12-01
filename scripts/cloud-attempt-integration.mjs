@@ -1,4 +1,9 @@
-// Run on Windows with the Cloud checkout's installed Wrangler and a trusted loopback TLS certificate.
+// 試験用のローカル D1 に読み書きする Windows 向け統合テスト。
+// Wrangler でローカル Worker を起動し、D1 にマイグレーションを適用する。
+// 会員画面にログインするため、テスト会員とセッションを SQL で登録する。
+// 会員画面から Job を依頼し、実際の Runner がゲームを実行して Run を送信する。
+// 最後に job_attempts と external_runs を読み、元の Attempt に保存された Run ID を照合する。
+// 実行には Cloud 側にインストールした Wrangler と、信頼済みの localhost 用 TLS 証明書が必要。
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
