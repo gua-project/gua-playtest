@@ -233,6 +233,7 @@ public sealed class ReplayTests
         public bool Goal = true, Failure, Checkpoint = true;
         public Action? OnCapture { get; set; }
         public Action? OnWait { get; set; }
+        public Func<CancellationToken, ValueTask>? WaitForChange { get; set; }
         public ConditionObservationUnit? PointOverride { get; set; }
         public Func<ReplayObservation, ReplayObservation>? EnvelopeOverride { get; set; }
         public Func<PreparedCondition, CancellationToken, ValueTask>? BeforeCheckpointCapture { get; set; }
@@ -242,7 +243,11 @@ public sealed class ReplayTests
         public async ValueTask<ReplayObservation> CaptureAsync(PreparedCondition point, CancellationToken token)
         { CheckpointCaptures++; if (BeforeCheckpointCapture is { } wait) await wait(point, token); var unit = new ReplayObservation(await CaptureAsync(token), PointOverride ?? Unit(Checkpoint)); return EnvelopeOverride?.Invoke(unit) ?? unit; }
         public ValueTask WaitForChangeAsync(CancellationToken token)
-        { if (OnWait is { } wake) { wake(); return ValueTask.CompletedTask; } return new(Task.Delay(Timeout.InfiniteTimeSpan, token)); }
+        {
+            if (WaitForChange is { } wait) return wait(token);
+            if (OnWait is { } wake) { wake(); return ValueTask.CompletedTask; }
+            return new(Task.Delay(Timeout.InfiniteTimeSpan, token));
+        }
     }
     private sealed class Playback : IReplayPlayback
     {
@@ -856,10 +861,17 @@ public sealed class ReplayTests
     [Fact]
     public async Task GoalCanArriveAfterFinalActionBudgetIsExhausted()
     {
-        using var files = new Fixture(); var clock = new MonotonicClock(); var feed = new Feed(clock) { Goal = false };
-        var finished = false; var playback = new Playback { AfterPlayback = () => finished = true };
-        feed.OnWait = () => { if (finished) feed.Goal = true; };
-        var result = await Run(await files.Load(), feed, playback, clock, actions: 2);
+        using var files = new Fixture();
+        var clock = new CheckpointBoundaryClock();
+        var feed = new Feed(clock) { Goal = false };
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var playback = new Playback { AfterPlayback = () => finished.TrySetResult() };
+        feed.WaitForChange = async token =>
+        {
+            await finished.Task.WaitAsync(token);
+            Volatile.Write(ref feed.Goal, true);
+        };
+        var result = await Run(await files.Load(), feed, playback, clock, actions: 2).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(ResultStatus.Passed, result.Run.Primary.Status); Assert.True(result.Progress.PlanCompleted);
         Assert.True(result.Progress.GoalVerified); Assert.Equal(2, playback.Sends);
     }
