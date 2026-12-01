@@ -18,6 +18,45 @@ namespace Gua.Playtest.Foundation.Tests;
 public sealed class RuntimeNetworkTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LaterBuildMismatchOverridesTheInitialReadyConnection(bool beforeClick)
+    {
+        using var runtime = new Gua.Runtime.GuaRuntime();
+        void Publish(string build)
+        {
+            runtime.BeginFrame("test");
+            runtime.RegisterNode(new("play", "button", "Play", new(0, 0, 10, 10)));
+            runtime.RegisterNode(new("playtest-build." + build, "text", "Build", new(0, 0, 10, 10)));
+            runtime.EndFrame();
+        }
+        Publish("approved");
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        var key = RandomNumberGenerator.GetHexString(64, lowercase: true);
+        Assert.True(runtime.StartNetworkInspectorBridge(IPAddress.Loopback, key, port));
+        var profile = new RuntimeNetworkProfile(Guid.NewGuid(), $"ws://127.0.0.1:{port}", true, "approved");
+        var endpoint = new GuaNetworkBridgeEndpoint(profile.Endpoint.AbsoluteUri, key);
+        var connector = new RuntimeRunConnector(uri => new GuaObservationConnection(uri, "approved", "Debug",
+            new FakeClock(), null, null, 100, 65536, TimeSpan.FromSeconds(3), () => { }, (_, _) => { },
+            beforeClick, null, false, endpoint, profile));
+        var acquired = await connector.ConnectAsync(profile.Endpoint, default);
+        try
+        {
+            Assert.Equal("ready", connector.Status(RunReason.ExecutionError));
+            Publish("other");
+            var error = beforeClick
+                ? Assert.Throws<InvalidDataException>(() => connector.Connection!.Click!.Click("play", () => Assert.Fail("unexpected dispatch"), default))
+                : await Assert.ThrowsAsync<InvalidDataException>(() => acquired.IdentifyAsync(default).AsTask());
+            Assert.Equal("RuntimeBuildMismatch", error.Message);
+            Assert.Equal("build_mismatch", connector.Status(RunReason.ExecutionError));
+        }
+        finally { Assert.True(await acquired.ReleaseAsync(default)); }
+    }
+
+    [Theory]
     [InlineData("ws://localhost:80", false)]
     [InlineData("wss://secret@localhost:80", false)]
     [InlineData("wss://localhost:80/?key=secret", false)]

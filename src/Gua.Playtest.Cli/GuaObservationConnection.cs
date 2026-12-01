@@ -44,6 +44,8 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IRunObs
         RequireSameSequenceHost(expected, receipt.SourceId, receipt.SessionEpoch);
     }
     internal GuardedUiClick? Click { get; private set; }
+    private volatile string? connectionFailure;
+    internal string? ConnectionFailure => Click?.BuildMismatchObserved == true ? "build_mismatch" : connectionFailure;
     internal HostIdentity? LastIdentity { get; private set; }
 
     internal GuaObservationConnection(Uri endpoint, string build, string profile, IClock clock,
@@ -135,6 +137,11 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IRunObs
             // establishes a full boundary and claims no lost delta continuity.
             if (scopedSnapshots) currentObservations = createObservations();
             try { var result = operation(); token.ThrowIfCancellationRequested(); return result; }
+            catch (InvalidDataException error) when (RuntimeRunConnector.FailureCode(error) is { } code && !token.IsCancellationRequested)
+            {
+                connectionFailure = code;
+                throw;
+            }
             catch (Exception) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
             finally
             {
