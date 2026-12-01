@@ -31,33 +31,33 @@
       },
       "Gua.Core": {
         "type": "Transitive",
-        "resolved": "1.3.0",
-        "contentHash": "UMxQwATcdhpbDB2TSKlddlY9yMUAd6kq8rPgmAp/ew9Xahg0EcnP0DH7YsabfvQce5a4iPHAgBMCnp3sKuYV7g=="
+        "resolved": "1.4.1",
+        "contentHash": "YKPb3mhPX69Wn9YCWVdwhwABel5DeMKUNB31qL0wdbdRB+NKyiPb25YaBxWIhHSjAedS7wMloa1j7XU+PlfN4Q=="
       },
       "Gua.Runtime": {
         "type": "Transitive",
-        "resolved": "1.3.0",
-        "contentHash": "yVxwmC5eYBEdG8rbMyrd4tiri0hsHAN0DacXgqLpVbxXXER3++XCC1kUR2sar3UED3PoB8XnT1uCBk1XUBLYug==",
+        "resolved": "1.4.1",
+        "contentHash": "7c48EpHayslnihLWA8YFYu0vxFhZnC41/yQ1vSzAVkrsYle5EquD4yA4RdVkmCu6fJ0fzTLHM2wlR6+2GUeUXQ==",
         "dependencies": {
-          "Gua.Core": "1.3.0"
+          "Gua.Core": "1.4.1"
         }
       },
       "Gua.Testing": {
         "type": "Transitive",
-        "resolved": "1.3.0",
-        "contentHash": "gbdPkhJHrsKe9ANYDqlnF81Z27LsnY67moG0qu7Nj5CF7vJJW3Vnm51yUCniMJyOK+g2dveaxRUXmCoO1Ij5SQ==",
+        "resolved": "1.4.1",
+        "contentHash": "Rpb5IQHvbk+dk0QO64+exgXyB9vyYlQ0XVex5oSmJd3GbKKxxrBdaQ/j2VmKhVSnAtL2EOgmpRz9bBSj0CLhRw==",
         "dependencies": {
-          "Gua.Core": "1.3.0",
+          "Gua.Core": "1.4.1",
           "JsonSchema.Net": "7.3.4"
         }
       },
       "Gua.Testing.Recording": {
         "type": "Transitive",
-        "resolved": "1.3.0",
-        "contentHash": "M7nM7C9iiHqqOkyd/Rzc4YPR+CyKl5nv65kNBxJtKH7Ih5BsPWs/hHxUvB9UJsu7n1opUdBA3+t/IoAWOPng2A==",
+        "resolved": "1.4.1",
+        "contentHash": "zgZRVnXtt+A9rFplfRruRhqXjPT3JF/Qe1lsgTFpDO+kVC2eUAZ3BJuV1OJxGulV924rDPRZz1Z9Wc2dO60vdA==",
         "dependencies": {
-          "Gua.Runtime": "1.3.0",
-          "Gua.Testing": "1.3.0"
+          "Gua.Runtime": "1.4.1",
+          "Gua.Testing": "1.4.1"
         }
       },
       "Humanizer.Core": {
@@ -175,9 +175,9 @@
         "type": "Project",
         "dependencies": {
           "Gua.Playtest.Core": "[0.1.0-dev, )",
-          "Gua.Runtime": "[1.3.0, 1.3.0]",
-          "Gua.Testing": "[1.3.0, 1.3.0]",
-          "Gua.Testing.Recording": "[1.3.0, 1.3.0]"
+          "Gua.Runtime": "[1.4.1, 1.4.1]",
+          "Gua.Testing": "[1.4.1, 1.4.1]",
+          "Gua.Testing.Recording": "[1.4.1, 1.4.1]"
         }
       },
       "gua.playtest.planners.codex": {

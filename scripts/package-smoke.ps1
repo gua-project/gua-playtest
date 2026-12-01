@@ -112,7 +112,7 @@ function Assert-NativeIdentity([string]$Command, [string]$Directory, [string]$La
     $manifest = $manifests[0]
     $original = [IO.File]::ReadAllBytes($manifest.FullName)
     $metadata = [Text.Encoding]::UTF8.GetString($original) | ConvertFrom-Json
-    if ($metadata.build.sourceCommit -ne '0fb89f7401113e51e596b6ccb72d3e2d6db3ffc7' -or
+    if ($metadata.build.sourceCommit -ne '909f1f5fbeef5b03bb7358a977477b09e554675f' -or
         $metadata.build.flavor -ne 'development' -or !$metadata.build.remoteEnabled -or
         $metadata.build.remotePermissionCeiling -ne 'debug') { throw 'Public testing SDK purpose mismatch' }
     try {
@@ -188,8 +188,8 @@ Assert-PackagedDashboard $toolExe 'tool'
     rid = $Rid
     head = (& git rev-parse HEAD)
     sdk = (& dotnet --version)
-    guaVersion = '1.3.0'
-    guaCommit = '0fb89f7401113e51e596b6ccb72d3e2d6db3ffc7'
+    guaVersion = '1.4.1'
+    guaCommit = '909f1f5fbeef5b03bb7358a977477b09e554675f'
     archiveSha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
     checks = $records
     scope = 'Actual archive/fresh Tool offline validate, Plan refusal, saved report and fail-closed Replay; no engine, bridge or Codex authentication/execution.'

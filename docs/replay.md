@@ -123,7 +123,7 @@ Unsupported strict modes fail before playback instead of falling back to weaker 
 These APIs consume Recording, while Trace remains Gua's execution evidence format.
 They provide no Planner or adoption command. Concrete engine wiring, Profile/permission
 certification, real Planner isolation, Trace persistence and CLI composition use their
-respective host integration boundaries. Pinned Gua 1.2.0 also supplies guarded remote
+respective host integration boundaries. Pinned Gua 1.4.1 also supplies guarded remote
 dispatch. The separate [one-click Windows Replay](replay-runtime.md) uses
 `GuaGuardedClickReplay`, the public GuaReplayer scheduler and remote atomic guard.
 It does not relax the legacy adapter's lease or broaden its timing support.

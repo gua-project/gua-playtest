@@ -9,13 +9,13 @@ bridge は Gua の観測・入力を Playtest の判断へ接続する具体的�
 [BridgeObservations.ReadBatch](../src/Gua.Playtest.GuaIntegration/BridgeObservations.cs)は評価passで必要なreadsをまとめ、Observe cursorからの変化を扱います。[BridgeUiActions](../src/Gua.Playtest.GuaIntegration/BridgeUiActions.cs)と [OwnedGameInput](../src/Gua.Playtest.GuaIntegration/OwnedGameInput.cs)では送信前拒否と送信後不明、所有入力の解放を追えます。[Bridge.Tests](../tests/Gua.Playtest.Bridge.Tests)の試験と、下記の公開 Gua・guard・transportの制限を一緒に読んでください。通信と実エンジン受け入れの違いは [fixture-evidence.md](fixture-evidence.md)、全体の入口は [開発者ガイド](developer-guide.ja.md)です。
 
 Core remains native-free. `Gua.Playtest.GuaIntegration` alone owns Gua.Testing/
-Gua.Runtime 1.2.0 dependencies. No Gua sources, native libraries, protocol schemas,
+Gua.Runtime 1.4.1 dependencies. No Gua sources, native libraries, protocol schemas,
 Selector implementation, input scheduler or World command interpreter are copied.
 
 ## Distribution purpose
 
-The public testing SDK is pinned to Gua 1.2.0, source
-`2e12fb3cfdf822418f349515027d6f620c5ee63b`. Its native assets deliberately use
+The public testing SDK is pinned to Gua 1.4.1, source
+`909f1f5fbeef5b03bb7358a977477b09e554675f`. Its native assets deliberately use
 `development`, `Release`, remote ON and the Debug permission ceiling. This is
 the **client testing SDK** policy; it does not require a game to be Development
 or authorize a Debug connection to a Player host. Source builds default to
@@ -136,9 +136,9 @@ releases the owned cursor/connection and never resets or kills the host.
 
 ## Action boundary
 
-Published Gua.Testing 1.2.0 includes `CreateGuardedDispatchSession` and
+Published Gua.Testing 1.4.1 includes `CreateGuardedDispatchSession` and
 `GuaRemoteGuardedSession.SendUi` / `SendGameInput` / `Poll`, backed by the
-`guarded_dispatch_v1` capability. See the [pinned upstream API](https://github.com/gua-project/gua/blob/2e12fb3cfdf822418f349515027d6f620c5ee63b/bindings/dotnet/src/Gua.Testing/GuaRemoteGuardedDispatch.cs).
+`guarded_dispatch_v1` capability. See the [pinned upstream API](https://github.com/gua-project/gua/blob/909f1f5fbeef5b03bb7358a977477b09e554675f/bindings/dotnet/src/Gua.Testing/GuaRemoteGuardedDispatch.cs).
 The explicit [single UI click Run](single-ui-runtime.md) uses that remote API.
 The adapters described below retain their existing local/legacy paths; general
 semantic/raw input composition is separate. The observation-only command does

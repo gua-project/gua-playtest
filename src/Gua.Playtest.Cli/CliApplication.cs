@@ -112,7 +112,7 @@ public static class CliApplication
                 CloudCredentialCommand.ReadStandardInputAsync);
         if (args is ["--version"])
         {
-            await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "VersionShown", version = "0.1.0-dev", guaVersion = "1.3.0" }) : "0.1.0-dev (Gua packages 1.3.0)");
+            await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "VersionShown", version = "0.1.0-dev", guaVersion = PackageCompatibility.PackageVersion }) : $"0.1.0-dev (Gua packages {PackageCompatibility.PackageVersion})");
             return 0;
         }
         if (args.FirstOrDefault() == "dashboard")

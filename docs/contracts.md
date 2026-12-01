@@ -36,11 +36,11 @@ Every object controlling Playtest behavior rejects unknown properties. Version 1
 
 | 確認するもの | 参照先 |
 | --- | --- |
-| Playtest が使う SDK | [GuaIntegration の依存指定](../src/Gua.Playtest.GuaIntegration/Gua.Playtest.GuaIntegration.csproj) で `Gua.Testing`、`Gua.Runtime`、`Gua.Testing.Recording` を 1.2.0 に固定しています。配布物の確認方法は [Gua bridge](gua-bridge.md#distribution-purpose) を参照してください。 |
+| Playtest が使う SDK | [GuaIntegration の依存指定](../src/Gua.Playtest.GuaIntegration/Gua.Playtest.GuaIntegration.csproj) で `Gua.Testing`、`Gua.Runtime`、`Gua.Testing.Recording` を 1.4.1 に固定しています。配布物の確認方法は [Gua bridge](gua-bridge.md#distribution-purpose) を参照してください。 |
 | Core がオフライン検証に使う Gua スキーマ | [`schemas/gua-1.1.1`](schemas/gua-1.1.1/) にある、タグ `gua-v1.1.1`（`88f5dca4aa97c5d5187ab66ea4416377f3affc96`）から変更せずに取り込んだファイルです。MIT ライセンスと SHA-256 の一覧も含みます。 |
 | 接続先ゲームで使える機能 | 接続先の ABI、プロトコル、必要な機能を確認します。送信時にホスト側で検査する操作には、[対応するホスト機能](gua-bridge.md#action-boundary)と現在の操作権限が必要です。 |
 
-Core に同梱したスキーマの `$id` 参照はローカルで解決します。参照先が見つからなければ検証に失敗し、HTTP には接続しません。Core は Gua の公開 Value スキーマを使い、`GuaValue` のネイティブ呼び出しは行いません。SDK 側のスキーマを検証する `validate --gua-schema` は、Gua.Testing 1.2.0 の `GuaDistribution.ValidateJson` を使います。
+Core に同梱したスキーマの `$id` 参照はローカルで解決します。参照先が見つからなければ検証に失敗し、HTTP には接続しません。Core は Gua の公開 Value スキーマを使い、`GuaValue` のネイティブ呼び出しは行いません。SDK 側のスキーマを検証する `validate --gua-schema` は、Gua.Testing 1.4.1 の `GuaDistribution.ValidateJson` を使います。
 
 Environment may additionally contain the versioned optional [NavigationProfile](navigation.md).
 It declares actor/space, capsule offsets, explicit movement basis, scalar observations,
