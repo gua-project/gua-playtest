@@ -44,7 +44,7 @@ internal sealed record CloudDeliveryPolicy(bool Enabled, string Origin, string P
 
 internal static class CloudDelivery
 {
-    internal static async Task<byte[]> ProjectAsync(CloudDeliveryPolicy policy, RunStartIdentity start, JsonElement run, int exit)
+    internal static async Task<byte[]> ProjectAsync(CloudDeliveryPolicy policy, RunStartIdentity start, JsonElement run, int exit, string? commitSha = null, string? trigger = null)
     {
         var identity = start.Identity;
         var details = run.GetProperty("details");
@@ -84,7 +84,7 @@ internal static class CloudDelivery
             throw new InvalidDataException();
         var status = saved.Status.ToString();
         return JsonSerializer.SerializeToUtf8Bytes(new {
-            schemaVersion = 1, runId = id, trigger = policy.Trigger, buildId = policy.BuildId, commitSha = (string?)null,
+            schemaVersion = 1, runId = id, trigger = trigger ?? policy.Trigger, buildId = policy.BuildId, commitSha,
             scenarioId = policy.ScenarioId, definitionVersion = policy.DefinitionVersion,
             scenarioSha256 = identity.ScenarioSha256, environmentSha256 = identity.EnvironmentSha256,
             device = new { id = policy.DeviceId, os = policy.DeviceOs }, connection,
@@ -105,22 +105,17 @@ internal static class CloudDelivery
             if (!policy.Enabled || await CloudDeliveryPolicy.LoadAsync(policyPath, ct) != policy)
                 throw new InvalidDataException();
         }
+        CloudCredentialCommand.TryTarget(policy.Origin, policy.Project, out var target);
+        using var owner = await CloudRegistration.LockAsync(target, ct);
         await RequireCurrentPermission();
-        using var exchange = new HttpRequestMessage(HttpMethod.Post, root + "token?scope=runs:write");
-        exchange.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential());
-        using var tokenResponse = await client.SendAsync(exchange, ct);
-        if (tokenResponse.StatusCode != HttpStatusCode.OK) throw new HttpRequestException();
-        using var grant = JsonDocument.Parse(await tokenResponse.Content.ReadAsByteArrayAsync(ct));
-        if (grant.RootElement.GetProperty("id").GetString() != policy.RunnerId
-            || grant.RootElement.GetProperty("scope").GetString() != "runs:write") throw new InvalidDataException();
+        var grant = await CloudRegistration.ExchangeAsync(client, new Uri(root), "runs:write", credential, ct);
+        if (grant.Runner != policy.RunnerId) throw new InvalidDataException();
         using var submit = new HttpRequestMessage(HttpMethod.Post, root + "runs") { Content = new ByteArrayContent(bytes) };
         submit.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        var access = grant.RootElement.GetProperty("accessToken").GetString();
-        if (string.IsNullOrWhiteSpace(access)) throw new InvalidDataException();
-        submit.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+        submit.Headers.Authorization = new AuthenticationHeaderValue("Bearer", grant.Access);
         await RequireCurrentPermission();
         using var receipt = await client.SendAsync(submit, ct);
-        if (receipt.StatusCode is not (HttpStatusCode.Created or HttpStatusCode.OK)) throw new HttpRequestException();
+        if (receipt.StatusCode is not (HttpStatusCode.Created or HttpStatusCode.OK)) throw new HttpRequestException("Run rejected", null, receipt.StatusCode);
         using var reply = JsonDocument.Parse(await receipt.Content.ReadAsByteArrayAsync(ct));
         if (reply.RootElement.GetProperty("runId").GetString() != id) throw new InvalidDataException();
     }

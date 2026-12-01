@@ -68,6 +68,9 @@ internal sealed class CloudOutbox(CloudDeliveryPolicy policy, string policyPath,
         {
             using var owner = new FileStream(Path.Combine(policy.StateDirectory, target.Split('/')[^1] + ".lock"),
                 FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+            // Let the active job own its heartbeat and delivery window. Standalone items stay queued.
+            using var idle = CloudRegistration.TryLock(target, ".attempt");
+            if (idle is null) return "Queued";
             Pending entry;
             try { entry = Read(path); }
             catch (FileNotFoundException) { return "Succeeded"; } // Another sender has drained this item.

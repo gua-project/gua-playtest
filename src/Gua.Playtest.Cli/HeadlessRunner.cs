@@ -10,10 +10,24 @@ using System.Text.RegularExpressions;
 namespace Gua.Playtest.Cli;
 
 internal sealed class HeadlessRunner(HttpClient client, Func<string> credential, string state,
-    IReadOnlyDictionary<string, string[]> profiles, Func<string[], CancellationToken, Task<int>> execute)
+    IReadOnlyDictionary<string, string[]> profiles, Func<string[], CancellationToken, Task<int>> execute,
+    string? registration = null)
 {
     internal sealed record Lease(string JobId, string AttemptId, string ProfileId);
-    sealed record Receipt(string ProfileId, string Outcome);
+    internal sealed record Upload(CloudDeliveryPolicy Policy, string PolicyPath, string RunId, byte[] Payload, string Sha256)
+    {
+        internal static Upload Create(CloudDeliveryPolicy policy, string file, string id, byte[] payload) =>
+            new(policy, file, id, payload, Convert.ToHexString(SHA256.HashData(payload)));
+    }
+    sealed record Receipt(string ProfileId, string Outcome, Upload? Upload = null, Lease? Assignment = null, string? AcceptedRunId = null);
+    internal sealed class Attempt(string target, string runner)
+    {
+        internal Upload? Pending { get; set; }
+        internal bool Matches(CloudDeliveryPolicy policy) => policy.Enabled && runner == policy.RunnerId
+            && CloudCredentialCommand.TryTarget(policy.Origin, policy.Project, out var candidate) && target == candidate;
+    }
+    string? jobToken;
+    string? runnerId;
     static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -55,13 +69,13 @@ internal sealed class HeadlessRunner(HttpClient client, Func<string> credential,
                 MaxResponseContentBufferSize = 8192
             };
             var runner = new HeadlessRunner(client, () => CloudCredentialCommand.ReadToken(target), scoped, profiles,
-                (argv, token) => CliApplication.ExecuteAsync(argv, TextWriter.Null, TextWriter.Null, token));
+                (argv, token) => CliApplication.ExecuteAsync(argv, TextWriter.Null, TextWriter.Null, token), target);
             await runner.ListenAsync(ct);
             return await Result(0, "HeadlessStopped");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { return await Result(4, "HeadlessInterrupted"); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
-            or JsonException or HttpRequestException or ArgumentException or NotSupportedException)
+            or JsonException or HttpRequestException or ArgumentException or NotSupportedException or KeyNotFoundException or InvalidOperationException)
         { return await Result(2, "HeadlessUnavailable"); }
     }
 
@@ -80,9 +94,26 @@ internal sealed class HeadlessRunner(HttpClient client, Func<string> credential,
 
     async Task<HttpResponseMessage> PostAsync(string path, object body, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential());
-        return await client.SendAsync(request, ct);
+        async Task<HttpResponseMessage> Send(string access)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+            return await client.SendAsync(request, ct);
+        }
+        if (registration is null) return await Send(credential());
+        using var owner = await CloudRegistration.LockAsync(registration, ct);
+        if (jobToken is not null)
+        {
+            var response = await Send(jobToken);
+            if (response.StatusCode != HttpStatusCode.Unauthorized) return response;
+            response.Dispose();
+            jobToken = null;
+        }
+        var grant = await CloudRegistration.ExchangeAsync(client, client.BaseAddress!, "jobs:work", credential, ct);
+        if (runnerId is not null && runnerId != grant.Runner) throw new InvalidDataException();
+        runnerId = grant.Runner;
+        jobToken = grant.Access;
+        return await Send(jobToken);
     }
 
     internal async Task PollAsync(CancellationToken ct, TimeSpan? interval = null)
@@ -94,16 +125,28 @@ internal sealed class HeadlessRunner(HttpClient client, Func<string> credential,
         var lease = JsonSerializer.Deserialize<Lease>(await claim.Content.ReadAsByteArrayAsync(ct), Json);
         if (lease is null || !Id(lease.JobId) || !Id(lease.AttemptId) || !Id(lease.ProfileId)) throw new InvalidDataException();
         var path = "jobs/" + lease.JobId + "/attempts/" + lease.AttemptId + "/";
+        using var attemptWindow = registration is null ? null : await CloudRegistration.LockAsync(registration, ct, ".attempt");
         if (!await ActiveAsync(path, ct)) return;
         // Hash case-sensitive Cloud IDs for Windows filenames.
         static string Key(string id) => Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(id)));
         var marker = Path.Combine(state, Key(lease.JobId));
         var receipt = marker + "." + Key(lease.AttemptId) + ".done";
         string outcome;
+        Upload? upload = null;
+        string? accepted = null;
         if (File.Exists(receipt))
         {
-            var saved = JsonSerializer.Deserialize<Receipt>(File.ReadAllBytes(receipt), Json) ?? throw new InvalidDataException();
-            outcome = saved.ProfileId == lease.ProfileId ? saved.Outcome : "ProfileRejected";
+            using var input = File.OpenRead(receipt);
+            if (input.Length > 65536) throw new InvalidDataException();
+            var saved = JsonSerializer.Deserialize<Receipt>(input, Json) ?? throw new InvalidDataException();
+            if (saved.ProfileId != lease.ProfileId || saved.Assignment is not null && saved.Assignment != lease)
+                outcome = "ProfileRejected";
+            else
+            {
+                outcome = saved.Outcome;
+                upload = saved.Upload;
+                accepted = saved.AcceptedRunId;
+            }
         }
         else
         {
@@ -113,20 +156,66 @@ internal sealed class HeadlessRunner(HttpClient client, Func<string> credential,
             {
                 using (var reserved = new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     reserved.Flush(true);
-                var result = await RunAsync(path, argv, interval ?? TimeSpan.FromSeconds(5), ct);
+                var attempt = registration is null ? null : new Attempt(registration, runnerId!);
+                var result = await RunAsync(path, argv, attempt, interval ?? TimeSpan.FromSeconds(5), ct);
                 if (result is null) return;
                 outcome = result;
+                upload = attempt?.Pending;
             }
-            var temporary = receipt + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            SaveReceipt(receipt, new(lease.ProfileId, outcome, upload, lease), false);
+        }
+        if (upload is not null)
+        {
+            if (registration is null || !new Attempt(registration, runnerId!).Matches(upload.Policy)
+                || upload.Payload is not { Length: > 0 and <= 16384 } || !Guid.TryParseExact(upload.RunId, "N", out _)
+                || Convert.ToHexString(SHA256.HashData(upload.Payload)) != upload.Sha256)
+                throw new InvalidDataException();
+            if (!await ActiveAsync(path, ct)) return;
+            // Claim returns the live attempt after restart. Resending identical bytes is idempotent.
+            try
+            {
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                deadline.CancelAfter(TimeSpan.FromSeconds(18));
+                await CloudDelivery.SendAsync(upload.Policy, upload.PolicyPath, client, credential, upload.RunId, upload.Payload, deadline.Token);
+                accepted = upload.RunId;
+            }
+            catch (HttpRequestException error) when (error.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Conflict)
+            {
+                if (outcome == "CliExit0") outcome = "CliExit12";
+            }
+            SaveReceipt(receipt, new(lease.ProfileId, outcome, null, lease, accepted), true);
+        }
+        object completion = accepted is null ? new { outcome } : new { outcome, runId = accepted };
+        using var completed = await PostAsync(path + "complete", completion, ct);
+        if (completed.StatusCode == HttpStatusCode.Conflict)
+        {
+            // A live lease with rejected Run correlation must never fall back to an unlinked success.
+            if (accepted is not null && await ActiveAsync(path, ct))
+            {
+                if (outcome == "CliExit0") outcome = "CliExit12";
+                SaveReceipt(receipt, new(lease.ProfileId, outcome, null, lease), true);
+                using var rejected = await PostAsync(path + "complete", new { outcome }, ct);
+                rejected.EnsureSuccessStatusCode();
+            }
+            return;
+        }
+        completed.EnsureSuccessStatusCode();
+        if (completed.StatusCode != HttpStatusCode.NoContent) throw new InvalidDataException();
+    }
+
+    static void SaveReceipt(string receipt, Receipt result, bool replace)
+    {
+        var temporary = receipt + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
             using (var durable = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                durable.Write(JsonSerializer.SerializeToUtf8Bytes(new Receipt(lease.ProfileId, outcome), Json));
+                durable.Write(JsonSerializer.SerializeToUtf8Bytes(result, Json));
                 durable.Flush(true);
             }
-            File.Move(temporary, receipt);
+            File.Move(temporary, receipt, overwrite: replace);
         }
-        using var completed = await PostAsync(path + "complete", new { outcome }, ct);
-        if (completed.StatusCode != HttpStatusCode.Conflict) completed.EnsureSuccessStatusCode();
+        finally { File.Delete(temporary); }
     }
 
     async Task<bool> ActiveAsync(string path, CancellationToken ct)
@@ -138,7 +227,7 @@ internal sealed class HeadlessRunner(HttpClient client, Func<string> credential,
         return true;
     }
 
-    async Task<string?> RunAsync(string path, string[] argv, TimeSpan interval, CancellationToken ct)
+    async Task<string?> RunAsync(string path, string[] argv, Attempt? attempt, TimeSpan interval, CancellationToken ct)
     {
         using var running = CancellationTokenSource.CreateLinkedTokenSource(ct);
         // Reconfirm after durable reservation. Measure the lease from before sending the request.
@@ -150,6 +239,9 @@ internal sealed class HeadlessRunner(HttpClient client, Func<string> credential,
         {
             running.Token.ThrowIfCancellationRequested();
             if (renewed.Elapsed >= budget) throw new OperationCanceledException();
+            if (attempt is not null && argv[0] == "pipeline" && argv.Count(arg => arg == "--json") <= 1)
+                return PipelineCommand.ExecuteAsync(argv.Where(arg => arg != "--json").ToArray(), TextWriter.Null,
+                    TextWriter.Null, true, running.Token, attempt);
             return execute(argv, running.Token);
         }, running.Token);
         try

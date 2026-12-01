@@ -30,6 +30,24 @@ internal static class PipelineUpload
         return await WriteAsync(run, runExit, delivery, output, diagnostics, json);
     }
 
+    internal static async Task<int> PrepareAttemptAsync(HeadlessRunner.Attempt attempt, CloudDeliveryPolicy policy,
+        string file, string sha, RunStartIdentity? start, string runJson, int runExit)
+    {
+        try
+        {
+            if (start is not null)
+            {
+                using var document = JsonDocument.Parse(runJson);
+                var payload = await CloudDelivery.ProjectAsync(policy, start, document.RootElement, runExit,
+                    sha.ToLowerInvariant(), "manual");
+                attempt.Pending = HeadlessRunner.Upload.Create(policy, file, start.RunId, payload);
+                return runExit;
+            }
+        }
+        catch (Exception error) when (CloudOutbox.DeliveryError(error)) { }
+        return runExit == 0 ? 12 : runExit;
+    }
+
     internal static async Task<int> CloudAsync(CloudDeliveryPolicy policy, string policyPath, RunStartIdentity? start, string runJson,
         int runExit, TextWriter output, TextWriter diagnostics, bool json, CancellationToken token)
     {
