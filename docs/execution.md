@@ -10,7 +10,7 @@ OnGoal／AfterPlanの厳密な完了条件、送信後不明、最後の操作�
 
 Issue #6 の `Gua.Playtest.Runner.Execution` はネイティブライブラリを読み込みません。信頼された実行管理側が呼び出しを一つずつ処理します。通信のコールバックは観測や操作の証拠を返し、一次結果の確定は実行管理側が行います。`RunSession` は Run ごとに作ります。Explore／Replay の接続は #8／#10、現在の観測・操作の許可は #11 が扱います。
 
-Gua への接続には [GuaIntegration が依存する Gua.Testing 1.2.0](contracts.md#gua-sdk同梱スキーマホストの互換性) を使います。必要なホスト機能の確認と、対応していない操作の拒否は、実際に接続するアダプターと送信前の検査が担当します。公開 SDK の API があっても、接続先の能力や権限を確認できなければ操作を拒否します。
+Gua への接続には [GuaIntegration が依存する Gua.Testing 1.4.1](contracts.md#gua-sdk同梱スキーマホストの互換性) を使います。必要なホスト機能の確認と、対応していない操作の拒否は、実際に接続するアダプターと送信前の検査が担当します。公開 SDK の API があっても、接続先の能力や権限を確認できなければ操作を拒否します。
 
 ## States and result boundary
 

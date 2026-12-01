@@ -92,7 +92,7 @@ node --test tools/fixture-oracle.test.mjs
 
 **自然言語の達成報告は合否を決めません。** 成功条件のない探索は、Planner が finish を返しても Passed にできません。判定用の期待値・失敗条件と公開Planner観測は別に保持し、Debug接続の結果を後から間引くだけで公開profileの境界を作ったことにしません。
 
-**SDK の版と、接続先で使える機能を確認します。** Playtest は Gua.Testing 1.2.0 を使います。送信時にホスト側で対象や権限を確認する操作には、接続先の `guarded_dispatch_v1` と現在の操作許可が必要です。確認方法は [Gua bridge](gua-bridge.md#action-boundary)、実 Planner の隔離は [planning.md](planning.md)、実エンジンで必要な証拠は [fixture-evidence.md](fixture-evidence.md) を参照してください。
+**SDK の版と、接続先で使える機能を確認します。** Playtest は Gua.Testing 1.4.1 を使います。送信時にホスト側で対象や権限を確認する操作には、接続先の `guarded_dispatch_v1` と現在の操作許可が必要です。確認方法は [Gua bridge](gua-bridge.md#action-boundary)、実 Planner の隔離は [planning.md](planning.md)、実エンジンで必要な証拠は [fixture-evidence.md](fixture-evidence.md) を参照してください。
 
 **保存時の検査と結果の読戻しにも境界があります。** `RunArtifactStore.Complete` は成果物の長さ・hash・参照を保存時に検査します。`RunArtifactReader.ReadResultAsync` の `Verified` は `result.json` の形式・サイズ・Run identityの確認で、Trace／Recording本体の事後改変がないことまで再検証した結果ではありません。
 
