@@ -89,7 +89,8 @@ public sealed class BuildCommandTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task StopsActiveCommand(bool cancel)
+    [InlineData(true, true)]
+    public async Task StopsActiveCommand(bool cancel, bool pipeline = false)
     {
         // The grandchild reports its own PID, so this observes tree termination independently of its parent.
         var marker = Path.Combine(root, "child.pid");
@@ -98,7 +99,19 @@ public sealed class BuildCommandTests : IDisposable
             configuration, "net10.0", OperatingSystem.IsWindows() ? "Gua.Playtest.ProcessProbe.exe" : "Gua.Playtest.ProcessProbe"));
         var file = Config($"\"{probe}\" build-child \"{marker}\"", $"\"{probe}\" build-child \"{marker}\"; exit 0", cancel ? 30 : 6);
         using var stop = new CancellationTokenSource();
-        var task = Build(file, stop.Token);
+        if (pipeline && !OperatingSystem.IsWindows()) return;
+        async Task<(int Exit, string Code, JsonElement Details)> Execute()
+        {
+            if (!pipeline) return await Build(file, stop.Token);
+            var profile = Path.Combine(root, "pipeline.json");
+            File.WriteAllText(profile, JsonSerializer.Serialize(new { mode = "build-deploy-test",
+                buildConfig = file, product = "game.exe", run = new[] { "observe-run" } }));
+            using var output = new StringWriter();
+            var exit = await CliApplication.ExecuteAsync(["pipeline", "--config", profile, "--json"], output, stop.Token);
+            using var document = JsonDocument.Parse(output.ToString());
+            return (exit, document.RootElement.GetProperty("code").GetString()!, default);
+        }
+        var task = Execute();
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         System.Diagnostics.Process? child = null;
         try
@@ -111,7 +124,7 @@ public sealed class BuildCommandTests : IDisposable
             child = System.Diagnostics.Process.GetProcessById(int.Parse(File.ReadAllText(marker)));
             if (cancel) stop.Cancel();
             var result = await task.WaitAsync(limit.Token);
-            Assert.Equal(cancel ? (4, "BuildInterrupted") : (2, "BuildTimedOut"), (result.Exit, result.Code));
+            Assert.Equal(cancel ? (4, pipeline ? "PipelineBuildInterrupted" : "BuildInterrupted") : (2, "BuildTimedOut"), (result.Exit, result.Code));
             Assert.True(child.WaitForExit(1500), "The build returned while its child was still running.");
         }
         finally

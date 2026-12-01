@@ -271,12 +271,12 @@ public sealed class PreparationTests
             File.WriteAllText(Path.Combine(contents.FullName, "Info.plist"),
                 """<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>test.sample</string><key>CFBundleExecutable</key><string>Demo</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>""");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await IosDeviceDeployment.RunToolAsync("/usr/bin/codesign", ["--force", "--sign", "-", app.FullName], timeout.Token);
+            await LocalToolProcess.RunAsync("/usr/bin/codesign", ["--force", "--sign", "-", app.FullName], timeout.Token);
             var dispatched = 0;
             IosDeviceDeployment Device(string bundle) => new(Guid.NewGuid(), app.FullName, bundle, root.FullName,
                 (tool, args, token) =>
                 {
-                    if (tool == "/usr/bin/codesign") return IosDeviceDeployment.RunToolAsync(tool, args, token);
+                    if (tool == "/usr/bin/codesign") return LocalToolProcess.RunAsync(tool, args, token);
                     dispatched++;
                     return Task.CompletedTask;
                 });

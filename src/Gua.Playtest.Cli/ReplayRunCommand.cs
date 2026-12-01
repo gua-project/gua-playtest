@@ -66,7 +66,7 @@ internal static class ReplayRunCommand
     }
 
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken token,
-        Func<RunStartIdentity, CancellationToken, bool>? admission = null, bool includeTimingDiagnostics = true)
+        Func<RunStartIdentity, CancellationToken, bool>? admission = null, bool includeTimingDiagnostics = true, PipelineIosTarget? deployment = null)
     {
         try
         {
@@ -101,7 +101,7 @@ internal static class ReplayRunCommand
             using var recordingLock = LockInput(recordingFile);
             PackageCompatibility.CheckNative();
             var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
-            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, environment.Profile == "Player", token);
+            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, environment.Profile == "Player", token, deployment);
             var redactor = target.CreateRedactor();
             if (!File.Exists(Path.Combine(managedRoot, ".plan-authority"))) throw new InvalidDataException("ManagedPlanRequired");
             var manager = new PlanManager(managedRoot, redactor);
@@ -217,9 +217,9 @@ internal static class ReplayRunCommand
             });
             var cleanup = new OwnedCleanup();
             cleanup.Register(CleanupStage.InputRelease, connector.Pending.ReleaseAsync);
-            var preparation = new DesktopDeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Replay, endpoint, environment.BuildId, "2", environment.Profile,
+            var preparation = target.DeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Replay, endpoint, environment.BuildId, "2", environment.Profile,
                 "real", ["observe_v1", "guarded_dispatch_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds), TimeSpan.FromMilliseconds(25), 100,
-                Ms(limits.CleanupTimeoutMilliseconds)) { AttachedDeviceId = target.Profile?.Device }, clock, artifacts);
+                Ms(limits.CleanupTimeoutMilliseconds)) { AttachedDeviceId = deployment is null ? target.Profile?.Device : null }, clock, artifacts);
             var playback = new GuaGuardedClickReplay(() => connector.Connection?.Click ?? throw new InvalidOperationException("PreparedGuardRequired"),
                 () => target.Verify(launcher.Process), RecordClick, TimeSpan.FromMilliseconds(25));
             ReplayOutcome outcome;
@@ -295,7 +295,7 @@ internal static class ReplayRunCommand
         "RuntimeStorageUnavailable", "ObservationOnlyCapabilityUnavailable", "RuntimeArgumentsInvalid", "RunAdmissionRejected", "RunAdmissionFailed",
         "ReplayLaneUnsupported", "ReplayInputChanged", "ManagedPlanRequired", "ReplayCandidateNotAccepted"
     };
-    private static Dictionary<string, List<string>> Parse(string[] args)
+    internal static Dictionary<string, List<string>> Parse(string[] args)
     {
         var allowed = new List<string> { "--network-profile", "--allow-root", "--plan", "--managed-root", "--allow-candidate", "--environment", "--executable", "--executable-sha256", "--working-directory", "--output-root", "--argument", "--child-env" };
         if (args.Length > 256) throw new InvalidDataException("RuntimeArgumentsRequired");

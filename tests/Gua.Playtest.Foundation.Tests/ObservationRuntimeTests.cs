@@ -81,6 +81,90 @@ public sealed class ObservationRuntimeTests : IDisposable
     private static bool IsExited(int id)
     { try { using var process = Process.GetProcessById(id); return process.HasExited; } catch (ArgumentException) { return true; } }
 
+
+    [Theory]
+    [InlineData("test-only")]
+    [InlineData("build-test")]
+    [InlineData("build-deploy-test")]
+    [InlineData("test-only", true)]
+    [InlineData("test-only", true, true)]
+    public async Task PipelineUsesCurrentAttemptAndSettlesOwnedRuntime(string mode, bool upload = false, bool missingUploader = false)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var run = (await Inputs("success", Port())).Where(a => a != "--json").ToList();
+        var buildState = Directory.CreateTempSubdirectory();
+        try
+        {
+            string? buildConfig = null, product = null;
+            if (mode != "test-only")
+            {
+                product = "Gua.Playtest.ProcessProbe.exe";
+                var probe = Path.GetDirectoryName(run[run.IndexOf("--argument") + 1])!;
+                var hash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(probe, product))));
+                run[run.IndexOf("--executable-sha256") + 1] = hash;
+                var envFile = run[run.IndexOf("--environment") + 1];
+                var env = JsonNode.Parse(File.ReadAllText(envFile))!;
+                env["buildId"] = "sha256-" + hash;
+                File.WriteAllText(envFile, env.ToJsonString());
+                foreach (var option in new[] { "--executable", "--working-directory", "--argument" })
+                    run.RemoveRange(run.IndexOf(option), 2);
+                File.WriteAllText(Path.Combine(root, "export.cmd"),
+                    $"""@xcopy "{probe}\*" "%GUA_BUILD_OUTPUT%" /e /i /q /y >nul""" + "\r\n@exit /b %errorlevel%");
+                buildConfig = Path.Combine(root, "build.json");
+                File.WriteAllText(buildConfig, JsonSerializer.Serialize(new { provider = "custom",
+                    executable = Path.Combine(Environment.SystemDirectory, "cmd.exe"), projectDirectory = root,
+                    stateDirectory = buildState.FullName, timeoutSeconds = 30, arguments = new[] { "/d", "/c", "export.cmd" } }));
+            }
+            var profile = Path.Combine(root, "pipeline.json");
+            var uploadProvider = upload ? Path.ChangeExtension(run[run.IndexOf("--argument") + 1], ".exe") : "missing";
+            if (missingUploader) uploadProvider = Path.Combine(root, "missing-provider.exe");
+            File.WriteAllText(profile, JsonSerializer.Serialize(new { mode, run, buildConfig, product, uploadProvider }));
+            using var output = new StringWriter();
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            string[] command = upload ? ["pipeline", "--config", profile, "--upload", "--json"] : ["pipeline", "--config", profile, "--json"];
+            var exit = await CliApplication.ExecuteAsync(command, output, stop.Token);
+            Assert.True(exit == (missingUploader ? 12 : 0), output.ToString());
+            using var result = JsonDocument.Parse(output.ToString());
+            if (upload) Assert.Equal(missingUploader ? "Failed" : "Succeeded", result.RootElement.GetProperty("upload").GetString());
+            var saved = upload ? result.RootElement.GetProperty("run") : result.RootElement;
+            var details = saved.GetProperty("details");
+            Assert.Equal("GoalSatisfied", saved.GetProperty("code").GetString());
+            Assert.True(details.GetProperty("postProcessingComplete").GetBoolean());
+            Assert.True(File.Exists(Path.Combine(details.GetProperty("artifactDirectory").GetString()!, "result.json")));
+            Assert.True(IsExited(int.Parse(File.ReadAllText(Path.Combine(root, "pid")))));
+            if (product is not null)
+            {
+                var attempt = Assert.Single(buildState.GetDirectories(), d => d.Name != "cache");
+                Assert.True(File.Exists(Path.Combine(attempt.FullName, mode == "build-deploy-test" ? "deployed" : "output", product)));
+            }
+        }
+        finally { buildState.Delete(true); }
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PipelineInvalidIosTargetHasNoRunOrCredentialDependency(bool wrongDevice)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var args = (await Inputs("success", Port())).Where(a => a != "--json").ToList();
+        foreach (var opt in new[] { "--executable", "--executable-sha256", "--working-directory" })
+            args.RemoveRange(args.IndexOf(opt), 2);
+        while (args.Contains("--argument")) args.RemoveRange(args.IndexOf("--argument"), 2);
+        var env = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "environment.json")))!;
+        var device = Guid.NewGuid();
+        var profile = Path.Combine(root, "network.json");
+        File.WriteAllText(profile, JsonSerializer.Serialize(new { device, trustedIsolatedLan = true,
+            endpoint = env["connection"]!["endpoint"]!.GetValue<string>(), build = env["buildId"]!.GetValue<string>() }));
+        args.AddRange(["--network-profile", profile]);
+        var runs = Directory.CreateDirectory(Path.Combine(root, "runs"));
+        args[args.IndexOf("--output-root") + 1] = runs.FullName;
+        using var output = new StringWriter();
+        var deployment = new PipelineIosTarget(wrongDevice ? Guid.NewGuid() : device,
+            Directory.CreateDirectory(Path.Combine(root, "game.app")).FullName, wrongDevice ? "example.game" : "invalid bundle");
+        Assert.Equal(2, await ObservationRunCommand.ExecuteAsync(args.ToArray(), output, TextWriter.Null, true, default, deployment: deployment));
+        Assert.Contains("InvalidRuntimeProfile", output.ToString());
+        Assert.Empty(runs.GetFileSystemInfos());
+    }
     [Fact]
     public async Task Compact_start_entrypoint_omits_only_timing_diagnostics_and_retains_real_result()
     {

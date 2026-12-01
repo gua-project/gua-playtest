@@ -43,7 +43,7 @@ internal sealed class HeadlessRunner(HttpClient client, Func<string> credential,
             if (input.Length > CliApplication.MaxDocumentBytes) return await Result(2, "InvalidProfiles");
             var profiles = await JsonSerializer.DeserializeAsync<Dictionary<string, string[]>>(input, Json, ct);
             if (profiles is null || profiles.Count == 0 || profiles.Any(p => !Id(p.Key)
-                || p.Value is not [("build" or "source-prepare" or "observe-run" or "click-run" or "fixed-click-run" or "scripted-explore-run" or "replay-run"), ..]
+                || p.Value is not [("pipeline" or "build" or "source-prepare" or "observe-run" or "click-run" or "fixed-click-run" or "scripted-explore-run" or "replay-run"), ..]
                 || p.Value.Any(a => a is null))) return await Result(2, "InvalidProfiles");
 
             var scoped = Directory.CreateDirectory(Path.Combine(Path.GetFullPath(directory), target.Split('/')[^1])).FullName;

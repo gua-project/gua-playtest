@@ -13,6 +13,7 @@ namespace Gua.Playtest.Cli;
 internal sealed class RuntimeRunTarget : IDisposable
 {
     private readonly FileStream? imageLock;
+    private readonly IosDeviceDeployment? iosDevice;
     private int disposed;
     private readonly string? secret;
     internal Uri Endpoint { get; }
@@ -30,8 +31,9 @@ internal sealed class RuntimeRunTarget : IDisposable
         BuildSetting = new("gameExecutableSha256", hash.ToLowerInvariant(), "locked-image-and-OS-listener-owner");
     }
 
-    private RuntimeRunTarget(RuntimeNetworkProfile profile, string key)
+    private RuntimeRunTarget(RuntimeNetworkProfile profile, string key, IosDeviceDeployment? iosDevice)
     {
+        this.iosDevice = iosDevice;
         Profile = profile;
         Endpoint = profile.Endpoint;
         secret = key;
@@ -40,7 +42,7 @@ internal sealed class RuntimeRunTarget : IDisposable
     }
 
     internal static async Task<RuntimeRunTarget> OpenAsync(Dictionary<string, List<string>> options,
-        List<string> roots, EnvironmentDocument environment, bool playerChild, CancellationToken token)
+        List<string> roots, EnvironmentDocument environment, bool playerChild, CancellationToken token, PipelineIosTarget? deployment = null)
     {
         string One(string name) => options.TryGetValue(name, out var values) && values.Count == 1
             ? values[0] : throw new InvalidDataException("RuntimeArgumentsRequired");
@@ -53,12 +55,20 @@ internal sealed class RuntimeRunTarget : IDisposable
             var profile = await RuntimeNetworkCommand.LoadProfileAsync(path, token);
             if (profile.Endpoint != endpoint || profile.Build != environment.BuildId)
                 throw new InvalidDataException("InvalidRuntimeProfile");
+            IosDeviceDeployment? ios = null;
+            if (deployment is not null)
+            {
+                if (profile.Device != deployment.Device) throw new InvalidDataException("InvalidRuntimeProfile");
+                try { ios = new IosDeviceDeployment(deployment.Device, deployment.App, deployment.Bundle); }
+                catch (ArgumentException error) { throw new InvalidDataException("InvalidRuntimeProfile", error); }
+            }
             var bytes = OperatingSystem.IsMacOS() ? RuntimeKeychain.Read(profile.CredentialTarget)
                 : CloudCredentialCommand.ReadSecretBytes(profile.CredentialTarget);
-            try { return new(profile, Encoding.ASCII.GetString(bytes)); }
+            try { return new(profile, Encoding.ASCII.GetString(bytes), ios); }
             finally { CryptographicOperations.ZeroMemory(bytes); }
         }
 
+        if (deployment is not null) throw new InvalidDataException("InvalidRuntimeProfile");
         var executable = StaticPathAuthority.File(One("--executable"), roots, "RuntimeExecutableOutsideRoots");
         var working = StaticPathAuthority.Directory(One("--working-directory"), roots, "RuntimeWorkingDirectoryOutsideRoots");
         var hash = One("--executable-sha256");
@@ -92,6 +102,17 @@ internal sealed class RuntimeRunTarget : IDisposable
             ? redactor.RedactDocument(JsonSerializer.SerializeToElement(new { driver = targetId is null ? "observation-only" : "single-ui-click",
                 clock = "real", hostMode = "attach", sourceEnvironmentCopySha256 = hash, device = Profile!.Device, limits, clickTargetId = targetId }), artifactLimits)
             : ObservationRunCommand.EffectiveConfiguration(hash, limits, Launch, BuildSetting.Value, redactor, artifactLimits, targetId);
+
+    private sealed class BoundConnector(RuntimeNetworkProfile profile, IPreparationConnector connector) : IAuthenticatedDeviceConnector
+    {
+        public ValueTask<IPreparationConnection> ConnectAsync(Guid device, Uri endpoint, CancellationToken token)
+            => profile.Device == device && profile.Endpoint == endpoint ? connector.ConnectAsync(endpoint, token)
+                : throw new InvalidDataException("InvalidRuntimeProfile");
+    }
+
+    internal IDeploymentProvider DeploymentProvider(IProcessLauncher launcher, IPreparationConnector connector)
+        => iosDevice is null ? new DesktopDeploymentProvider(launcher, connector)
+            : new IosDeploymentProvider(iosDevice, new BoundConnector(Profile!, connector));
 
     internal void Verify(IOwnedProcessIdentity? process)
     {

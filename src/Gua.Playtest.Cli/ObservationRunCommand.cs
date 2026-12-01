@@ -55,7 +55,7 @@ internal static class ObservationRunCommand
         }
     }
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken token, bool singleClick = false, bool scriptedExplore = false,
-        Func<RunStartIdentity, CancellationToken, bool>? admission = null, bool includeTimingDiagnostics = true, bool sequence = false)
+        Func<RunStartIdentity, CancellationToken, bool>? admission = null, bool includeTimingDiagnostics = true, bool sequence = false, PipelineIosTarget? deployment = null)
     {
         try
         {
@@ -102,7 +102,7 @@ internal static class ObservationRunCommand
                 throw new InvalidDataException("ScriptedExplorePublicUiRequired");
             var driverName = sequence ? "fixed-ui-clicks" : scriptedExplore ? "scripted-ui-explore" : singleClick ? "single-ui-click" : "observation-only";
             var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
-            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, scriptedExplore || sequence, token);
+            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, scriptedExplore || sequence, token, deployment);
             var endpoint = target.Endpoint;
             var effective = EffectiveExecution.Resolve(scenario, environment);
             var limits = effective.Limits;
@@ -266,9 +266,9 @@ internal static class ObservationRunCommand
                     });
                 cleanup.Register(CleanupStage.ResourceRelease, explore.ReleaseAsync);
             }
-            var preparation = new DesktopDeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Explore, endpoint, environment.BuildId, "2", environment.Profile,
+            var preparation = target.DeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Explore, endpoint, environment.BuildId, "2", environment.Profile,
                 "real", singleClick && !scriptedExplore ? ["observe_v1", "guarded_dispatch_v1"] : ["observe_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds), TimeSpan.FromMilliseconds(25), 100,
-                Ms(limits.CleanupTimeoutMilliseconds)) { AttachedDeviceId = target.Profile?.Device }, clock, artifacts);
+                Ms(limits.CleanupTimeoutMilliseconds)) { AttachedDeviceId = deployment is null ? target.Profile?.Device : null }, clock, artifacts);
             PreparedHost? prepared = null;
             var outcome = await RunExecutor.ExecuteAsync(run, clock, cleanup,
                 async (session, owned, cancel) => (prepared = await preparation.PrepareAsync(session, owned, null,
@@ -404,7 +404,7 @@ internal static class ObservationRunCommand
             !environment.Permissions.Reads.Any(allowed => JsonNode.DeepEquals(allowed, read))))
             throw new InvalidDataException("ObservationOnlyCapabilityUnavailable");
     }
-    private static Dictionary<string, List<string>> Parse(string[] args, bool singleClick, bool sequence)
+    internal static Dictionary<string, List<string>> Parse(string[] args, bool singleClick, bool sequence)
     {
         var allowed = new List<string> { "--network-profile", "--allow-root", "--scenario", "--environment", "--executable", "--executable-sha256", "--working-directory", "--output-root", "--argument", "--child-env" };
         if (singleClick) allowed.Add("--target-id");

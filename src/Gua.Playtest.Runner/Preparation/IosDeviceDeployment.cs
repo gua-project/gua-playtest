@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.RegularExpressions;
 
 namespace Gua.Playtest.Runner.Preparation;
@@ -12,7 +11,7 @@ public sealed class IosDeviceDeployment : IDeviceDeployment
     private readonly Func<string, string[], CancellationToken, Task> run;
 
     public IosDeviceDeployment(Guid device, string app, string bundle)
-        : this(device, app, bundle, DeviceReservation.DirectoryPath, RunToolAsync)
+        : this(device, app, bundle, DeviceReservation.DirectoryPath, LocalToolProcess.RunAsync)
     {
         if (!OperatingSystem.IsMacOS()) throw new PlatformNotSupportedException("MacXcodeRequired");
     }
@@ -75,31 +74,5 @@ public sealed class IosDeviceDeployment : IDeviceDeployment
         var reservation = Reserve();
         try { await reservation.InstallAndLaunchAsync(token); }
         finally { reservation.Release(); }
-    }
-
-    internal static async Task RunToolAsync(string tool, string[] arguments, CancellationToken token)
-    {
-        var info = new ProcessStartInfo(tool) { UseShellExecute = false, RedirectStandardOutput = true,
-            RedirectStandardError = true, RedirectStandardInput = true };
-        foreach (var argument in arguments) info.ArgumentList.Add(argument);
-        token.ThrowIfCancellationRequested();
-        using var process = Process.Start(info) ?? throw new IOException("DeviceToolUnavailable");
-        process.StandardInput.Close();
-        // Drain without buffering output or forwarding device details to logs.
-        var output = Task.WhenAll(process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, token),
-            process.StandardError.BaseStream.CopyToAsync(Stream.Null, token));
-        try
-        {
-            await process.WaitForExitAsync(token);
-            await output.WaitAsync(token);
-        }
-        catch (OperationCanceledException)
-        {
-            try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) when (process.HasExited) { }
-            await process.WaitForExitAsync(CancellationToken.None);
-            try { await output; } catch (OperationCanceledException) { }
-            throw;
-        }
-        if (process.ExitCode != 0) throw new IOException("DeviceToolFailed");
     }
 }
