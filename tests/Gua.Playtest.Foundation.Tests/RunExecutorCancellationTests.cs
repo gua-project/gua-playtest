@@ -942,6 +942,7 @@ public sealed partial class RunTests
         var confirmed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         RunSession.ApprovedOperation? operation = null;
+        string Diagnostic() => $"kind={kind}; entered={entered.Task.Status}; confirmed={confirmed.Task.Status}; ended={ended.Task.Status}";
         var executing = RunExecutor.ExecuteAsync(run, real, new OwnedCleanup(), (_, _) => ValueTask.FromResult(true), (owner, _) => new ValueTask<bool>(RunBlockingFixture(() =>
         {
             try
@@ -969,16 +970,17 @@ public sealed partial class RunTests
         })), caller.Token).AsTask();
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(1)); caller.Cancel();
-            var outcome = await executing.WaitAsync(TimeSpan.FromSeconds(1));
+            await AwaitFixturePhaseAsync(entered.Task, "confirmation-entered", Diagnostic);
+            caller.Cancel();
+            var outcome = await AwaitFixturePhaseAsync(executing, "cancelled-run-finalized", Diagnostic);
             Assert.Equal(kind == "action" ? RunReason.ActionUnconfirmed : RunReason.Cancelled, outcome.Primary.Cause.Reason);
             Assert.False(ended.Task.IsCompleted); resume.Set();
-            Assert.False(await confirmed.Task.WaitAsync(TimeSpan.FromSeconds(1)));
-            await ended.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.False(await AwaitFixturePhaseAsync(confirmed.Task, "late-confirmation-rejected", Diagnostic));
+            await AwaitFixturePhaseAsync(ended.Task, "confirmation-ended", Diagnostic);
             if (operation is not null) { Assert.False(operation.IsOpen); Assert.False(operation.ResultConfirmed); }
             Assert.Same(outcome.Primary, run.Primary); Assert.Equal(outcome.Events, run.Events);
         }
-        finally { resume.Set(); await ended.Task.WaitAsync(TimeSpan.FromSeconds(1)); }
+        finally { resume.Set(); await AwaitFixturePhaseAsync(ended.Task, "finally-confirmation-ended", Diagnostic); }
     }
 
     [Fact]
