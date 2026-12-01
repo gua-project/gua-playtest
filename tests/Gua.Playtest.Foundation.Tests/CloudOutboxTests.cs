@@ -1,0 +1,170 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Gua.Playtest.Cli;
+using Gua.Playtest.Core.Contracts;
+using Xunit;
+
+namespace Gua.Playtest.Foundation.Tests;
+
+public sealed class CloudOutboxTests : IDisposable
+{
+    private readonly string root = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"))).FullName;
+    private readonly string id = Guid.NewGuid().ToString("N");
+    private CloudDeliveryPolicy Policy => new(true, "https://cloud.example", "project", "runner", root,
+        "lab", "Windows", "manual", "build", "shop", "v1");
+    private string PolicyPath => Path.Combine(root, "policy.json");
+    private void Configure(CloudDeliveryPolicy policy) =>
+        File.WriteAllBytes(PolicyPath, JsonSerializer.SerializeToUtf8Bytes(policy, CloudDeliveryPolicy.Json));
+    public void Dispose() => Directory.Delete(root, true);
+    private sealed class Clock : TimeProvider
+    {
+        internal DateTimeOffset Now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class Service(string id) : HttpMessageHandler
+    {
+        internal readonly List<byte[]> Requests = [];
+        internal int Calls;
+        internal bool Offline = true;
+        internal bool LoseReply = true;
+        internal Action? OnExchange;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Calls++;
+            Assert.Equal("https", request.RequestUri!.Scheme);
+            if (Offline) throw new HttpRequestException();
+            if (request.RequestUri.PathAndQuery == "/api/v1/projects/project/runner/token?scope=runs:write")
+            {
+                Assert.Equal("credential", request.Headers.Authorization?.Parameter);
+                OnExchange?.Invoke();
+                return Reply(HttpStatusCode.OK, new { id = "runner", scope = "runs:write", accessToken = "short-lived" });
+            }
+            Assert.Equal("/api/v1/projects/project/runner/runs", request.RequestUri.AbsolutePath);
+            Assert.Equal("short-lived", request.Headers.Authorization?.Parameter);
+            Requests.Add(await request.Content!.ReadAsByteArrayAsync(token));
+            if (LoseReply) { LoseReply = false; throw new HttpRequestException(); }
+            return Reply(HttpStatusCode.OK, new { runId = id });
+        }
+        private static HttpResponseMessage Reply(HttpStatusCode status, object body) =>
+            new(status) { Content = new StringContent(JsonSerializer.Serialize(body)) };
+    }
+
+    [Fact]
+    public async Task Restart_backoff_and_lost_ack_replay_the_same_payload()
+    {
+        var clock = new Clock();
+        using var service = new Service(id);
+        using var client = new HttpClient(service);
+        Configure(Policy);
+        CloudOutbox Open() => new(Policy, PolicyPath, client, () => "credential", clock);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { runId = id });
+        Open().Enqueue(id, bytes);
+        Assert.False(await Open().FlushAsync(default));
+        service.Offline = false;
+        Assert.False(await Open().FlushAsync(default));
+        Assert.Equal(1, service.Calls);
+        clock.Now += TimeSpan.FromSeconds(2);
+        Assert.False(await Open().FlushAsync(default));
+        Assert.Single(service.Requests);
+        clock.Now += TimeSpan.FromSeconds(4);
+        Assert.True(await Open().FlushAsync(default));
+        Assert.True(await Open().FlushAsync(default));
+        Assert.Equal(2, service.Requests.Count);
+        Assert.All(service.Requests, request => Assert.Equal(bytes, request));
+        Assert.Empty(Directory.GetFiles(Policy.DirectoryPath, "*.pending"));
+    }
+
+    [Fact]
+    public async Task Disabled_and_corrupt_receipts_issue_no_requests()
+    {
+        using var service = new Service(id);
+        using var client = new HttpClient(service);
+        Configure(Policy);
+        var box = new CloudOutbox(Policy, PolicyPath, client, () => "credential", TimeProvider.System);
+        box.Enqueue(id, JsonSerializer.SerializeToUtf8Bytes(new { runId = id }));
+        var file = Assert.Single(Directory.GetFiles(Policy.DirectoryPath, "*.pending"));
+        var disabled = Policy with { Enabled = false };
+        var config = Path.Combine(root, "disabled.json");
+        File.WriteAllBytes(config, JsonSerializer.SerializeToUtf8Bytes(disabled, CloudDeliveryPolicy.Json));
+        using var output = new StringWriter();
+        Assert.Equal(0, await CliApplication.ExecuteAsync(["cloud-flush", "--config", config, "--watch", "--json"], output));
+        Assert.Contains("CloudDisabled", output.ToString());
+        Assert.True(File.Exists(file));
+        var entry = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(file))!;
+        entry["sha256"] = new string('0', 64);
+        File.WriteAllText(file, entry.ToJsonString());
+        Assert.False(await box.FlushAsync(default));
+        Assert.True(File.Exists(file));
+        Assert.Equal(0, service.Calls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Permission_is_rechecked_before_each_request(bool duringExchange)
+    {
+        Configure(Policy);
+        using var service = new Service(id) { Offline = false };
+        using var client = new HttpClient(service);
+        var box = new CloudOutbox(Policy, PolicyPath, client, () => "credential", TimeProvider.System);
+        foreach (var runId in new[] { id, Guid.NewGuid().ToString("N") })
+            box.Enqueue(runId, JsonSerializer.SerializeToUtf8Bytes(new { runId }));
+        void Disable() => Configure(Policy with { Enabled = false });
+        if (duringExchange) service.OnExchange = Disable;
+        else Disable();
+        Assert.False(await box.FlushAsync(default));
+        Assert.Empty(service.Requests);
+        Assert.Equal(duringExchange ? 1 : 0, service.Calls);
+        Assert.Equal(2, Directory.GetFiles(Policy.DirectoryPath, "*.pending").Length);
+    }
+
+    [Fact]
+    public async Task Inaccessible_state_never_reports_a_successful_flush()
+    {
+        var file = Path.Combine(root, "state");
+        File.WriteAllText(file, "occupied");
+        Configure(Policy with { StateDirectory = file });
+        using var output = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync(["cloud-flush", "--config", PolicyPath, "--json"], output));
+        Assert.Contains(OperatingSystem.IsWindows() ? "CloudOutboxUnavailable" : "CloudCredentialStoreUnavailable", output.ToString());
+    }
+
+    [Fact]
+    public async Task Saved_identity_and_exit_are_correlated_without_exporting_private_evidence()
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(root, id)).FullName;
+        var scenario = new { kind = "scenario", scenarioId = "shop", definitionVersion = "v1" };
+        var hash = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(scenario)));
+        var env = new string('b', 64);
+        var identity = new RunIdentity("shop", "v1", hash, "build", env);
+        var start = new RunStartIdentity(id, identity, new string('f', 64));
+        var json = CloudDeliveryPolicy.Json;
+        File.WriteAllBytes(Path.Combine(dir, "run.json"), JsonSerializer.SerializeToUtf8Bytes(new { kind = "playtestRunStorage",
+            storageVersion = 1, runId = id, executionState = "Preparing", profile = "Debug", settings = Array.Empty<string>(),
+            versions = new { }, identity, inputs = new[] { new { name = "scenario", sha256 = hash, sourceSha256 = hash, document = scenario } } }, json));
+        File.AppendAllText(Path.Combine(dir, "run.json"), new string(' ', 1024 * 1024));
+        File.WriteAllBytes(Path.Combine(dir, "result.json"), JsonSerializer.SerializeToUtf8Bytes(new { kind = "result", schemaVersion = 1,
+            runId = id, status = "Passed", reason = "GoalSatisfied", origin = "Condition", phase = "Execution",
+            postProcessing = new { complete = false, reasons = new[] { "ArtifactFailed" } }, finishedAt = DateTimeOffset.UtcNow }));
+        var run = JsonSerializer.SerializeToElement(new { status = "Passed", code = "GoalSatisfied", details = new {
+            runId = id, artifactDirectory = dir, effectiveEnvironmentSha256 = env, postProcessingComplete = false,
+            connection = "ready", secret = "wss://test/?key=PRIVATE" } });
+        var payload = await CloudDelivery.ProjectAsync(Policy, start, run, 11);
+        Assert.DoesNotContain("PRIVATE", Encoding.UTF8.GetString(payload));
+        Assert.DoesNotContain("artifactDirectory", Encoding.UTF8.GetString(payload));
+        using var doc = JsonDocument.Parse(payload);
+        Assert.Equal(11, doc.RootElement.GetProperty("cli").GetProperty("exitCode").GetInt32());
+        Assert.False(doc.RootElement.GetProperty("result").GetProperty("postProcessingComplete").GetBoolean());
+        await Assert.ThrowsAsync<InvalidDataException>(() => CloudDelivery.ProjectAsync(Policy, start, run, 0));
+        var resultFile = Path.Combine(dir, "result.json");
+        var original = File.ReadAllText(resultFile);
+        File.WriteAllText(resultFile, original.Replace("Execution", "UnknownStage"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => CloudDelivery.ProjectAsync(Policy, start, run, 11));
+        File.WriteAllText(resultFile, original);
+        File.Delete(Path.Combine(dir, "run.json"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => CloudDelivery.ProjectAsync(Policy, start, run, 11));
+    }
+}

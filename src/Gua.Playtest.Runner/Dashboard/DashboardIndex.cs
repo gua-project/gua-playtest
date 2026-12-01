@@ -143,7 +143,17 @@ public sealed class DashboardIndex
             return new DashboardSelection(s, latest, state);
         }).ToArray();
 
-    private async ValueTask<DashboardRun> ReadRunAsync(string directory, string key, CancellationToken token)
+    /// <summary>Read the known local Run's metadata and result with the dashboard's path, identity and byte checks.</summary>
+    public static ValueTask<DashboardRun> ReadStoredSummaryAsync(string directory, CancellationToken token = default)
+    {
+        directory = LocalPath(directory);
+        var index = new DashboardIndex(Path.Combine(directory, "run.json"), [directory], [directory],
+            new DashboardLimits(MaxFileBytes: 16 * 1024 * 1024, MaxIndexBytes: 256L * 1024 * 1024));
+        index.remaining = index.limits.MaxIndexBytes;
+        return index.ReadRunAsync(directory, index.RunKey(directory), token, includeDetails: false);
+    }
+
+    private async ValueTask<DashboardRun> ReadRunAsync(string directory, string key, CancellationToken token, bool includeDetails = true)
     {
         var runId = Path.GetFileName(directory);
         RunIdentity? identity = null; string? scenarioId = null; DateTimeOffset? started = null;
@@ -236,7 +246,7 @@ public sealed class DashboardIndex
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception e) when (ReadFailure(e)) { state = e is FileNotFoundException ? "Unsettled" : "ResultUnreadable"; }
-        var details = ReadDetails(directory, key, result, token);
+        var details = includeDetails ? ReadDetails(directory, key, result, token) : [];
         if (metadataState == "RunUnreadable") { identity = null; scenarioId = null; state = "RunUnreadable"; }
         var displayedRunId = result?.RunId ?? (metadataState == "Ready" ? runId : "Unknown-" + key);
         return new(key, displayedRunId, identity?.ScenarioId ?? scenarioId, identity?.DefinitionVersion, identity?.ScenarioSha256,

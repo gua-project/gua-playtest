@@ -81,6 +81,34 @@ public sealed class ObservationRuntimeTests : IDisposable
     private static bool IsExited(int id)
     { try { using var process = Process.GetProcessById(id); return process.HasExited; } catch (ArgumentException) { return true; } }
 
+    [Fact]
+    public async Task PipelineQueuesTheSettledRuntimeResultWithoutCloudCredentials()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var run = (await Inputs("success", Port())).Where(arg => arg != "--json").ToArray();
+        var scenario = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "scenario.json")))!;
+        var build = "sha256-" + run[Array.IndexOf(run, "--executable-sha256") + 1];
+        var policy = new CloudDeliveryPolicy(true, "https://localhost", Guid.NewGuid().ToString("N"), "lab-runner",
+            Path.Combine(root, "outbox"), "lab", "Windows", "manual", build,
+            scenario["scenarioId"]!.GetValue<string>(), scenario["definitionVersion"]!.GetValue<string>());
+        var cloudPolicy = Path.Combine(root, "cloud.json");
+        File.WriteAllBytes(cloudPolicy, JsonSerializer.SerializeToUtf8Bytes(policy, CloudDeliveryPolicy.Json));
+        var profile = Path.Combine(root, "pipeline.json");
+        File.WriteAllBytes(profile, JsonSerializer.SerializeToUtf8Bytes(new { mode = "test-only", run, cloudPolicy }));
+        using var output = new StringWriter();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        Assert.Equal(12, await CliApplication.ExecuteAsync(["pipeline", "--config", profile, "--upload", "--json"], output, stop.Token));
+        using var reply = JsonDocument.Parse(output.ToString());
+        Assert.Equal("Queued", reply.RootElement.GetProperty("upload").GetString());
+        Assert.Equal(0, reply.RootElement.GetProperty("runExit").GetInt32());
+        var id = reply.RootElement.GetProperty("run").GetProperty("details").GetProperty("runId").GetString();
+        using var entry = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(policy.DirectoryPath, id + ".pending")));
+        using var body = JsonDocument.Parse(entry.RootElement.GetProperty("payload").GetBytesFromBase64());
+        Assert.Equal(id, body.RootElement.GetProperty("runId").GetString());
+        Assert.Equal("GoalSatisfied", body.RootElement.GetProperty("result").GetProperty("reason").GetString());
+        Assert.Equal("ready", body.RootElement.GetProperty("connection").GetString());
+        Assert.True(IsExited(int.Parse(File.ReadAllText(Path.Combine(root, "pid")))));
+    }
 
     [Theory]
     [InlineData("test-only")]

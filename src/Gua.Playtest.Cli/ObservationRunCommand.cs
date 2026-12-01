@@ -27,22 +27,6 @@ internal static class ObservationRunCommand
     }
     private sealed class ObserverAvailable : IPreparationPlannerCheck
     { public ValueTask<bool> CheckAsync(CancellationToken token) { token.ThrowIfCancellationRequested(); return ValueTask.FromResult(true); } }
-    private sealed class Connector(Func<Uri, GuaObservationConnection> connect) : IPreparationConnector
-    {
-        internal GuaObservationConnection? Connection;
-        internal readonly PendingConnections Pending = new();
-        public ValueTask<IPreparationConnection> ConnectAsync(Uri endpoint, CancellationToken token) => new(Task.Run<IPreparationConnection>(async () =>
-        {
-            token.ThrowIfCancellationRequested();
-            var connection = await ReadyConnection.AcquireAsync(() => Pending.Track(() => connect(endpoint)), token);
-            if (!Pending.Handoff(connection))
-            {
-                await connection.ReleaseAsync(CancellationToken.None);
-                throw new OperationCanceledException(token);
-            }
-            return Connection = connection;
-        }, token));
-    }
     private sealed class Launcher : IProcessLauncher
     {
         internal IOwnedProcessIdentity? Process;
@@ -192,7 +176,7 @@ internal static class ObservationRunCommand
                 }
             }
             var launcher = new Launcher();
-            var connector = new Connector(address =>
+            var connector = new RuntimeRunConnector(address =>
             {
                 target.Verify(launcher.Process);
                 return new(address, environment.BuildId, environment.Profile, clock, success, null,
@@ -307,7 +291,7 @@ internal static class ObservationRunCommand
             var capturedRecording = recording?.Freeze();
             var completion = await CompletePreservingOutcomeAsync(artifacts, outcome, capturedRecording);
             return await CommandOutput.WriteAsync(output, diagnostics, json, outcome.Primary.Status.ToString(), outcome.Primary.Cause.Reason.ToString(),
-                completion.ExitCode(outcome), new { runId = store.RunId, artifactDirectory = store.DirectoryPath,
+                completion.ExitCode(outcome), new { runId = store.RunId, artifactDirectory = store.DirectoryPath, connection = connector.Status(outcome.Primary.Cause.Reason),
                     ownedProcessId = launcher.Process?.ProcessId,
                     effectiveEnvironmentSha256 = runtimeHash,
                     driver = driverName, click = lastClick, actions = run.Budget.Snapshot.Actions,

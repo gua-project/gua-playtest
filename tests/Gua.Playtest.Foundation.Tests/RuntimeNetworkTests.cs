@@ -5,6 +5,9 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Gua.Playtest.GuaIntegration;
+using Gua.Playtest.Cli;
+using Gua.Playtest.Runner.Execution;
+using Gua.Testing;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
@@ -76,6 +79,15 @@ public sealed class RuntimeNetworkTests
             mode == "wrong-build" ? "different" : "actual");
         var credential = Encoding.ASCII.GetBytes(mode == "wrong-key" ? RandomNumberGenerator.GetHexString(64, lowercase: true) : key);
         Task Observe() => RuntimeNetworkObservation.ObserveAsync(profile, credential, CancellationToken.None);
+        if (mode == "wrong-ack")
+        {
+            var endpoint = new GuaNetworkBridgeEndpoint(profile.Endpoint.AbsoluteUri, key);
+            var connector = new RuntimeRunConnector(uri => new GuaObservationConnection(uri, "actual", "Debug",
+                new FakeClock(), null, null, 100, 65536, TimeSpan.FromSeconds(3), () => { }, (_, _) => { },
+                false, null, false, endpoint, profile));
+            await Assert.ThrowsAsync<InvalidDataException>(() => connector.ConnectAsync(profile.Endpoint, default).AsTask());
+            Assert.Equal("authentication_failed", connector.Status(RunReason.ExecutionError));
+        }
         if (mode == "success")
         {
             await Observe();

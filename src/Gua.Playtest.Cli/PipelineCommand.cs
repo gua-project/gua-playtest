@@ -11,7 +11,7 @@ internal static class PipelineCommand
     private sealed record Source(string Repository, string TrustedRef, string Sha, string Root);
     private sealed record Ios(Guid Device, string Bundle);
     private sealed record Profile(string Mode, string[] Run, string? BuildConfig = null, string? Product = null,
-        Source? Source = null, Ios? Ios = null, string? UploadProvider = null);
+        Source? Source = null, Ios? Ios = null, string? UploadProvider = null, string? CloudPolicy = null);
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -32,7 +32,13 @@ internal static class PipelineCommand
             using var input = File.OpenRead(file);
             if (input.Length > CliApplication.MaxDocumentBytes) return await Invalid();
             var profile = await JsonSerializer.DeserializeAsync<Profile>(input, Json, token);
-            if (profile is null || !Valid(profile) || upload && !Path.IsPathFullyQualified(profile.UploadProvider ?? "")) return await Invalid();
+            if (profile is null || !Valid(profile) || upload && (!Path.IsPathFullyQualified(profile.CloudPolicy ?? profile.UploadProvider ?? "")
+                || profile.CloudPolicy is not null && profile.UploadProvider is not null)) return await Invalid();
+            var cloud = upload && profile.CloudPolicy is not null ? await CloudDeliveryPolicy.LoadAsync(profile.CloudPolicy, token) : null;
+            if (cloud?.Enabled == true && !OperatingSystem.IsWindows())
+                return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "CloudCredentialStoreUnavailable", 2);
+            RunStartIdentity? start = null;
+            Func<RunStartIdentity, CancellationToken, bool>? admit = cloud?.Enabled == true ? (identity, _) => { start = identity; return true; } : null;
             token.ThrowIfCancellationRequested();
 
             string? project = null;
@@ -88,15 +94,19 @@ internal static class PipelineCommand
             // Preparation inside the Run owns deployment/launch, readiness and cleanup through terminal settlement.
             async Task<int> Play(TextWriter writer, bool asJson)
             {
+                if (ios is null && admit is not null)
+                    return await CliApplication.ExecuteWithRunAdmissionAsync([.. argv, "--json"], writer, diagnostics, admit, token);
                 if (ios is null) return await CliApplication.ExecuteAsync(asJson ? [.. argv, "--json"] : argv, writer, diagnostics, token);
                 return argv[0] == "replay-run"
-                    ? await ReplayRunCommand.ExecuteAsync(argv, writer, diagnostics, asJson, token, deployment: ios)
+                    ? await ReplayRunCommand.ExecuteAsync(argv, writer, diagnostics, asJson, token, admission: admit, deployment: ios)
                     : await ObservationRunCommand.ExecuteAsync(argv, writer, diagnostics, asJson, token,
-                        singleClick: argv[0] == "click-run", deployment: ios);
+                        singleClick: argv[0] == "click-run", admission: admit, deployment: ios);
             }
-            if (!upload) return await Play(output, json);
+            if (!upload || cloud?.Enabled == false) return await Play(output, json);
             using var captured = new StringWriter();
             int playExit = await Play(captured, true);
+            if (cloud is not null)
+                return await PipelineUpload.CloudAsync(cloud, profile.CloudPolicy!, start, captured.ToString(), playExit, output, diagnostics, json, token);
             return await PipelineUpload.CompleteAsync(profile.UploadProvider!, captured.ToString(), playExit,
                 output, diagnostics, json, token);
         }
