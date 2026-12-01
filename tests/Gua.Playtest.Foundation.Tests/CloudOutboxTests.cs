@@ -31,11 +31,13 @@ public sealed class CloudOutboxTests : IDisposable
         internal bool Offline = true;
         internal bool LoseReply = true;
         internal Action? OnExchange;
+        internal TimeSpan Latency;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             Calls++;
             Assert.Equal("https", request.RequestUri!.Scheme);
             if (Offline) throw new HttpRequestException();
+            await Task.Delay(Latency, token);
             if (request.RequestUri.PathAndQuery == "/api/v1/projects/project/runner/token?scope=runs:write")
             {
                 Assert.Equal("credential", request.Headers.Authorization?.Parameter);
@@ -50,6 +52,54 @@ public sealed class CloudOutboxTests : IDisposable
         }
         private static HttpResponseMessage Reply(HttpStatusCode status, object body) =>
             new(status) { Content = new StringContent(JsonSerializer.Serialize(body)) };
+    }
+
+    [Fact]
+    public async Task StandaloneDeliveryWaitsForActiveAttemptAndRetainsPerRequestTimeouts()
+    {
+        Configure(Policy);
+        CloudCredentialCommand.TryTarget(Policy.Origin, Policy.Project, out var target);
+        using var service = new Service(id) { Offline = false, LoseReply = false, Latency = TimeSpan.FromSeconds(4.2) };
+        using var client = new HttpClient(service) { Timeout = TimeSpan.FromSeconds(10) };
+        var box = new CloudOutbox(Policy, PolicyPath, client, () => "credential", TimeProvider.System);
+        box.Enqueue(id, JsonSerializer.SerializeToUtf8Bytes(new { runId = id }));
+        using (await CloudRegistration.LockAsync(target, default, ".attempt"))
+        {
+            Assert.False(await box.FlushAsync(default));
+            Assert.Equal(0, service.Calls);
+        }
+        Assert.True(await box.FlushAsync(default));
+        Assert.Equal(2, service.Calls);
+    }
+
+    [Theory]
+    [InlineData(0, 12)]
+    [InlineData(10, 10)]
+    [InlineData(11, 11)]
+    public async Task AttemptProjectionFailurePreservesGameExit(int runExit, int expectedExit)
+    {
+        var attempt = new HeadlessRunner.Attempt("registration", Policy.RunnerId);
+        var start = new RunStartIdentity(id, new("different-scenario", "v1", new string('a', 64), Policy.BuildId,
+            new string('b', 64)), new string('c', 64));
+        var run = JsonSerializer.Serialize(new { details = new { runId = id, connection = "ready" } });
+        Assert.Equal(expectedExit, await PipelineUpload.PrepareAttemptAsync(attempt, Policy, PolicyPath, new string('f', 40), start, run, runExit));
+        Assert.Null(attempt.Pending);
+    }
+
+    [Fact]
+    public async Task DisabledJobPolicyUsesTheLocalRunEntryPoint()
+    {
+        Configure(Policy with { Enabled = false });
+        var pipeline = Path.Combine(root, "pipeline.json");
+        File.WriteAllText(pipeline, JsonSerializer.Serialize(new { mode = "test-only", cloudPolicy = PolicyPath, run = new[] { "observe-run" } }));
+        using var expected = new StringWriter();
+        var expectedExit = await CliApplication.ExecuteAsync(["observe-run", "--json"], expected, TextWriter.Null, default);
+        using var output = new StringWriter();
+        var attempt = new HeadlessRunner.Attempt("unused", Policy.RunnerId);
+        Assert.Equal(expectedExit, await PipelineCommand.ExecuteAsync(["pipeline", "--config", pipeline, "--upload"], output,
+            TextWriter.Null, true, default, attempt));
+        Assert.Equal(expected.ToString(), output.ToString());
+        Assert.Null(attempt.Pending);
     }
 
     [Fact]

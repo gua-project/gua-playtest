@@ -87,7 +87,7 @@ Gua.Testing 1.4.1 の API を使う経路でも、ホスト側で状態確認と
 
 ## Cloud Runner の資格情報（Windows）
 
-`gua-playtest cloud-auth store --origin https://cloud.example --project <id>` は、標準入力にパイプを接続したときだけトークンを受け取る。信頼できる発行元の出力をパイプで渡す。トークンをコマンド行や履歴に書かない。入力は空白を含まない印字可能 ASCII 1〜2560 バイトで、末尾の改行は省略できる。プロジェクト ID は英数字、ハイフン、アンダースコアの1〜128文字。
+`gua-playtest cloud-auth store --origin https://cloud.example --project <id>` は、標準入力のパイプから Cloud が発行した登録資格情報を受け取る。信頼できる発行元の出力をパイプで渡す。トークンをコマンド行や履歴に書かない。入力は空白を含まない印字可能 ASCII 1〜2560 バイトで、末尾の改行は省略できる。プロジェクト ID は英数字、ハイフン、アンダースコアの1〜128文字。
 
 明示した HTTPS オリジンとプロジェクトごとに、現在のユーザーの Windows 資格情報マネージャーに保存する。同じ組み合わせで再度 store すると置き換える。`gua-playtest cloud-auth forget --origin https://cloud.example --project <id>` はその端末の保存項目を削除する。いずれも通信は行わず、既存のローカル Run はこの資格情報を読まない。ゲームの Environment や LAN 共有キーには設定しない。
 
@@ -103,19 +103,31 @@ gua-playtest headless --connect --origin https://cloud.example --project sample 
 
 profiles.json はプロファイル ID から既存 CLI の引数配列への JSON オブジェクト。例えば `{"observe":["observe-run", ...]}` の `...` に、手元で動作確認した observe-run の全引数を JSON 文字列として指定する。observe-run、click-run、fixed-click-run、scripted-explore-run、replay-run、source-prepare、build、pipeline を受け付ける。絶対パスを使い、プロファイル、参照先、状態ディレクトリは信頼するローカル管理者と実行ユーザーだけが変更できる場所に置く。変更の反映には再起動が必要。同じ Runner は再起動後も同じ状態ディレクトリを使用する。
 
-### ジョブ API の暫定契約
+### 手動ジョブの取得と完了
 
-Cloud のジョブキュー（gua-project/gua-cloud#14）との統合に向けたクライアント側契約。現行 Worker はジョブ API を提供していない。以下はいずれも HTTPS POST、認証はオリジン・プロジェクトに対応する Bearer token。OS の証明書検証を使用し、リダイレクトを追跡しない。接続先、LAN キー、TLS 設定、実行引数はジョブに含められない。
+初回の claim 前に登録資格情報を `jobs:work` に交換する。ジョブ操作の 401 は再交換して一度再試行する。登録自体が失効していれば停止する。同じ Windows ユーザーの同じ登録に対する交換と送信はプロセス間で直列化する。以下はいずれも HTTPS POST。OS の証明書検証を使用し、リダイレクトを追跡しない。接続先、LAN キー、TLS 設定、実行引数はジョブに含められない。
 
 | /api/v1/projects/{project}/runner/ 以下 | 要求と応答 |
 | --- | --- |
 | claim | `{"profileIds":["observe"]}`。204 は空、200 は jobId・attemptId・profileId のみを持つ JSON。ID は ASCII 英数字・ハイフン・アンダースコアで1〜128文字。 |
 | jobs/{jobId}/attempts/{attemptId}/heartbeat | 空オブジェクト。204 が当該 attempt のリースを30秒更新する。409 は取消・失効を表す。 |
-| jobs/{jobId}/attempts/{attemptId}/complete | outcome に CliExit と既存 CLI 終了コードを連結した文字列、ProfileRejected、または AlreadyClaimed を渡す。サーバーは現行 attempt を照合し、同一通知を冪等に扱い、失効後は409を返す。 |
+| jobs/{jobId}/attempts/{attemptId}/complete | outcome に CliExit と既存 CLI 終了コードを連結した文字列、ProfileRejected、または AlreadyClaimed を渡す。実行したコミットを確認でき、Cloud が Run を受理した場合は runId も渡す。サーバーは現行 attempt を照合し、同一通知を冪等に扱い、失効後は409を返す。 |
 
 初回 heartbeat 成功後に最大1件を実行する。実行中は5秒間隔で更新し、HTTP 期限は5秒。更新失敗・取消・Ctrl+C は実行に中断を伝え、終了処理を待つ。通信エラー、429、5xx は2秒後に再取得する。資格情報欠落、認証拒否、未知の応答形式は終了2。Ctrl+C は終了4。結果の本体は従来の CLI がローカルに保存する。完了通知はキュー用であり、Run や Artifact のアップロードは別工程となる。
 
 状態はオリジンとプロジェクト単位で排他する。起動前にジョブ ID をディスクに予約し、終了後に当該 attempt の終了コードを保存する。応答喪失後の同一 attempt 再配信には保存値を返す。停止時に結果が未確定のジョブや別 attempt には AlreadyClaimed を返し、同じジョブの操作を再実行しない。手動復旧時は保存済み Run を調べてから新規ジョブの要否を判断する。状態の削除、複数端末にまたがる一意性、Cloud の再配信・リース裁定はローカル排他の保証外。
+
+### 会員画面から Run を元の Attempt に紐付ける
+
+1. `cloud-auth store` で登録資格情報を一度保存する。ビルドに使用するリポジトリ、承認 ref、固定 SHA を pipeline の `source` に設定する。`build-test` または `build-deploy-test` を選び、ビルドがその checkout から作った product を起動する。カスタムビルドでは設定したコマンドとその入力を管理者が管理する。
+2. pipeline に有効な `cloudPolicy` を指定する。origin、project、runnerId は登録と一致させる。profiles.json に `{"smoke":["pipeline","--config","C:\\Runner\\pipeline.json","--upload"]}` を登録して headless を起動する。
+3. オンライン表示を確認して、会員画面で同じプロファイル、リポジトリ、コミットを選んで依頼する。手動割当には要求 SHA が含まれない。Runner は取得時に HEAD を検証した checkout からビルドして実行し、その SHA、起動種別 `manual`、保存済み Run と照合した CLI 終了コードを送る。Cloud は完了時に依頼の SHA、起動種別、Runner、終了コードを照合する。受付済み Run と Attempt の runId が一致したことを確認する。
+
+再起動時は同じユーザー・登録・プロファイル・`--state` で headless を起動する。Job と Attempt ごとの記録に送信先・送信内容を保存し、同じ割当の heartbeat が通ったときだけ再送する。応答喪失時は同じ Run ID とバイト列を再利用する。Run 受理後は完了通知だけを再試行する。ゲームの起動前に失敗した場合は CLI 終了コードだけを通知する。SHA 等の照合が拒否された場合は関連付けを行わず、成功 Run の送信失敗を CliExit12 とする。Cloud に単独の Run が残る場合がある。
+
+期限切れ・取消後の Attempt には送信を開始しない。送信中にリースが切れた場合は Cloud 側の完了条件で関連付けを拒否する。別 Attempt は同じゲームを起動せず AlreadyClaimed で終了する。状態ファイルを削除せず、元の Run と Job 履歴を確認する。プロファイル修正後に再実行する場合は新しい Job を明示的に依頼する。手動 Job の再送は headless が担当する。単独実行のキューには cloud-flush を使用する。同じ登録で Job を処理中は単独送信をキューに保持し、次の flush で再試行する。
+
+ローカル Worker/D1 での再現手順は [Cloud Attempt 統合試験](cloud-attempt-integration.md) を参照。
 
 ## GitHub ソースの準備
 
@@ -270,14 +282,14 @@ Source、Build、生成物確認、配置で失敗したら後続の工程を停
 }
 ~~~
 
-実行に使う公開可能な build・Scenario・版の識別子を明示する。Windows EXE の buildId は `sha256-<固定した実行ファイルのハッシュ>`。ヘッドレス用には `trigger: "automatic"` のプロファイルを用意する。設定・保存先は実行ユーザーが管理する私有ディレクトリに置き、同じ登録には同じ stateDirectory を使う。
+実行に使う公開可能な build・Scenario・版の識別子を明示する。Windows EXE の buildId は `sha256-<固定した実行ファイルのハッシュ>`。単独送信では設定の trigger、会員画面の手動 Job では manual を使用する。設定・保存先は実行ユーザーが管理する私有ディレクトリに置き、同じ登録には同じ stateDirectory を使う。
 
 ~~~powershell
 gua-playtest pipeline --config C:\Runner\pipeline.json --upload --json
 gua-playtest cloud-flush --config C:\Runner\cloud.json --watch
 ~~~
 
-`--upload` と `enabled: true` の両方で送信を有効にする。Run 開始時の identity、Dashboard の保存済み Run と result、CLI の終了コード・結果が一致した場合だけ結果サマリーを送る。送信対象は Run ID、許可した識別子・端末・起動理由、Scenario／環境の SHA-256、接続状態、一次結果と後処理完了状態。commitSha と report は null。Cloud の Run API に生ログ・画像・Trace・Recording・HTML・接続 URL・証明書・LAN キーを渡さない。API の契約は [外部 Run 登録](https://github.com/gua-project/gua-cloud/blob/main/docs/external-runs.md) を参照。
+`--upload` と `enabled: true` の両方で送信を有効にする。Run 開始時の identity、Dashboard の保存済み Run と result、CLI の終了コード・結果が一致した場合だけ結果サマリーを送る。送信対象は Run ID、許可した識別子・端末・起動理由、Scenario／環境の SHA-256、接続状態、一次結果と後処理完了状態。単独送信の commitSha と report は null。Cloud の Run API に生ログ・画像・Trace・Recording・HTML・接続 URL・証明書・LAN キーを渡さない。API の契約は [外部 Run 登録](https://github.com/gua-project/gua-cloud/blob/main/docs/external-runs.md) を参照。
 
 各 Run を送信前にディスクへ書き、SHA-256 を検査してから、OS の証明書検証を使う HTTPS で送る。応答喪失後も同じ宛先・Run ID・同一バイトを送り、Cloud が同じ ID を 200／201 で確認した後にキューから消す。`--watch` は2秒ごとに設定を読み直し、再送期限に達した項目を処理する。サービス再起動後も同じ設定で再開できる。単発で処理するには `--watch` を省く。最初の失敗から2秒、4秒と待ち時間を延ばし、上限は5分。停止中のキューを再開するには watcher を起動する。`enabled: false` は保存済みキューを保持して watcher を終了する。設定の送信先・Runner・公開範囲を変更すると別キューになり、以前の結果は元の設定でのみ再送する。
 

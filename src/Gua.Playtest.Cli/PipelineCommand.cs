@@ -20,7 +20,7 @@ internal static class PipelineCommand
     };
 
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics,
-        bool json, CancellationToken token)
+        bool json, CancellationToken token, HeadlessRunner.Attempt? attempt = null)
     {
         var stage = "Profile";
         Task<int> Invalid() => CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "Pipeline" + stage + "Invalid", 2);
@@ -37,6 +37,8 @@ internal static class PipelineCommand
             var cloud = upload && profile.CloudPolicy is not null ? await CloudDeliveryPolicy.LoadAsync(profile.CloudPolicy, token) : null;
             if (cloud?.Enabled == true && !OperatingSystem.IsWindows())
                 return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "CloudCredentialStoreUnavailable", 2);
+            if (attempt is not null && cloud?.Enabled == true && (!attempt.Matches(cloud) || profile.Source is null))
+                return await Invalid();
             RunStartIdentity? start = null;
             Func<RunStartIdentity, CancellationToken, bool>? admit = cloud?.Enabled == true ? (identity, _) => { start = identity; return true; } : null;
             token.ThrowIfCancellationRequested();
@@ -105,6 +107,9 @@ internal static class PipelineCommand
             if (!upload || cloud?.Enabled == false) return await Play(output, json);
             using var captured = new StringWriter();
             int playExit = await Play(captured, true);
+            if (attempt is not null && cloud is not null)
+                return await PipelineUpload.PrepareAttemptAsync(attempt, cloud, profile.CloudPolicy!, profile.Source!.Sha,
+                    start, captured.ToString(), playExit);
             if (cloud is not null)
                 return await PipelineUpload.CloudAsync(cloud, profile.CloudPolicy!, start, captured.ToString(), playExit, output, diagnostics, json, token);
             return await PipelineUpload.CompleteAsync(profile.UploadProvider!, captured.ToString(), playExit,
@@ -112,7 +117,7 @@ internal static class PipelineCommand
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return await StageResult(4); }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
-            JsonException or ArgumentException or NotSupportedException) { return await Invalid(); }
+            JsonException or ArgumentException or NotSupportedException or KeyNotFoundException or InvalidOperationException) { return await Invalid(); }
 
         Task<int> StageResult(int exit) => CommandOutput.WriteAsync(output, diagnostics, json,
             exit == 4 ? "Interrupted" : "Invalid", "Pipeline" + stage + (exit == 4 ? "Interrupted" : "Failed"), exit);

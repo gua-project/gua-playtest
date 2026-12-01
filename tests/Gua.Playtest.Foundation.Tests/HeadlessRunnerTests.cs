@@ -31,6 +31,88 @@ public sealed class HeadlessRunnerTests : IDisposable
     HeadlessRunner Runner(HttpClient client, Func<string[], CancellationToken, Task<int>> run) =>
         new(client, () => "marker", state, new Dictionary<string, string[]> { ["local"] = ["observe-run"] }, run);
 
+    [Theory]
+    [InlineData("accepted")]
+    [InlineData("mismatch")]
+    [InlineData("lost")]
+    public async Task RegisteredRunnerRecoversOnlyOriginalAttempt(string disposition)
+    {
+        const string origin = "https://cloud.test";
+        var root = new Uri(origin + "/api/v1/projects/p/runner/");
+        CloudCredentialCommand.TryTarget(origin, "p", out var target);
+        var policy = new CloudDeliveryPolicy(true, origin, "p", "runner", state, "device", "Windows",
+            "manual", "build", "scenario", "v1");
+        string file = Path.Combine(state, "policy.json");
+        File.WriteAllBytes(file, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(policy, CloudDeliveryPolicy.Json));
+        var runId = Guid.NewGuid().ToString("N");
+        var payload = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { runId, commitSha = new string('a', 40) });
+        static string Key(string value) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.ASCII.GetBytes(value)));
+        var marker = Path.Combine(state, Key("J"));
+        File.WriteAllText(marker, "");
+        var lease = new HeadlessRunner.Lease("J", "A", "local");
+        var upload = HeadlessRunner.Upload.Create(policy, file, runId, payload);
+        File.WriteAllBytes(marker + "." + Key("A") + ".done", System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+            new { profileId = "local", outcome = "CliExit0", upload, assignment = lease }, CloudDeliveryPolicy.Json));
+
+        var sent = new List<byte[]>();
+        var completions = new List<string>();
+        string? active = null;
+        int exchanges = 0, expired = 0;
+        bool loseReply = true;
+        string attemptId = "A";
+        using var client = new HttpClient(new Handler(async (req, ct) =>
+        {
+            var path = root.MakeRelativeUri(req.RequestUri!).ToString();
+            if (path.StartsWith("token?scope="))
+            {
+                Assert.Equal("registration", req.Headers.Authorization!.Parameter);
+                var scope = path.Split('=')[1];
+                active = scope + ++exchanges;
+                return new(HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(new { id = "runner", scope, accessToken = active }) };
+            }
+            if (req.Headers.Authorization?.Parameter != active) return new(HttpStatusCode.Unauthorized);
+            if (path == "claim") return new(HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(lease with { AttemptId = attemptId }) };
+            if (path.EndsWith("/heartbeat"))
+            {
+                Assert.StartsWith("jobs:work", active);
+                if (expired++ == 0) { active = null; return new(HttpStatusCode.Unauthorized); }
+                return new(HttpStatusCode.NoContent);
+            }
+            if (path == "runs")
+            {
+                Assert.StartsWith("runs:write", active);
+                sent.Add(await req.Content!.ReadAsByteArrayAsync(ct));
+                if (loseReply) { loseReply = false; throw new HttpRequestException(); }
+                return new(HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(new { runId }) };
+            }
+            Assert.Equal("jobs/J/attempts/" + attemptId + "/complete", path);
+            Assert.StartsWith("jobs:work", active);
+            var body = await req.Content!.ReadAsStringAsync(ct);
+            completions.Add(body);
+            return new(disposition == "mismatch" && body.Contains(runId) ? HttpStatusCode.Conflict : HttpStatusCode.NoContent);
+        })) { BaseAddress = root };
+        HeadlessRunner Restart() => new(client, () => "registration", state, new Dictionary<string, string[]> { ["local"] = ["observe-run"] },
+            (_, _) => throw new InvalidOperationException("game ran twice"), target);
+        await Assert.ThrowsAsync<HttpRequestException>(() => Restart().PollAsync(default));
+        Assert.Empty(completions);
+        if (disposition == "lost") attemptId = "B";
+        await Restart().PollAsync(default);
+        Assert.All(sent, bytes => Assert.Equal(payload, bytes));
+        if (disposition == "lost")
+        {
+            Assert.Single(sent);
+            Assert.Contains("AlreadyClaimed", Assert.Single(completions));
+        }
+        else
+        {
+            Assert.Equal(2, sent.Count);
+            Assert.Contains(runId, completions[0]);
+            Assert.Contains("CliExit0", completions[0]);
+            if (disposition == "mismatch") Assert.Contains("CliExit12", completions[1]);
+            else Assert.Single(completions);
+        }
+    }
+
     [Fact]
     public async Task ClaimedPipelineReportsTheExitOfItsLocalProfile()
     {
