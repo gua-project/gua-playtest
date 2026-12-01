@@ -63,18 +63,26 @@ internal static class CloudDelivery
             || saved.Status.ToString() != run.GetProperty("status").GetString() || saved.Reason != run.GetProperty("code").GetString()
             || details.TryGetProperty("phase", out var cliPhase) && cliPhase.GetString() != saved.Phase
             || details.TryGetProperty("origin", out var cliOrigin) && cliOrigin.GetString() != saved.Origin
-            || saved.PostProcessing.Complete != details.GetProperty("postProcessingComplete").GetBoolean()
             || !Enum.TryParse<RunReason>(saved.Reason, out var reason) || reason.ToString() != saved.Reason
             || !Enum.TryParse<RunOrigin>(saved.Origin, out var origin) || origin.ToString() != saved.Origin
             || !Enum.TryParse<RunPhase>(saved.Phase, out var phase) || phase.ToString() != saved.Phase
             || !Enum.IsDefined(reason) || !Enum.IsDefined(origin) || !Enum.IsDefined(phase)) throw new InvalidDataException();
         bool passed = saved.Status == Core.Contracts.ResultStatus.Passed;
-        var expectedExit = passed && !saved.PostProcessing.Complete ? 11
+        var complete = saved.PostProcessing.Complete;
+        // A Replay publishes result.json before the separate Plan trial. Its storage failure finishes postprocessing.
+        if (details.TryGetProperty("trialState", out var trial) && trial.ValueEquals("SaveFailed"))
+        {
+            if (!passed || !complete || !details.GetProperty("driver").ValueEquals("guarded-ui-replay")
+                || details.GetProperty("trialId").ValueKind != JsonValueKind.Null
+                || !details.GetProperty("progress").GetProperty("planCompleted").GetBoolean()) throw new InvalidDataException();
+            complete = false;
+        }
+        if (complete != details.GetProperty("postProcessingComplete").GetBoolean()) throw new InvalidDataException();
+        var expectedExit = passed && !complete ? 11
             : new PrimaryResult(saved.Status, new(reason, phase, origin)).ExitCode;
         if (exit != expectedExit || passed != (reason == RunReason.GoalSatisfied) || passed && connection != "ready")
             throw new InvalidDataException();
         var status = saved.Status.ToString();
-        var complete = saved.PostProcessing.Complete;
         return JsonSerializer.SerializeToUtf8Bytes(new {
             schemaVersion = 1, runId = id, trigger = policy.Trigger, buildId = policy.BuildId, commitSha = (string?)null,
             scenarioId = policy.ScenarioId, definitionVersion = policy.DefinitionVersion,

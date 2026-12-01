@@ -164,6 +164,22 @@ public sealed class CloudOutboxTests : IDisposable
         File.WriteAllText(resultFile, original.Replace("Execution", "UnknownStage"));
         await Assert.ThrowsAsync<InvalidDataException>(() => CloudDelivery.ProjectAsync(Policy, start, run, 11));
         File.WriteAllText(resultFile, original);
+        // Replay publishes the result before attempting to store the separate Plan trial.
+        File.WriteAllText(resultFile, original.Replace("\"complete\":false", "\"complete\":true")
+            .Replace("[\"ArtifactFailed\"]", "[]"));
+        var replay = System.Text.Json.Nodes.JsonNode.Parse(run.GetRawText())!;
+        var details = replay["details"]!;
+        details["driver"] = "guarded-ui-replay";
+        details["trialId"] = null;
+        details["trialState"] = "SaveFailed";
+        details["progress"] = JsonSerializer.SerializeToNode(new { planCompleted = true });
+        using var trialFailure = JsonDocument.Parse(await CloudDelivery.ProjectAsync(Policy, start, JsonSerializer.SerializeToElement(replay), 11));
+        Assert.False(trialFailure.RootElement.GetProperty("result").GetProperty("postProcessingComplete").GetBoolean());
+        Assert.Equal(11, trialFailure.RootElement.GetProperty("cli").GetProperty("exitCode").GetInt32());
+        await Assert.ThrowsAsync<InvalidDataException>(() => CloudDelivery.ProjectAsync(Policy, start, run, 11));
+        details["trialState"] = "Saved";
+        await Assert.ThrowsAsync<InvalidDataException>(() => CloudDelivery.ProjectAsync(Policy, start, JsonSerializer.SerializeToElement(replay), 11));
+        File.WriteAllText(resultFile, original);
         File.Delete(Path.Combine(dir, "run.json"));
         await Assert.ThrowsAsync<InvalidDataException>(() => CloudDelivery.ProjectAsync(Policy, start, run, 11));
     }
