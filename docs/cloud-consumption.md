@@ -140,7 +140,7 @@ Linux executes the connected saved-Trace/HTTP consumer, but the Windows native
 rows return the existing platform refusal before game composition. Retain exact
 tree, first failure artifacts and per-stage evidence. A passing local consumer
 cannot establish every #18/#26 browser or real-Runner acceptance condition.
-Before implementing actual Cloud submission or delivery, obtain the Cloud repo
-and caller contract: admitted worker inputs, result acquisition, artifact policy
-and destination. Those are the remaining integration decisions; a new service,
-authentication scheme or transfer protocol is not selected by this test slice.
+`pipeline --upload` and `cloud-flush` implement opt-in delivery of correlated
+result summaries using the Cloud Runner token and external Run APIs. See the
+[Cloud delivery policy and outbox](cli.md#cloud-への結果送信と再送windows)
+for authorization, retry and recovery.

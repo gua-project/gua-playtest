@@ -79,6 +79,7 @@ public static class CliApplication
             help += "\ngua-playtest runtime-network store-key|observe --profile <local-json>";
             help += "\ngua-playtest deploy-ios --device <CoreDevice-UUID> --app <absolute.app> --bundle <bundle-id> (macOS, install and launch only)";
             help += "\ngua-playtest pipeline --config <absolute-local-json> [--upload]";
+            help += "\ngua-playtest cloud-flush --config <absolute-cloud-policy> [--watch]";
             help += "\ngua-playtest build --config <local-json>";
             help += "\ngua-playtest source-prepare --repository <github-https-url.git> --trusted-ref <full-ref> --sha <commit> --root <private-directory> --checkout <name>";
             help += "\ngua-playtest headless [--connect --origin <https-origin> --project <id> --profiles <json> --state <private-directory>]";
@@ -96,6 +97,8 @@ public static class CliApplication
             return await RuntimeNetworkCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "deploy-ios")
             return await DeployIosAsync(args, output, diagnostics, json, cancellationToken);
+        if (args.FirstOrDefault() == "cloud-flush")
+            return await CloudOutbox.CommandAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "pipeline")
             return await PipelineCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "build")

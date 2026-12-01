@@ -248,4 +248,39 @@ iOS は macOS 上の custom ビルドで `product` に署名済み .app を指�
 
 Source、Build、生成物確認、配置で失敗したら後続の工程を停止する。Ctrl+C またはリース失効を実行中の工程に伝え、所有したプロセスと接続の終了処理を待つ。付属ツールの期限・不確実な端末解放・Run 結果の優先順位は各 Provider の契約に従う。Run 開始後は既存 CLI と同じ合否・終了コード・保存場所を返す。
 
-アップロードを行う場合だけ、ローカル設定の `uploadProvider` に承認済み送信プログラムの絶対パスを設定し、起動引数の末尾に `--upload` を加える。両方を指定した場合に限り、後処理が完了した Run（失敗判定を含む）の `--run-id <id> --artifact-directory <dir>` をシェルを介さず渡す。プログラムは5分以内に終了コード0で受理を通知する。送信対象の選別、HTTPS と資格情報、永続 outbox・再送は送信 Provider の責務（[#71](https://github.com/gua-project/gua-playtest/issues/71)）。標準の送信プログラムは同梱していない。ローカル実行ではこの工程を起動しない。送信を指定した Run の JSON は元の結果を run・元の終了コードを runExit に保持し、upload に Succeeded / Failed / TimedOut / Interrupted / Skipped を記録する。Run の非ゼロ終了を優先し、成功 Run の送信失敗・期限超過は終了12、中断は終了4。ジョブ完了通知は従来どおりヘッドレス Runner が扱う。
+アップロードを行う場合だけ、ローカル設定の `uploadProvider` に承認済み送信プログラムの絶対パスを設定し、起動引数の末尾に `--upload` を加える。両方を指定した場合に限り、後処理が完了した Run（失敗判定を含む）の `--run-id <id> --artifact-directory <dir>` をシェルを介さず渡す。プログラムは5分以内に終了コード0で受理を通知する。送信対象の選別、HTTPS と資格情報、永続 outbox・再送は送信 Provider の責務（[#71](https://github.com/gua-project/gua-playtest/issues/71)）。下記の組み込み Cloud 送信では、外部プログラムの代わりに `cloudPolicy` を指定する。ローカル実行ではこの工程を起動しない。送信を指定した Run の JSON は元の結果を run・元の終了コードを runExit に保持し、upload に Succeeded / Failed / TimedOut / Interrupted / Skipped を記録する。Run の非ゼロ終了を優先し、成功 Run の送信失敗・期限超過は終了12、中断は終了4。ジョブ完了通知は従来どおりヘッドレス Runner が扱う。
+
+### Cloud への結果送信と再送（Windows）
+
+パイプライン設定の `cloudPolicy` に次のローカル JSON ファイルの絶対パスを指定する。`uploadProvider` との併用はできない。送信先プロジェクトの登録資格情報を、同じ Windows ユーザーの `cloud-auth store` に保存する。token 交換で返る Runner ID を `runnerId` と照合する。
+
+~~~json
+{
+  "enabled": true,
+  "origin": "https://cloud.example.org",
+  "project": "demo",
+  "runnerId": "runner-1",
+  "stateDirectory": "C:\\Runner\\private-outbox",
+  "deviceId": "lab-a",
+  "deviceOs": "Windows",
+  "trigger": "manual",
+  "buildId": "build-47",
+  "scenarioId": "intro",
+  "definitionVersion": "v1"
+}
+~~~
+
+実行に使う公開可能な build・Scenario・版の識別子を明示する。Windows EXE の buildId は `sha256-<固定した実行ファイルのハッシュ>`。ヘッドレス用には `trigger: "automatic"` のプロファイルを用意する。設定・保存先は実行ユーザーが管理する私有ディレクトリに置き、同じ登録には同じ stateDirectory を使う。
+
+~~~powershell
+gua-playtest pipeline --config C:\Runner\pipeline.json --upload --json
+gua-playtest cloud-flush --config C:\Runner\cloud.json --watch
+~~~
+
+`--upload` と `enabled: true` の両方で送信を有効にする。Run 開始時の identity、Dashboard の保存済み Run と result、CLI の終了コード・結果が一致した場合だけ結果サマリーを送る。送信対象は Run ID、許可した識別子・端末・起動理由、Scenario／環境の SHA-256、接続状態、一次結果と後処理完了状態。commitSha と report は null。Cloud の Run API に生ログ・画像・Trace・Recording・HTML・接続 URL・証明書・LAN キーを渡さない。API の契約は [外部 Run 登録](https://github.com/gua-project/gua-cloud/blob/main/docs/external-runs.md) を参照。
+
+各 Run を送信前にディスクへ書き、SHA-256 を検査してから、OS の証明書検証を使う HTTPS で送る。応答喪失後も同じ宛先・Run ID・同一バイトを送り、Cloud が同じ ID を 200／201 で確認した後にキューから消す。`--watch` は2秒ごとに設定を読み直し、再送期限に達した項目を処理する。サービス再起動後も同じ設定で再開できる。単発で処理するには `--watch` を省く。最初の失敗から2秒、4秒と待ち時間を延ばし、上限は5分。停止中のキューを再開するには watcher を起動する。`enabled: false` は保存済みキューを保持して watcher を終了する。設定の送信先・Runner・公開範囲を変更すると別キューになり、以前の結果は元の設定でのみ再送する。
+
+`upload: Queued` はディスクに保持中、`Succeeded` は受付確認済み、`Failed` は照合や保存などの失敗を表す。テスト結果と元の終了コードは `run` と `runExit` に残る。元の非ゼロ終了（後処理未完了の11を含む）を優先し、成功 Run で送信が完了しない場合は終了12。単発送信も未処理があれば12。認証拒否は登録 ID・資格情報を、409 は既存 Run との競合を、破損時は私有ディレクトリの保存状態を確認する。未受理の項目は保持するので、オフラインが長引いた場合は空き容量を確認する。
+
+Replay が完走し、保存済み Run の確定後に Plan の trial 保存だけが失敗した場合、Cloud には一次結果 Passed、後処理未完了、終了11を登録する。

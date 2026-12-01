@@ -62,3 +62,38 @@ internal sealed class PendingConnections
         return complete;
     }
 }
+
+internal sealed class RuntimeRunConnector(Func<Uri, GuaObservationConnection> connect) : IPreparationConnector
+{
+    private volatile string failure = "connection_failed";
+    internal string Status(Gua.Playtest.Runner.Execution.RunReason reason)
+    {
+        if (Connection is { } acquired) return acquired.ConnectionFailure ?? "ready";
+        return reason == Gua.Playtest.Runner.Execution.RunReason.PreparationTimeout && failure == "connection_failed" ? "timed_out" : failure;
+    }
+    internal static string? FailureCode(InvalidDataException error) => error.Message switch
+    {
+        "RuntimeBuildMismatch" => "build_mismatch",
+        "Gua bridge authentication was not acknowledged." => "authentication_failed",
+        _ => null
+    };
+    internal GuaObservationConnection? Connection;
+    internal readonly PendingConnections Pending = new();
+    public ValueTask<IPreparationConnection> ConnectAsync(Uri endpoint, CancellationToken token) => new(Task.Run<IPreparationConnection>(async () =>
+    {
+        token.ThrowIfCancellationRequested();
+        GuaObservationConnection connection;
+        try { connection = await ReadyConnection.AcquireAsync(() => Pending.Track(() => connect(endpoint)), token); }
+        catch (InvalidDataException error) when (FailureCode(error) is { } code)
+        {
+            failure = code;
+            throw;
+        }
+        if (!Pending.Handoff(connection))
+        {
+            await connection.ReleaseAsync(CancellationToken.None);
+            throw new OperationCanceledException(token);
+        }
+        return Connection = connection;
+    }, token));
+}

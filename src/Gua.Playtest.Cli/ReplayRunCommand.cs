@@ -26,22 +26,6 @@ internal static class ReplayRunCommand
         public TimeSpan Elapsed => timer.Elapsed;
         public ValueTask DelayAsync(TimeSpan duration, CancellationToken token) => new(Task.Delay(duration, token));
     }
-    private sealed class Connector(Func<Uri, GuaObservationConnection> connect) : IPreparationConnector
-    {
-        internal GuaObservationConnection? Connection;
-        internal readonly PendingConnections Pending = new();
-        public ValueTask<IPreparationConnection> ConnectAsync(Uri endpoint, CancellationToken token) => new(Task.Run<IPreparationConnection>(async () =>
-        {
-            token.ThrowIfCancellationRequested();
-            var connection = await ReadyConnection.AcquireAsync(() => Pending.Track(() => connect(endpoint)), token);
-            if (!Pending.Handoff(connection))
-            {
-                await connection.ReleaseAsync(CancellationToken.None);
-                throw new OperationCanceledException(token);
-            }
-            return Connection = connection;
-        }, token));
-    }
     private sealed class Launcher : IProcessLauncher
     {
         internal IOwnedProcessIdentity? Process;
@@ -190,7 +174,7 @@ internal static class ReplayRunCommand
                 }
             }
             var launcher = new Launcher();
-            var connector = new Connector(address =>
+            var connector = new RuntimeRunConnector(address =>
             {
                 target.Verify(launcher.Process);
                 return new(address, environment.BuildId, environment.Profile, clock, success, null,
@@ -253,7 +237,7 @@ internal static class ReplayRunCommand
             var exit = completion.ExitCode(outcome.Run);
             if (exit == 0 && trialState != "Saved") exit = 11;
             return await CommandOutput.WriteAsync(output, diagnostics, json, outcome.Run.Primary.Status.ToString(), outcome.Run.Primary.Cause.Reason.ToString(), exit,
-                new { runId = store.RunId, artifactDirectory = store.DirectoryPath, ownedProcessId = launcher.Process?.ProcessId,
+                new { runId = store.RunId, artifactDirectory = store.DirectoryPath, connection = connector.Status(outcome.Run.Primary.Cause.Reason), ownedProcessId = launcher.Process?.ProcessId,
                     effectiveEnvironmentSha256 = runtimeHash, driver = driverName, click = lastClick,
                     progress = outcome.Progress, planSha256 = replay.PlanSha256, scenarioSha256 = replay.ScenarioSha256, recordingSha256 = replay.RecordingSha256,
                     trialId, trialState, acceptedAtStart = accepted, observationTiming = includeTimingDiagnostics ? observationTiming.Snapshot() : null,

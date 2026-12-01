@@ -27,7 +27,35 @@ internal static class PipelineUpload
             catch (Exception ex) when (ex is IOException or Win32Exception or UnauthorizedAccessException or InvalidOperationException)
             { delivery = "Failed"; }
         }
-        if (delivery is "Failed" or "TimedOut" or "Interrupted") await diagnostics.WriteLineAsync("PipelineUpload" + delivery);
+        return await WriteAsync(run, runExit, delivery, output, diagnostics, json);
+    }
+
+    internal static async Task<int> CloudAsync(CloudDeliveryPolicy policy, string policyPath, RunStartIdentity? start, string runJson,
+        int runExit, TextWriter output, TextWriter diagnostics, bool json, CancellationToken token)
+    {
+        using var document = JsonDocument.Parse(runJson);
+        var run = document.RootElement;
+        string delivery = "Skipped";
+        if (start is not null)
+        {
+            try
+            {
+                var payload = await CloudDelivery.ProjectAsync(policy, start, run, runExit);
+                using var client = CloudDelivery.Client();
+                var outbox = CloudOutbox.Open(policy, policyPath, client);
+                outbox.Enqueue(start.RunId, payload);
+                delivery = await outbox.DeliverAsync(start.RunId, token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { delivery = "Interrupted"; }
+            catch (Exception ex) when (CloudOutbox.DeliveryError(ex)) { delivery = "Failed"; }
+        }
+        return await WriteAsync(run, runExit, delivery, output, diagnostics, json);
+    }
+
+    private static async Task<int> WriteAsync(JsonElement run, int runExit, string delivery, TextWriter output,
+        TextWriter diagnostics, bool json)
+    {
+        if (delivery is "Queued" or "Failed" or "TimedOut" or "Interrupted") await diagnostics.WriteLineAsync("PipelineUpload" + delivery);
         if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { run, runExit, upload = delivery }));
         else await output.WriteLineAsync($"Run exit {runExit}, upload {delivery}");
         if (runExit != 0) return runExit;
