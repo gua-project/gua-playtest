@@ -34,6 +34,16 @@ internal static class RuntimeKeychain
         finally { CFRelease(item); }
     }
 
+    internal static void Forget(string account)
+    {
+        if (FindItem(IntPtr.Zero, Service.Length, Service, account.Length, account, IntPtr.Zero, IntPtr.Zero, out var item) != 0) return;
+        try { SecKeychainItemDelete(item); }
+        finally { CFRelease(item); }
+    }
+
+    [DllImport(Security)]
+    private static extern int SecKeychainItemDelete(IntPtr item);
+
     internal static async Task<int> ReadInputAsync(byte[] target, CancellationToken ct)
     {
         if (!Console.IsInputRedirected) return -1;

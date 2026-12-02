@@ -142,7 +142,7 @@ public sealed class RuntimeNetworkTests
         else
         {
             var error = await Assert.ThrowsAsync<InvalidDataException>(Observe);
-            Assert.Equal(mode switch { "wrong-build" => "RuntimeBuildMismatch", "wrong-ack" => "RuntimeAuthenticationFailed", _ => "InvalidRuntimeFrame" }, error.Message);
+            Assert.Equal(mode == "wrong-build" ? "RuntimeBuildMismatch" : "RuntimeAuthenticationFailed", error.Message);
             Assert.Equal(mode == "wrong-build" ? 1 : 0, observed);
         }
     }

@@ -224,6 +224,35 @@ WS では共有キーと操作内容を盗聴・改ざんできるため、信�
 
 ### 起動済みゲームの Scenario と Replay
 
+#### iOS 実機を名前で登録する（Mac）
+
+Xcode と iPhone をペアリングし、Developer Mode を有効にする。端末をロック解除し、開発署名済みのゲームを前面で起動してローカルネットワークを許可する。Mac で `xcrun devicectl list devices` が使えることを確認する。Command Line Tools が選択されている場合は、同じターミナルで `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` を指定できる。
+
+1. Scenario、既存の Environment、結果保存用の既存ディレクトリを含む許可ルートを決める。観測専用 Environment の `connection.endpoint` と `buildId` をゲームに合わせ、`connection.credential` は省略する。入力権限は `permissions.actionIds: []`、`rawInput: false` にする。
+2. Mac のターミナルで `gua-playtest device add qa-iphone --ios` を実行する。表示された実機から番号を選び、接続 URL、期待ビルド ID、許可ルート、Environment、結果保存先の順に入力する。`ws://` を使う場合は信頼済み隔離 LAN の確認に `yes` と答える。`wss://` は OS の証明書検証を使う。
+3. ゲームに設定した小文字16進64桁の共有キーを非表示プロンプトに入力する。`DeviceRegistered` が出たら、新しいターミナルで次のコマンドを実行する。Scenario の相対パスは起動時の作業ディレクトリを基準に解決する。
+
+```sh
+gua-playtest observe-run --device qa-iphone --scenario ./smoke.json --json
+gua-playtest deploy-ios --device qa-iphone --app /absolute/Game.app --bundle com.example.game --json
+```
+
+Run の判定と保存状態はコマンドの最終 JSON と指定済みの結果ディレクトリの `result.json` で確認する。配置は署名を検証し、登録時に選んだ CoreDevice UUID にインストールして起動する。端末名は小文字英数字から始まる48文字以内で、以降は小文字英数字・ハイフン・アンダースコアが使える。
+
+IP、共有キー、ビルド、保存先を変更したら、同じ実機を選んで `gua-playtest device update qa-iphone --ios` を実行する。接続先とビルドを Environment にも反映してから更新する。認証済み UI ツリーのビルドを照合した後に新しいキーをキーチェーンに保存し、端末名を新しい設定へ切り替える。登録・更新に失敗した場合は以前の設定が引き続き使える。
+
+| 診断 | 確認する箇所 |
+| --- | --- |
+| `RuntimeConnectionFailed` / `DeviceTimeout` | ゲームの起動、URL、到達性、ローカルネットワーク許可、WSS の証明書 |
+| `RuntimeAuthenticationFailed` | 接続後に認証応答を確認できなかった。ゲームと共有キーが一致しているか |
+| `RuntimeBuildMismatch` | ゲームの UI ツリーに期待した `playtest-build.<ID>` が一つだけあるか |
+| `DeviceEnvironmentMismatch` | Environment の URL、ビルド ID、credential の有無 |
+| `DeviceBusy` | 同じ端末を使う Run や配置が進行中か |
+
+**実機での確認（2026-12-02）**　Apple Silicon Mac の自己完結 CLI と Xcode で、ペアリング済み iPhone 16 を選択し、同時に列挙されたシミュレーターと watchOS 端末が候補から除外されることを確認した。Mac の疑似端末では、到達不能な URL への登録が `RuntimeConnectionFailed` で失敗し、貼り付けた一時キーが端末出力に含まれないことを確認した。指定された 2D ゲームを使った登録成功・名前指定 Run・配置の実機確認は未完了。
+
+#### 接続プロファイルを明示する場合
+
 Windows または macOS で Gua 1.4.1 の開発用ゲームを前面に置き、上記の手順で共有キーを登録する。
 Environment の `connection.endpoint` と `buildId` はローカルプロファイルの `endpoint` と `build` に合わせる。
 `connection.credential` は省略する。Run は端末を予約し、観測と guarded dispatch の接続ごとに SDK で認証する。

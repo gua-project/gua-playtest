@@ -45,7 +45,23 @@ internal static class ObservationRunCommand
         {
 
             singleClick |= scriptedExplore || sequence;
-            if (!OperatingSystem.IsWindows() && !(OperatingSystem.IsMacOS() && args.Contains("--network-profile", StringComparer.Ordinal)))
+            (IosDeviceSettings Settings, string Key)? named = null;
+            if (args is ["observe-run", "--device", ..] or ["observe-run", "--scenario", _, "--device", ..])
+            {
+                if (!OperatingSystem.IsMacOS()) throw new InvalidDataException("MacXcodeRequired");
+                var (name, scenarioName) = args switch
+                {
+                    [_, "--device", var n, "--scenario", var f] => (n, f),
+                    [_, "--scenario", var f, "--device", var n] => (n, f),
+                    _ => throw new InvalidDataException("RuntimeArgumentsInvalid")
+                };
+                if (deployment is not null || singleClick) throw new InvalidDataException("RuntimeArgumentsInvalid");
+                named = IosDeviceRegistry.Local.Open(name);
+                var settings = named.Value.Settings;
+                args = ["observe-run", "--scenario", scenarioName, "--environment", settings.EnvironmentFile,
+                    "--output-root", settings.OutputRoot, "--allow-root", settings.AllowedRoot];
+            }
+            if (named is null && !OperatingSystem.IsWindows() && !(OperatingSystem.IsMacOS() && args.Contains("--network-profile", StringComparer.Ordinal)))
                 throw new InvalidDataException("WindowsRuntimeRequired");
             var options = Parse(args, singleClick, sequence);
             if (options.ContainsKey("--network-profile") && (scriptedExplore || sequence))
@@ -66,7 +82,7 @@ internal static class ObservationRunCommand
             PackageCompatibility.CheckNative();
             var driverName = sequence ? "fixed-ui-clicks" : scriptedExplore ? "scripted-ui-explore" : singleClick ? "single-ui-click" : "observation-only";
             var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
-            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, scriptedExplore || sequence, token, deployment);
+            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, scriptedExplore || sequence, token, deployment, named);
             var endpoint = target.Endpoint;
             var effective = EffectiveExecution.Resolve(scenario, environment);
             var limits = effective.Limits;
@@ -289,7 +305,7 @@ internal static class ObservationRunCommand
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         { return await CommandOutput.WriteAsync(output, diagnostics, json, "Interrupted", "CommandInterrupted", 4); }
-        catch (InvalidDataException error) when (Refusals.Contains(error.Message))
+        catch (InvalidDataException error) when (Refusals.Contains(error.Message) || error.Message is "InvalidDeviceName" or "DeviceNotRegistered" or "MacXcodeRequired")
         { return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", error.Message, 2); }
         catch (Exception)
         { return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "ObservationRuntimeRejected", 2); }
@@ -367,6 +383,11 @@ internal static class ObservationRunCommand
         return (targets, targetId);
     }
 
+    internal static bool SupportsEnvironment(EnvironmentDocument environment, bool singleClick) =>
+        environment.Connection.Credential is null && environment.Fixture is null && environment.Navigation is null &&
+        environment.Profile is "Player" or "Debug" && !environment.Permissions.RawInput &&
+        (singleClick ? environment.Permissions.ActionIds.SequenceEqual(["click"]) : environment.Permissions.ActionIds.Length == 0);
+
     internal static void ValidateLane(ScenarioDocument scenario, EnvironmentDocument environment, bool singleClick = false, bool sequence = false)
     {
         bool Initial(JsonObject condition) => condition["kind"]?.GetValue<string>() switch
@@ -384,9 +405,7 @@ internal static class ObservationRunCommand
         };
         if (sequence && (environment.Profile != "Player" || scenario.Setup is { } setup && !Point(setup)))
             throw new InvalidDataException("ObservationOnlyCapabilityUnavailable");
-        if (environment.Connection.Credential is not null || (scenario.Setup is not null && (!singleClick || !Initial(scenario.Setup))) || environment.Fixture is not null ||
-            environment.Navigation is not null || environment.Profile is not ("Player" or "Debug") || environment.Permissions.RawInput ||
-            (singleClick ? !environment.Permissions.ActionIds.SequenceEqual(["click"]) : environment.Permissions.ActionIds.Length != 0) ||
+        if (!SupportsEnvironment(environment, singleClick) || (scenario.Setup is not null && (!singleClick || !Initial(scenario.Setup))) ||
             (singleClick && scenario.Constraints.AllowedActionIds is { } actions && !actions.Contains("click", StringComparer.Ordinal)) ||
             scenario.Goal.Failure is not null || scenario.Goal.Success is not { } success ||
             (sequence ? !Point(success) : success["kind"]?.GetValue<string>() != "assertion" || success["read"] is not JsonObject read ||
