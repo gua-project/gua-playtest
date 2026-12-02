@@ -11,6 +11,11 @@ internal static class GitSourceCommand
     static bool Repository(string url) => Regex.IsMatch(url,
         @"\Ahttps://github\.com/[A-Za-z0-9-]+/(?!\.{1,2}(?:\.git)?\z|\.git\z)[A-Za-z0-9_.-]+\z");
 
+    internal static bool ValidSource(string url, string reference, string sha, string root) =>
+        Repository(url) && Path.IsPathFullyQualified(root)
+        && (reference.StartsWith("refs/heads/", StringComparison.Ordinal) || reference.StartsWith("refs/tags/", StringComparison.Ordinal))
+        && Regex.IsMatch(sha, @"\A[0-9a-fA-F]{40}\z");
+
     static string CloneUrl(string url) => url.EndsWith(".git", StringComparison.Ordinal) ? url : url + ".git";
 
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics,
@@ -20,9 +25,7 @@ internal static class GitSourceCommand
             exit == 0 ? "CommandSucceeded" : exit == 4 ? "Interrupted" : "Invalid", code, exit);
         if (args is not ["source-prepare", "--repository", var url, "--trusted-ref", var reference,
                 "--sha", var sha, "--root", var root, "--checkout", var name]
-            || !Repository(url) || !Path.IsPathFullyQualified(root)
-            || !(reference.StartsWith("refs/heads/", StringComparison.Ordinal) || reference.StartsWith("refs/tags/", StringComparison.Ordinal))
-            || !Regex.IsMatch(sha, @"\A[0-9a-fA-F]{40}\z")
+            || !ValidSource(url, reference, sha, root)
             || !Regex.IsMatch(name, @"\A[A-Za-z0-9_-]{1,80}\z"))
             return await Result(2, "InvalidSourceArguments");
         try
@@ -38,17 +41,9 @@ internal static class GitSourceCommand
 
     internal static async Task PrepareAsync(string url, string reference, string sha, string root, string name, CancellationToken ct)
     {
-        // Use an existing, private scratch root outside any ordinary or linked checkout.
-        var directory = new DirectoryInfo(root);
-        if (!directory.Exists) throw new InvalidDataException();
-        for (var parent = directory; parent != null; parent = parent.Parent)
-            if (parent.Attributes.HasFlag(FileAttributes.ReparsePoint)
-                || Path.Exists(Path.Combine(parent.FullName, ".git"))
-                || (File.Exists(Path.Combine(parent.FullName, "HEAD")) && Directory.Exists(Path.Combine(parent.FullName, "objects"))))
-                throw new InvalidDataException();
+        await ValidateCheckoutRootAsync(root, reference, ct);
         var destination = Path.Combine(root, "checkout-" + name);
         if (Path.Exists(destination)) throw new InvalidDataException();
-        await Git(root, ct, "check-ref-format", reference);
 
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)));
         using var owner = new FileStream(Path.Combine(root, "cache-" + key + ".lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
@@ -77,6 +72,19 @@ internal static class GitSourceCommand
         await PopulateAsync(stage, url, ct);
         ct.ThrowIfCancellationRequested();
         Directory.Move(stage, destination);
+    }
+
+    internal static async Task ValidateCheckoutRootAsync(string root, string reference, CancellationToken ct)
+    {
+        // Use an existing, private scratch root outside any ordinary or linked checkout.
+        var directory = new DirectoryInfo(root);
+        if (!directory.Exists) throw new InvalidDataException();
+        for (var parent = directory; parent != null; parent = parent.Parent)
+            if (parent.Attributes.HasFlag(FileAttributes.ReparsePoint)
+                || Path.Exists(Path.Combine(parent.FullName, ".git"))
+                || (File.Exists(Path.Combine(parent.FullName, "HEAD")) && Directory.Exists(Path.Combine(parent.FullName, "objects"))))
+                throw new InvalidDataException();
+        await Git(root, ct, "check-ref-format", reference);
     }
 
     static async Task PopulateAsync(string stage, string url, CancellationToken ct)

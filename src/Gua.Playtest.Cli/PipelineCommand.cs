@@ -8,9 +8,9 @@ internal sealed record PipelineIosTarget(Guid Device, string App, string Bundle)
 
 internal static class PipelineCommand
 {
-    private sealed record Source(string Repository, string TrustedRef, string Sha, string Root);
-    private sealed record Ios(Guid Device, string Bundle);
-    private sealed record Profile(string Mode, string[] Run, string? BuildConfig = null, string? Product = null,
+    internal sealed record Source(string Repository, string TrustedRef, string Sha, string Root);
+    internal sealed record Ios(Guid Device, string Bundle);
+    internal sealed record Profile(string Mode, string[] Run, string? BuildConfig = null, string? Product = null,
         Source? Source = null, Ios? Ios = null, string? UploadProvider = null, string? CloudPolicy = null);
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -19,6 +19,19 @@ internal static class PipelineCommand
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, RespectRequiredConstructorParameters = true
     };
 
+    internal static async Task<(Profile Profile, string Digest)> ReadAsync(string file, CancellationToken token)
+    {
+        if (!Path.IsPathFullyQualified(file)) throw new InvalidDataException();
+        using var input = File.OpenRead(file);
+        if (input.Length > CliApplication.MaxDocumentBytes) throw new InvalidDataException();
+        var bytes = new byte[(int)input.Length];
+        await input.ReadExactlyAsync(bytes, token);
+        using var stream = new MemoryStream(bytes, writable: false);
+        var profile = JsonSerializer.Deserialize<Profile>(stream, Json);
+        if (profile is null || !Valid(profile)) throw new InvalidDataException();
+        return (profile, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)));
+    }
+
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics,
         bool json, CancellationToken token, HeadlessRunner.Attempt? attempt = null)
     {
@@ -26,13 +39,23 @@ internal static class PipelineCommand
         Task<int> Invalid() => CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "Pipeline" + stage + "Invalid", 2);
         try
         {
+            string? overlay = null, expected = null;
+            if (args is ["pipeline", "--config", var sourceFile, "--profile-policy", var policy, "--pipeline-sha256", var digest, "--upload"])
+            {
+                overlay = policy;
+                expected = digest;
+                args = ["pipeline", "--config", sourceFile, "--upload"];
+            }
             bool upload = args is ["pipeline", "--config", _, "--upload"];
             if (upload) args = args[..^1];
             if (args is not ["pipeline", "--config", var file] || !Path.IsPathFullyQualified(file)) return await Invalid();
-            using var input = File.OpenRead(file);
-            if (input.Length > CliApplication.MaxDocumentBytes) return await Invalid();
-            var profile = await JsonSerializer.DeserializeAsync<Profile>(input, Json, token);
-            if (profile is null || !Valid(profile) || upload && (!Path.IsPathFullyQualified(profile.CloudPolicy ?? profile.UploadProvider ?? "")
+            var (profile, actual) = await ReadAsync(file, token);
+            if (overlay is not null)
+            {
+                if (expected != actual) return await Invalid();
+                profile = profile with { CloudPolicy = overlay, UploadProvider = null };
+            }
+            if (upload && (!Path.IsPathFullyQualified(profile.CloudPolicy ?? profile.UploadProvider ?? "")
                 || profile.CloudPolicy is not null && profile.UploadProvider is not null)) return await Invalid();
             var cloud = upload && profile.CloudPolicy is not null ? await CloudDeliveryPolicy.LoadAsync(profile.CloudPolicy, token) : null;
             if (cloud?.Enabled == true && !OperatingSystem.IsWindows())

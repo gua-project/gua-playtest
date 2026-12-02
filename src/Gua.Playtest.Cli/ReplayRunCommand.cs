@@ -87,10 +87,7 @@ internal static class ReplayRunCommand
             var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
             using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, environment.Profile == "Player", token, deployment);
             var redactor = target.CreateRedactor();
-            if (!File.Exists(Path.Combine(managedRoot, ".plan-authority"))) throw new InvalidDataException("ManagedPlanRequired");
-            var manager = new PlanManager(managedRoot, redactor);
-            bool accepted = await manager.IsAcceptedAsync(planPath, token);
-            if (!accepted && !options.ContainsKey("--allow-candidate")) throw new InvalidDataException("ReplayCandidateNotAccepted");
+            var (manager, accepted) = await CheckAdoptionAsync(managedRoot, planPath, redactor, options.ContainsKey("--allow-candidate"), token);
             var driverName = "guarded-ui-replay";
             var endpoint = target.Endpoint;
             var effective = EffectiveExecution.Resolve(scenario, environment);
@@ -253,6 +250,16 @@ internal static class ReplayRunCommand
         catch (Exception)
         { return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "ReplayRuntimeRejected", 2); }
     }
+    internal static async Task<(PlanManager Manager, bool Accepted)> CheckAdoptionAsync(string managedRoot,
+        string planPath, PersistenceRedactor redactor, bool allowCandidate, CancellationToken token)
+    {
+        if (!File.Exists(Path.Combine(managedRoot, ".plan-authority"))) throw new InvalidDataException("ManagedPlanRequired");
+        var manager = new PlanManager(managedRoot, redactor);
+        bool accepted = await manager.IsAcceptedAsync(planPath, token);
+        if (!accepted && !allowCandidate) throw new InvalidDataException("ReplayCandidateNotAccepted");
+        return (manager, accepted);
+    }
+
     private static FileStream LockInput(ValidatedFile file)
     {
         var stream = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read);

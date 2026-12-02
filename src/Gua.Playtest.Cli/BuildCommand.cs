@@ -47,6 +47,31 @@ internal static class BuildCommand
         RespectRequiredConstructorParameters = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
+    internal static async Task<(BuildConfig Config, IBuildProvider Provider, byte[] Bytes)> ReadAsync(
+        string file, string? preparedProject, bool requireProject, CancellationToken ct)
+    {
+        using var input = File.OpenRead(file);
+        if (input.Length > CliApplication.MaxDocumentBytes) throw new ArgumentException();
+        var bytes = new byte[(int)input.Length];
+        await input.ReadExactlyAsync(bytes, ct);
+        using var configStream = new MemoryStream(bytes, writable: false);
+        var config = JsonSerializer.Deserialize<BuildConfig>(configStream, Json);
+        if (config is not null && preparedProject is not null) config = config with { ProjectDirectory = preparedProject };
+        if (config is null || !Path.IsPathFullyQualified(config.ProjectDirectory ?? "")
+            || !Path.IsPathFullyQualified(config.StateDirectory ?? "") || !Path.IsPathFullyQualified(config.Executable ?? "")
+            || !File.Exists(config.Executable) || (requireProject && !Directory.Exists(config.ProjectDirectory))
+            || !Directory.Exists(config.StateDirectory) || config.TimeoutSeconds is < 1 or > 86400)
+            throw new ArgumentException();
+
+        IBuildProvider provider = config.Provider switch
+        {
+            "custom" => new CustomBuildProvider(),
+            "godot-windows" => new GodotWindowsBuildProvider(),
+            _ => throw new InvalidDataException()
+        };
+        return (config, provider, bytes);
+    }
+
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken ct,
         string? preparedProject = null, Action<string>? built = null)
     {
@@ -57,25 +82,9 @@ internal static class BuildCommand
             return await Result(2, "InvalidBuildArguments");
         try
         {
-            using var input = File.OpenRead(file);
-            if (input.Length > CliApplication.MaxDocumentBytes) return await Result(2, "InvalidBuildConfig");
-            var bytes = new byte[(int)input.Length];
-            await input.ReadExactlyAsync(bytes, ct);
-            using var configStream = new MemoryStream(bytes, writable: false);
-            var config = JsonSerializer.Deserialize<BuildConfig>(configStream, Json);
-            if (config is not null && preparedProject is not null) config = config with { ProjectDirectory = preparedProject };
-            if (config is null || !Path.IsPathFullyQualified(config.ProjectDirectory ?? "")
-                || !Path.IsPathFullyQualified(config.StateDirectory ?? "") || !Path.IsPathFullyQualified(config.Executable ?? "")
-                || !File.Exists(config.Executable) || !Directory.Exists(config.ProjectDirectory)
-                || !Directory.Exists(config.StateDirectory) || config.TimeoutSeconds is < 1 or > 86400)
-                return await Result(2, "InvalidBuildConfig");
-
-            IBuildProvider provider = config.Provider switch
-            {
-                "custom" => new CustomBuildProvider(),
-                "godot-windows" => new GodotWindowsBuildProvider(),
-                _ => throw new InvalidDataException()
-            };
+            BuildConfig config; IBuildProvider provider; byte[] bytes;
+            try { (config, provider, bytes) = await ReadAsync(file, preparedProject, true, ct); }
+            catch (ArgumentException) { return await Result(2, "InvalidBuildConfig"); }
             var id = Guid.NewGuid().ToString("N");
             var run = Path.Combine(config.StateDirectory, id);
             var products = Path.Combine(run, "output");

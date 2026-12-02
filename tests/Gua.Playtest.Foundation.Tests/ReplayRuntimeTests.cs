@@ -90,6 +90,26 @@ public sealed class ReplayRuntimeTests
             "--executable", executable, "--executable-sha256", hash, "--working-directory", Repository, "--output-root", root,
             "--argument", probe, "--argument", mode == "failure" ? "ui-click-host-fail" : mode is "cancel-after-send" or "no-result" ? "ui-click-host-no-result" : mode == "no-goal" ? "ui-click-host-no-goal" : mode == "already" ? "ui-click-host-already" : "ui-click-host", "--argument", pid };
         if (mode != "candidate-refused") args.Add("--allow-candidate");
+        if (mode == "candidate-refused")
+        {
+            var source = Directory.CreateTempSubdirectory();
+            try
+            {
+                var build = Path.Combine(root, "build.json");
+                await File.WriteAllTextAsync(build, JsonSerializer.Serialize(new { provider = "custom", executable,
+                    projectDirectory = root, stateDirectory = root, timeoutSeconds = 10, arguments = Array.Empty<string>() }));
+                var run = new[] { "replay-run", "--plan", plan, "--managed-root", managed, "--environment", Path.Combine(root, "environment.json"),
+                    "--allow-root", root, "--executable-sha256", hash, "--output-root", root };
+                var file = Path.Combine(root, "pipeline.json");
+                await File.WriteAllTextAsync(file, JsonSerializer.Serialize(new { mode = "build-test", buildConfig = build, product = "game.exe", run,
+                    source = new { repository = "https://github.com/gua-project/gua", trustedRef = "refs/heads/main", sha = new string('a', 40), root = source.FullName } }));
+                using var registration = new StringWriter();
+                Assert.Equal(2, await CliApplication.ExecuteAsync(["profile", "add", "replay", "--pipeline", file, "--origin", "https://localhost",
+                    "--project", Guid.NewGuid().ToString("N"), "--device", "lab", "--json"], registration));
+                Assert.Contains("ProfileReplayPlanInvalid", registration.ToString());
+            }
+            finally { source.Delete(); }
+        }
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(nativeProgress ? 30 : 15));
         if (mode == "cancel-before") cancel.Cancel();
         using var output = new StringWriter();

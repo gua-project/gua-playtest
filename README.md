@@ -54,7 +54,7 @@ PR/push CI は build、tests、実際に zip 展開した self-contained archive
 
 [Plan adoption](docs/plan-adoption.md) は管理下の候補コピー、driver 発行の完走証明、保存後の照合と明示採用を定義する。
 
-Windows の [ヘッドレス Runner](docs/cli.md#ヘッドレス-runnerwindows) は、明示的に接続した場合に承認済みローカルプロファイルのジョブを受信する。固定 SHA からビルドする手動 Job は、登録資格情報を自動交換し、保存した Run を元の Attempt に紐付ける。[セットアップと復旧手順](docs/cli.md#会員画面から-run-を元の-attempt-に紐付ける)を参照。
+Windows の [ヘッドレス Runner](docs/cli.md#ヘッドレス-runnerwindows) は、明示的に接続した場合に承認済みローカルプロファイルのジョブを受信する。`profile add` で動作確認済みの Windows パイプラインに公開名を付けられる。固定 SHA からビルドする手動 Job は、登録資格情報を自動交換し、保存した Run を元の Attempt に紐付ける。[セットアップと復旧手順](docs/cli.md#会員画面から-run-を元の-attempt-に紐付ける)を参照。
 ローカルプロファイルまたは CLI で [GitHub ソースの準備](docs/cli.md#github-ソースの準備) を実行し、承認 ref に含まれるコミットを専用ディレクトリに展開できる。
 [ゲームのビルド](docs/cli.md#ゲームのビルド) では、承認済みローカル設定から Godot の Windows エクスポートまたはカスタムコマンドを実行できる。
 iOS 開発端末へのインストール・起動には [deploy-ios と Deployment Provider](docs/preparation.md#ios-開発端末への配置) を利用する。
