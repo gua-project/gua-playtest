@@ -126,6 +126,8 @@ profiles.json はプロファイル ID から既存 CLI の引数配列への JS
    gua-playtest profile add windows-smoke --pipeline C:\Runner\pipeline.json --origin $origin --project $project --device lab-a
    ~~~
 
+   公開する pipeline の run には、Scenario・Environment・許可ルート・出力先・Replay Plan・管理ルート・子プロセス用の保存先を絶対パスで指定する。
+
    表示された PowerShell の `gua-playtest headless --connect` コマンドを実行する。初回 claim 後、会員画面で公開名を選べる。既に起動中なら作業中の Job が終わってから再起動する。元の pipeline はローカルでも引き続き実行できる。
 
    Cloud 設定、公開名一覧、状態は Windows ユーザーの `%LOCALAPPDATA%\Gua.Playtest\profiles` 配下に登録先別に保存する。同じ設定で再実行でき、別名の追加では既存項目を保持する。1つの登録先で公開できる名前は32件まで。元の pipeline のバイト列、公開 ID または端末が変わったときは新しい名前で登録する。古い名前で変更済み pipeline を実行するとビルド前に停止する。`ProfileNameConflict` は名前の競合、`ProfileCloudRegistrationInvalid` は登録先・資格情報を確認して再登録する必要があることを表す。

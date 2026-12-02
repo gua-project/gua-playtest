@@ -41,6 +41,15 @@ internal static class ProfileCommand
             var command = profile.Run[0];
             var options = command == "replay-run" ? ReplayRunCommand.Parse(profile.Run)
                 : ObservationRunCommand.Parse(profile.Run, command != "observe-run", command == "fixed-click-run");
+            foreach (var key in new[] { "--allow-root", "--output-root", "--scenario", "--environment", "--plan", "--managed-root" })
+                if (options.TryGetValue(key, out var paths) && paths.Any(path => !Path.IsPathFullyQualified(path)))
+                    return await Fail("ProfileAbsolutePathRequired " + key);
+            foreach (var binding in options.GetValueOrDefault("--child-env") ?? [])
+            {
+                int separator = binding.IndexOf('=');
+                if (separator < 1 || !Path.IsPathFullyQualified(binding[(separator + 1)..]))
+                    return await Fail("ProfileAbsolutePathRequired --child-env");
+            }
             string One(string key) => options[key].Single();
             var roots = options["--allow-root"];
             _ = StaticPathAuthority.Directory(One("--output-root"), roots, problem);

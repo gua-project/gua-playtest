@@ -11,7 +11,7 @@ import { once } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const settings = JSON.parse(readFileSync(process.argv[2], "utf8"));
@@ -129,6 +129,12 @@ try {
   assert.equal((await command(["cloud-auth", "store", ...registrationArgs], reg.credential).done).code, 0);
   write("pipeline.json", { ...pipeline, source: null });
   await unchanged("ProfileBuildSourceInvalid");
+  const run = [...pipeline.run];
+  const envIndex = run.indexOf("--environment") + 1;
+  run[envIndex] = relative(process.cwd(), run[envIndex]);
+  assert.ok(readFileSync(run[envIndex]).length > 0);
+  write("pipeline.json", { ...pipeline, run });
+  await unchanged("ProfileAbsolutePathRequired --environment");
   writeFileSync(file, Buffer.concat([original, Buffer.from(" ")]));
   const stale = await command([...JSON.parse(saved).smoke, "--json"]).done;
   assert.equal(stale.code, 2);
