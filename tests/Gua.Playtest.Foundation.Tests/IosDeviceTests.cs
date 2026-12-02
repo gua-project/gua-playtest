@@ -73,6 +73,21 @@ public sealed class IosDeviceTests
             Assert.Equal("DeviceEnvironmentMismatch", (await Assert.ThrowsAsync<InvalidDataException>(() =>
                 Register(true, candidate with { EnvironmentFile = incompatible }))).Message);
             Assert.Equal(first, registry.Load("qa"));
+            environment["permissions"]!["actionIds"] = new JsonArray();
+            var enumRead = environment["permissions"]!["reads"]![0]!.DeepClone().AsObject();
+            enumRead.Remove("field");
+            enumRead["region"] = "observe";
+            enumRead["name"] = "mode";
+            enumRead["valueType"] = new JsonObject { ["type"] = "enum", ["enumType"] = "Game.Mode" };
+            foreach (var unusable in new[] { new JsonArray(), new JsonArray(enumRead) })
+            {
+                environment["permissions"]!["reads"] = unusable;
+                await File.WriteAllTextAsync(incompatible, environment.ToJsonString());
+                Assert.True((await StaticPathAuthority.Validator([root]).ValidateFileAsync(incompatible)).IsValid);
+                Assert.Equal("DeviceEnvironmentMismatch", (await Assert.ThrowsAsync<InvalidDataException>(() =>
+                    Register(true, candidate with { EnvironmentFile = incompatible }))).Message);
+                Assert.Equal(first, registry.Load("qa"));
+            }
             Assert.Equal(2, probes);
             probeOk = false;
             await Assert.ThrowsAsync<InvalidDataException>(() => Register(true, candidate));

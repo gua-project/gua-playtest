@@ -386,7 +386,11 @@ internal static class ObservationRunCommand
     internal static bool SupportsEnvironment(EnvironmentDocument environment, bool singleClick) =>
         environment.Connection.Credential is null && environment.Fixture is null && environment.Navigation is null &&
         environment.Profile is "Player" or "Debug" && !environment.Permissions.RawInput &&
-        (singleClick ? environment.Permissions.ActionIds.SequenceEqual(["click"]) : environment.Permissions.ActionIds.Length == 0);
+        (singleClick ? environment.Permissions.ActionIds.SequenceEqual(["click"]) :
+            environment.Permissions.ActionIds.Length == 0 && environment.Permissions.Reads.Any(SupportsScalarRead));
+
+    private static bool SupportsScalarRead(JsonObject read) =>
+        read["valueType"]?["type"]?.GetValue<string>() is "bool" or "integer" or "number" or "string";
 
     internal static void ValidateLane(ScenarioDocument scenario, EnvironmentDocument environment, bool singleClick = false, bool sequence = false)
     {
@@ -409,7 +413,7 @@ internal static class ObservationRunCommand
             (singleClick && scenario.Constraints.AllowedActionIds is { } actions && !actions.Contains("click", StringComparer.Ordinal)) ||
             scenario.Goal.Failure is not null || scenario.Goal.Success is not { } success ||
             (sequence ? !Point(success) : success["kind"]?.GetValue<string>() != "assertion" || success["read"] is not JsonObject read ||
-            read["valueType"]?["type"]?.GetValue<string>() is not ("bool" or "integer" or "number" or "string") ||
+            !SupportsScalarRead(read) ||
             !environment.Permissions.Reads.Any(allowed => JsonNode.DeepEquals(allowed, read))))
             throw new InvalidDataException("ObservationOnlyCapabilityUnavailable");
     }
