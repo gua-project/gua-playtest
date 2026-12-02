@@ -42,17 +42,18 @@ internal sealed class RuntimeRunTarget : IDisposable
     }
 
     internal static async Task<RuntimeRunTarget> OpenAsync(Dictionary<string, List<string>> options,
-        List<string> roots, EnvironmentDocument environment, bool playerChild, CancellationToken token, PipelineIosTarget? deployment = null)
+        List<string> roots, EnvironmentDocument environment, bool playerChild, CancellationToken token, PipelineIosTarget? deployment = null,
+        (IosDeviceSettings Settings, string Key)? named = null)
     {
         string One(string name) => options.TryGetValue(name, out var values) && values.Count == 1
             ? values[0] : throw new InvalidDataException("RuntimeArgumentsRequired");
         var endpoint = new Uri(environment.Connection.Endpoint);
-        if (options.ContainsKey("--network-profile"))
+        if (named.HasValue || options.ContainsKey("--network-profile"))
         {
             if (new[] { "--executable", "--executable-sha256", "--working-directory", "--child-env", "--argument" }.Any(options.ContainsKey))
                 throw new InvalidDataException("RuntimeArgumentsInvalid");
-            var path = StaticPathAuthority.File(One("--network-profile"), roots, "RuntimeInputOutsideRoots");
-            var profile = await RuntimeNetworkCommand.LoadProfileAsync(path, token);
+            var profile = named?.Settings.Profile ?? await RuntimeNetworkCommand.LoadProfileAsync(
+                StaticPathAuthority.File(One("--network-profile"), roots, "RuntimeInputOutsideRoots"), token);
             if (profile.Endpoint != endpoint || profile.Build != environment.BuildId)
                 throw new InvalidDataException("InvalidRuntimeProfile");
             IosDeviceDeployment? ios = null;
@@ -62,6 +63,7 @@ internal sealed class RuntimeRunTarget : IDisposable
                 try { ios = new IosDeviceDeployment(deployment.Device, deployment.App, deployment.Bundle); }
                 catch (ArgumentException error) { throw new InvalidDataException("InvalidRuntimeProfile", error); }
             }
+            if (named is { } registered) return new(profile, registered.Key, ios);
             var bytes = OperatingSystem.IsMacOS() ? RuntimeKeychain.Read(profile.CredentialTarget)
                 : CloudCredentialCommand.ReadSecretBytes(profile.CredentialTarget);
             try { return new(profile, Encoding.ASCII.GetString(bytes), ios); }

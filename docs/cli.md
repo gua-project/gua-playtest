@@ -224,6 +224,40 @@ WS では共有キーと操作内容を盗聴・改ざんできるため、信�
 
 ### 起動済みゲームの Scenario と Replay
 
+#### iOS 実機を名前で登録する（Mac）
+
+Xcode と iPhone をペアリングし、Developer Mode を有効にする。端末をロック解除し、開発署名済みのゲームを前面で起動してローカルネットワークを許可する。Mac で `xcrun devicectl list devices` が使えることを確認する。Command Line Tools が選択されている場合は、同じターミナルで `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` を指定できる。
+
+1. Scenario、既存の Environment、結果保存用の既存ディレクトリを含む許可ルートを決める。観測専用 Environment の `connection.endpoint` と `buildId` をゲームに合わせ、`connection.credential` は省略する。入力権限は `permissions.actionIds: []`、`rawInput: false` にする。
+2. Mac のターミナルで `gua-playtest device add qa-iphone --ios` を実行する。表示された実機から番号を選び、接続 URL、期待ビルド ID、許可ルート、Environment、結果保存先の順に入力する。`ws://` を使う場合は信頼済み隔離 LAN の確認に `yes` と答える。`wss://` は OS の証明書検証を使う。
+3. ゲームに設定した小文字16進64桁の共有キーを非表示プロンプトに入力する。`DeviceRegistered` が出たら、新しいターミナルで次のコマンドを実行する。Scenario の相対パスは起動時の作業ディレクトリを基準に解決する。
+
+```sh
+gua-playtest observe-run --device qa-iphone --scenario ./smoke.json --json
+gua-playtest deploy-ios --device qa-iphone --app /absolute/Game.app --bundle com.example.game --json
+```
+
+Run の判定と保存状態はコマンドの最終 JSON と指定済みの結果ディレクトリの `result.json` で確認する。配置は署名を検証し、登録時に選んだ CoreDevice UUID にインストールして起動する。端末名は小文字英数字から始まる48文字以内で、以降は小文字英数字・ハイフン・アンダースコアが使える。
+
+IP、共有キー、ビルド、保存先を変更したら、同じ実機を選んで `gua-playtest device update qa-iphone --ios` を実行する。URL やビルドを変えるときは現在の Environment を残し、変更したコピーを別ファイルに保存して更新時に選ぶ。認証済み UI ツリーのビルドを照合した後に新しいキーをキーチェーンに保存し、端末名を新しい設定へ切り替える。登録・更新に失敗すると以前の設定とキーを保持する。Environment は実行ごとに読み直すので、以前のファイルもそのまま使える状態にしておく。
+
+| 診断 | 確認する箇所 |
+| --- | --- |
+| `RuntimeConnectionFailed` / `DeviceTimeout` | ゲームの起動、URL、到達性、ローカルネットワーク許可、WSS の証明書 |
+| `RuntimeAuthenticationFailed` | 接続後に認証応答を確認できなかった。ゲームと共有キーが一致しているか |
+| `RuntimeBuildMismatch` | ゲームの UI ツリーに期待した `playtest-build.<ID>` が一つだけあるか |
+| `DeviceEnvironmentMismatch` | Environment の URL、ビルド ID、credential の有無 |
+| `DeviceBusy` | 同じ端末を使う Run や配置が進行中か |
+
+**検証記録（2026-12-02）**
+
+- Apple Silicon Mac の自己完結 CLI と Xcode で、ペアリング済み iPhone 16 を選択し、シミュレーターと watchOS 端末が候補から除外されることを確認した。
+- ログイン中の Mac Terminal と実キーチェーンを使い、ローカルの試験サーバーで登録、誤キー・ビルド不一致時の旧設定保持、更新を確認した。到達不能な URL では `RuntimeConnectionFailed`、予約の競合では `DeviceBusy` を確認した。エコーを有効にした疑似端末でも共有キーが表示されないことを検証した。
+- [Little Adventurer Guild](https://github.com/gua-project/playtest-sample-2d-game/tree/915227ff246c143326e172b37945a0ba6c7751e0) の検証用コピーを Mac の Godot 4.7 と Gua 1.4.1 で起動した。認証付きループバック接続とビルド識別ノードを加え、ゲームと Environment の観測プロファイルを Player にそろえた。新しい CLI プロセスから端末名でタイトル画面の `start` の可視状態を判定し、Run `acd254ac7afa4bacb162da3f3a1ddc4d` の `result.json` に `Passed / GoalSatisfied` を確認した。
+- iPhone 上での同ゲームの登録・Run・名前指定配置は未確認。同ゲームの公開版は Windows 用エクスポートを使い、公開 Gua 1.4.1 の Godot アドオンには iOS バイナリが含まれない。
+
+#### 接続プロファイルを明示する場合
+
 Windows または macOS で Gua 1.4.1 の開発用ゲームを前面に置き、上記の手順で共有キーを登録する。
 Environment の `connection.endpoint` と `buildId` はローカルプロファイルの `endpoint` と `build` に合わせる。
 `connection.credential` は省略する。Run は端末を予約し、観測と guarded dispatch の接続ごとに SDK で認証する。

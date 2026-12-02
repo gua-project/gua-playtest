@@ -50,11 +50,18 @@ public static class RuntimeNetworkObservation
         using var socket = new ClientWebSocket();
         using var http = new HttpMessageInvoker(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false, UseCookies = false });
         await socket.ConnectAsync(profile.Endpoint, http, ct);
-        await socket.SendAsync(key, WebSocketMessageType.Text, true, ct);
-        using var ack = await ReceiveAsync(socket, 1024, ct);
-        if (ack.RootElement.ValueKind != JsonValueKind.Object ||
-            !ack.RootElement.TryGetProperty("type", out var type) || !type.ValueEquals("authenticated"))
-            throw new InvalidDataException("RuntimeAuthenticationFailed");
+        try
+        {
+            await socket.SendAsync(key, WebSocketMessageType.Text, true, ct);
+            using var ack = await ReceiveAsync(socket, 1024, ct);
+            if (ack.RootElement.ValueKind != JsonValueKind.Object ||
+                !ack.RootElement.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || !type.ValueEquals("authenticated"))
+                throw new InvalidDataException("RuntimeAuthenticationFailed");
+        }
+        catch (Exception e) when (e is WebSocketException or JsonException || e is InvalidDataException { Message: "InvalidRuntimeFrame" })
+        {
+            throw new InvalidDataException("RuntimeAuthenticationFailed", e);
+        }
 
         await socket.SendAsync("""{"id":1,"type":"get_ui_tree"}"""u8.ToArray().AsMemory(), WebSocketMessageType.Text, true, ct);
         while (true)
