@@ -69,7 +69,7 @@ internal static class IosDeviceCommand
         try
         {
             token.ThrowIfCancellationRequested();
-            const int requireTty = 0x01;
+            const int requireTty = 0x02;
             if (ReadPassphrase("端末の共有キー (非表示): ", input, (nuint)input.Length, requireTty) == IntPtr.Zero ||
                 Array.IndexOf(input, (byte)0) != key.Length || !RuntimeNetworkObservation.ValidKey(input.AsSpan(0, key.Length)))
                 throw new InvalidDataException("InvalidRuntimeKey");

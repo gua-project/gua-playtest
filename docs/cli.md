@@ -249,7 +249,12 @@ IP、共有キー、ビルド、保存先を変更したら、同じ実機を選
 | `DeviceEnvironmentMismatch` | Environment の URL、ビルド ID、credential の有無 |
 | `DeviceBusy` | 同じ端末を使う Run や配置が進行中か |
 
-**実機での確認（2026-12-02）**　Apple Silicon Mac の自己完結 CLI と Xcode で、ペアリング済み iPhone 16 を選択し、同時に列挙されたシミュレーターと watchOS 端末が候補から除外されることを確認した。Mac の疑似端末では、到達不能な URL への登録が `RuntimeConnectionFailed` で失敗し、貼り付けた一時キーが端末出力に含まれないことを確認した。指定された 2D ゲームを使った登録成功・名前指定 Run・配置の実機確認は未完了。
+**検証記録（2026-12-02）**
+
+- Apple Silicon Mac の自己完結 CLI と Xcode で、ペアリング済み iPhone 16 を選択し、シミュレーターと watchOS 端末が候補から除外されることを確認した。
+- ログイン中の Mac Terminal と実キーチェーンを使い、ローカルの試験サーバーで登録、誤キー・ビルド不一致時の旧設定保持、更新を確認した。到達不能な URL では `RuntimeConnectionFailed`、予約の競合では `DeviceBusy` を確認した。エコーを有効にした疑似端末でも共有キーが表示されないことを検証した。
+- [Little Adventurer Guild](https://github.com/gua-project/playtest-sample-2d-game/tree/915227ff246c143326e172b37945a0ba6c7751e0) の検証用コピーを Mac の Godot 4.7 と Gua 1.4.1 で起動した。認証付きループバック接続とビルド識別ノードを加え、ゲームと Environment の観測プロファイルを Player にそろえた。新しい CLI プロセスから端末名でタイトル画面の `start` の可視状態を判定し、Run `acd254ac7afa4bacb162da3f3a1ddc4d` の `result.json` に `Passed / GoalSatisfied` を確認した。
+- iPhone 上での同ゲームの登録・Run・名前指定配置は未確認。同ゲームの公開版は Windows 用エクスポートを使い、公開 Gua 1.4.1 の Godot アドオンには iOS バイナリが含まれない。
 
 #### 接続プロファイルを明示する場合
 

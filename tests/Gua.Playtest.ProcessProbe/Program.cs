@@ -4,6 +4,15 @@ using Gua.Testing;
 using Gua.Core;
 using Gua.Runtime;
 
+if (args is ["ios-key-prompt"] && OperatingSystem.IsMacOS())
+{
+    var command = typeof(Gua.Playtest.Cli.CliApplication).Assembly.GetType("Gua.Playtest.Cli.IosDeviceCommand", true)!;
+    var key = new byte[64];
+    try { command.GetMethod("ReadKey", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [key, CancellationToken.None]); }
+    finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(key); }
+    return 0;
+}
+
 if (args is ["--run-id", var uploadId, "--artifact-directory", var artifactDirectory])
 {
     using var result = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(Path.Combine(artifactDirectory, "result.json")));
