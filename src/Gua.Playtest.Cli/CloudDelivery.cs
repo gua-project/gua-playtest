@@ -28,7 +28,7 @@ internal sealed record CloudDeliveryPolicy(bool Enabled, string Origin, string P
         return policy;
     }
 
-    private bool Valid()
+    internal bool Valid()
     {
         static bool Id(string? value) => value is not null && Regex.IsMatch(value, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z");
         return Origin is not null && Project is not null && CloudCredentialCommand.TryTarget(Origin, Project, out _)

@@ -7,12 +7,12 @@
 Windows、.NET 10、Node.js、Git と Git LFS、Edge と Playwright を用意する。Gua Cloud checkout で依存をインストールして Web をビルドする。Playtest で `dotnet build -c Release` を実行する。手元のアカウントで信頼できる localhost 用 TLS 証明書と秘密鍵を PFX 形式で用意する。必要ならパスワードを試験プロセスの環境変数 `GUA_TEST_PFX_PASSWORD` に設定する。Runner は通常の OS 証明書検証を使用する。
 
 1. [pipeline 設定](cli.md#プレイテストパイプライン)の build-test を用意する。source.root にはリポジトリ外の短い既存パスを使う。ビルドコマンドは取得した checkout を作業ディレクトリとして使い、product と付属データを出力する。run の executable と working-directory は pipeline が補う。
-2. `pipeline --config <file> --json` でゲーム起動、GoalSatisfied、終了 0 を確認する。次の設定 JSON には、試した pipeline と Cloud 公開用メタデータを入れる。
+2. `pipeline --config <file> --json` でゲーム起動、GoalSatisfied、終了 0 を確認する。次の設定 JSON には、試した pipeline と端末 IDを入れる。
 
 | 設定キー | 値 |
 | --- | --- |
 | cloud / cli | Cloud checkout とビルド済み Gua.Playtest.Cli.exe の絶対パス |
-| pipeline / policy | pipeline の JSON オブジェクト、および cloudPolicy オブジェクト。試験が origin・project・runnerId・stateDirectory・enabled を設定する |
+| pipeline / device | pipeline の JSON オブジェクトと公開する端末 ID。試験は profile add の返した引数で headless を起動する |
 | repository / commitSha | 会員が依頼する owner/repo と、source からビルドするコミット SHA |
 | pfx / playwright | localhost 用 PFX の絶対パスと、Playwright のモジュール名または絶対パス |
 | state | 新しく作成する私有ディレクトリの絶対パス。試験ごとに変更する |
@@ -30,3 +30,9 @@ Windows、.NET SDK 10.0.401、Gua SDK・Godot プラグイン 1.4.1、Godot 4.7 
 | 201 応答喪失と Runner 再起動 | 4ea9ad56-39d5-451a-bfc7-2d1b63841e80 | 58b5c54a-250c-4dbc-b381-4b92c35894e5 | dfe15b2e2a0e44abb97e684537281bce | 同じ内容を再送して 200、元の Attempt が CliExit0 |
 
 初回の試験ではオンライン反映前に開いた画面で待機が期限切れになった。次の試行では長い作業パスで Git が失敗し CliExit2 となった。プロフィール公開を確認してから画面を開き、短いソース作業パスに変更して上記を確認した。本番 Cloud、GitHub トリガー、iOS 端末はこの試験の対象外。
+
+## 2026-12-02 の profile add 検証（#84）
+
+Windows、.NET SDK 10.0.401、win-x64 の配布 smoke で独立インストールした .NET Tool を使用した。上記スクリプトで BOM 付きの build-test を登録し、同一設定の再登録、別名追加、同名競合、32件目での再登録と33件目の拒否を確認した。資格情報の欠落・認証拒否、固定ソース欠落では既存の一覧がバイト単位で一致した。元 pipeline を変更した状態ではビルド前に実行を拒否し、元のバイト列へ戻して試験を続行した。
+
+表示用コマンドと同じ引数で headless を起動し、Edge の会員画面から smoke を選択した。上記 Godot サンプルで GoalSatisfied、CliExit0。D1 の Job `848acafa-2fd4-44c3-a2e4-ba6f9c94c3ec` の Attempt `70192b7a-b58d-4574-91d5-2328868f36c7` と external_runs の両方で Run `4289a30d7a7545dd832ae576dde6507d` を確認した。

@@ -36,8 +36,20 @@ internal sealed class HeadlessRunner(HttpClient client, Func<string> credential,
         RespectRequiredConstructorParameters = true
     };
 
-    static bool Id(string? id) => id is { Length: > 0 and <= 128 }
+    internal const int MaxAdvertisedProfiles = 32;
+    internal static bool Id(string? id) => id is { Length: > 0 and <= 128 }
         && Regex.IsMatch(id, @"\A[A-Za-z0-9_-]+\z");
+
+    internal static async Task<Dictionary<string, string[]>> ReadProfilesAsync(string file, CancellationToken ct)
+    {
+        using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        if (input.Length > CliApplication.MaxDocumentBytes) throw new InvalidDataException();
+        var profiles = await JsonSerializer.DeserializeAsync<Dictionary<string, string[]>>(input, Json, ct);
+        if (profiles is null || profiles.Count is 0 or > MaxAdvertisedProfiles || profiles.Any(p => !Id(p.Key)
+            || p.Value is not [("pipeline" or "build" or "source-prepare" or "observe-run" or "click-run" or "fixed-click-run" or "scripted-explore-run" or "replay-run"), ..]
+            || p.Value.Any(a => a is null))) throw new InvalidDataException();
+        return profiles;
+    }
 
     internal static async Task<int> CommandAsync(string[] args, TextWriter output, TextWriter diagnostics,
         bool json, CancellationToken ct)
@@ -53,12 +65,9 @@ internal sealed class HeadlessRunner(HttpClient client, Func<string> credential,
 
         try
         {
-            using var input = File.OpenRead(file);
-            if (input.Length > CliApplication.MaxDocumentBytes) return await Result(2, "InvalidProfiles");
-            var profiles = await JsonSerializer.DeserializeAsync<Dictionary<string, string[]>>(input, Json, ct);
-            if (profiles is null || profiles.Count == 0 || profiles.Any(p => !Id(p.Key)
-                || p.Value is not [("pipeline" or "build" or "source-prepare" or "observe-run" or "click-run" or "fixed-click-run" or "scripted-explore-run" or "replay-run"), ..]
-                || p.Value.Any(a => a is null))) return await Result(2, "InvalidProfiles");
+            Dictionary<string, string[]> profiles;
+            try { profiles = await ReadProfilesAsync(file, ct); }
+            catch (InvalidDataException) { return await Result(2, "InvalidProfiles"); }
 
             var scoped = Directory.CreateDirectory(Path.Combine(Path.GetFullPath(directory), target.Split('/')[^1])).FullName;
             using var owner = new FileStream(Path.Combine(scoped, "owner.lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);

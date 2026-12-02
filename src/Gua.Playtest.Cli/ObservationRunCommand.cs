@@ -62,28 +62,8 @@ internal static class ObservationRunCommand
             token.ThrowIfCancellationRequested();
             if (!scenarioReport.IsValid || !environmentReport.IsValid || scenarioReport.Document is not ScenarioDocument scenario ||
                 environmentReport.Document is not EnvironmentDocument environment) throw new InvalidDataException("RuntimeInputInvalid");
-            ValidateLane(scenario, environment, singleClick, sequence);
-            if (scriptedExplore)
-            {
-                bool PublicUi(JsonObject condition) => condition["kind"]?.GetValue<string>() switch
-                {
-                    "assertion" => ScriptedUiExplore.PublicUiReadAllowed(condition["read"]),
-                    "all" or "any" => condition["conditions"] is JsonArray children && children.All(child => child is JsonObject nested && PublicUi(nested)),
-                    _ => false
-                };
-                if (environment.Profile != "Player" || !PublicUi(scenario.Goal.Success!) || scenario.Setup is { } setup && !PublicUi(setup))
-                    throw new InvalidDataException("ScriptedExplorePublicUiRequired");
-            }
-            // Validate the installed remote-enabled testing SDK before any game launch.
+            var (targets, targetId) = ValidateRunInputs(scenario, environment, options, singleClick, scriptedExplore, sequence);
             PackageCompatibility.CheckNative();
-            var targets = options.GetValueOrDefault("--target-id") ?? [];
-            if (sequence && targets.Count is < 1 or > 64) throw new InvalidDataException("RuntimeArgumentsInvalid");
-            var targetId = singleClick && !sequence ? One("--target-id") : null;
-            if (targets.Any(target => target.Length is < 1 or > 128 || target.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.' or ':'))))
-                throw new InvalidDataException("RuntimeArgumentsInvalid");
-            if (scriptedExplore && ScriptedUiExplore.PublicReads(targetId!).Any(read =>
-                !environment.Permissions.Reads.Any(allowed => JsonNode.DeepEquals(read, allowed))))
-                throw new InvalidDataException("ScriptedExplorePublicUiRequired");
             var driverName = sequence ? "fixed-ui-clicks" : scriptedExplore ? "scripted-ui-explore" : singleClick ? "single-ui-click" : "observation-only";
             var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
             using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, scriptedExplore || sequence, token, deployment);
@@ -361,6 +341,32 @@ internal static class ObservationRunCommand
         "RuntimeStorageUnavailable", "ObservationOnlyCapabilityUnavailable", "RuntimeArgumentsInvalid", "ScriptedExplorePublicUiRequired",
         "RunAdmissionRejected", "RunAdmissionFailed"
     };
+    internal static (List<string> Targets, string? TargetId) ValidateRunInputs(ScenarioDocument scenario, EnvironmentDocument environment,
+        Dictionary<string, List<string>> options, bool singleClick, bool scriptedExplore, bool sequence)
+    {
+        ValidateLane(scenario, environment, singleClick, sequence);
+        if (scriptedExplore)
+        {
+            bool PublicUi(JsonObject condition) => condition["kind"]?.GetValue<string>() switch
+            {
+                "assertion" => ScriptedUiExplore.PublicUiReadAllowed(condition["read"]),
+                "all" or "any" => condition["conditions"] is JsonArray children && children.All(child => child is JsonObject nested && PublicUi(nested)),
+                _ => false
+            };
+            if (environment.Profile != "Player" || !PublicUi(scenario.Goal.Success!) || scenario.Setup is { } setup && !PublicUi(setup))
+                throw new InvalidDataException("ScriptedExplorePublicUiRequired");
+        }
+        var targets = options.GetValueOrDefault("--target-id") ?? [];
+        if (sequence && targets.Count is < 1 or > 64) throw new InvalidDataException("RuntimeArgumentsInvalid");
+        var targetId = singleClick && !sequence ? (targets.Count == 1 ? targets[0] : throw new InvalidDataException("RuntimeArgumentsRequired")) : null;
+        if (targets.Any(target => target.Length is < 1 or > 128 || target.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.' or ':'))))
+            throw new InvalidDataException("RuntimeArgumentsInvalid");
+        if (scriptedExplore && ScriptedUiExplore.PublicReads(targetId!).Any(read =>
+            !environment.Permissions.Reads.Any(allowed => JsonNode.DeepEquals(read, allowed))))
+            throw new InvalidDataException("ScriptedExplorePublicUiRequired");
+        return (targets, targetId);
+    }
+
     internal static void ValidateLane(ScenarioDocument scenario, EnvironmentDocument environment, bool singleClick = false, bool sequence = false)
     {
         bool Initial(JsonObject condition) => condition["kind"]?.GetValue<string>() switch

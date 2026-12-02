@@ -82,6 +82,7 @@ public static class CliApplication
             help += "\ngua-playtest cloud-flush --config <absolute-cloud-policy> [--watch]";
             help += "\ngua-playtest build --config <local-json>";
             help += "\ngua-playtest source-prepare --repository <github-https-url.git> --trusted-ref <full-ref> --sha <commit> --root <private-directory> --checkout <name>";
+            help += "\ngua-playtest profile add <name> --pipeline <absolute-local-json> --origin <https-origin> --project <id> --device <id>";
             help += "\ngua-playtest headless [--connect --origin <https-origin> --project <id> --profiles <json> --state <private-directory>]";
             help += "\ngua-playtest cloud-auth store|forget --origin <https-origin> --project <id> (Windows; store reads a stdin pipe)";
             help += "\ngua-playtest observe-run --scenario <file> --environment <file> --executable <game.exe> --executable-sha256 <hash> --working-directory <dir> --output-root <private-dir> --allow-root <root> (Windows, observation-only; see docs/observation-runtime.md)";
@@ -105,6 +106,8 @@ public static class CliApplication
             return await BuildCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "source-prepare")
             return await GitSourceCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
+        if (args.FirstOrDefault() == "profile")
+            return await ProfileCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "headless")
             return await HeadlessRunner.CommandAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "cloud-auth")

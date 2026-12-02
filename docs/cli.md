@@ -120,7 +120,17 @@ profiles.json はプロファイル ID から既存 CLI の引数配列への JS
 ### 会員画面から Run を元の Attempt に紐付ける
 
 1. `cloud-auth store` で登録資格情報を一度保存する。ビルドに使用するリポジトリ、承認 ref、固定 SHA を pipeline の `source` に設定する。`build-test` または `build-deploy-test` を選び、ビルドがその checkout から作った product を起動する。カスタムビルドでは設定したコマンドとその入力を管理者が管理する。
-2. pipeline に有効な `cloudPolicy` を指定する。origin、project、runnerId は登録と一致させる。profiles.json に `{"smoke":["pipeline","--config","C:\\Runner\\pipeline.json","--upload"]}` を登録して headless を起動する。
+2. 動作確認済みの Windows EXE 用 pipeline に公開名を付ける。次の例ではプロジェクトの登録資格情報から Runner ID を取得し、Scenario と Environment から公開用 ID を読み込む。
+
+   ~~~powershell
+   gua-playtest profile add windows-smoke --pipeline C:\Runner\pipeline.json --origin $origin --project $project --device lab-a
+   ~~~
+
+   公開する pipeline の run には、Scenario・Environment・許可ルート・出力先・Replay Plan・管理ルート・子プロセス用の保存先を絶対パスで指定する。
+
+   表示された PowerShell の `gua-playtest headless --connect` コマンドを実行する。初回 claim 後、会員画面で公開名を選べる。既に起動中なら作業中の Job が終わってから再起動する。元の pipeline はローカルでも引き続き実行できる。
+
+   Cloud 設定、公開名一覧、状態は Windows ユーザーの `%LOCALAPPDATA%\Gua.Playtest\profiles` 配下に登録先別に保存する。同じ設定で再実行でき、別名の追加では既存項目を保持する。1つの登録先で公開できる名前は32件まで。元の pipeline のバイト列、公開 ID または端末が変わったときは新しい名前で登録する。古い名前で変更済み pipeline を実行するとビルド前に停止する。`ProfileNameConflict` は名前の競合、`ProfileCloudRegistrationInvalid` は登録先・資格情報を確認して再登録する必要があることを表す。
 3. オンライン表示を確認して、会員画面で同じプロファイル、リポジトリ、コミットを選んで依頼する。手動割当には要求 SHA が含まれない。Runner は取得時に HEAD を検証した checkout からビルドして実行し、その SHA、起動種別 `manual`、保存済み Run と照合した CLI 終了コードを送る。Cloud は完了時に依頼の SHA、起動種別、Runner、終了コードを照合する。受付済み Run と Attempt の runId が一致したことを確認する。
 
 再起動時は同じユーザー・登録・プロファイル・`--state` で headless を起動する。Job と Attempt ごとの記録に送信先・送信内容を保存し、同じ割当の heartbeat が通ったときだけ再送する。応答喪失時は同じ Run ID とバイト列を再利用する。Run 受理後は完了通知だけを再試行する。ゲームの起動前に失敗した場合は CLI 終了コードだけを通知する。SHA 等の照合が拒否された場合は関連付けを行わず、成功 Run の送信失敗を CliExit12 とする。Cloud に単独の Run が残る場合がある。

@@ -72,30 +72,44 @@ internal sealed class RuntimeRunTarget : IDisposable
         var executable = StaticPathAuthority.File(One("--executable"), roots, "RuntimeExecutableOutsideRoots");
         var working = StaticPathAuthority.Directory(One("--working-directory"), roots, "RuntimeWorkingDirectoryOutsideRoots");
         var hash = One("--executable-sha256");
-        if (hash.Length != 64 || hash.Any(c => !char.IsAsciiHexDigit(c)) || environment.BuildId != "sha256-" + hash.ToLowerInvariant())
-            throw new InvalidDataException("RuntimeBuildIdentityInvalid");
+        ValidateHash(hash, environment);
         var image = new FileStream(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
             if (Convert.ToHexStringLower(await SHA256.HashDataAsync(image, token)) != hash.ToLowerInvariant())
                 throw new InvalidDataException("RuntimeBuildHashMismatch");
-            if (endpoint.Scheme != "ws" || endpoint.Host != "127.0.0.1" || endpoint.AbsolutePath != "/" ||
-                endpoint.Port <= 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || endpoint.UserInfo.Length != 0)
-                throw new InvalidDataException("WindowsLoopbackRequired");
-            var child = ReplayRunCommand.ChildEnvironment(endpoint.Port, playerChild ? "Player" : "Debug");
-            foreach (var binding in options.GetValueOrDefault("--child-env") ?? [])
-            {
-                var split = binding.IndexOf('=');
-                if (split <= 0 || binding[..split] is not ("APPDATA" or "FACTORY_SAVE_DIR") || child.ContainsKey(binding[..split]))
-                    throw new InvalidDataException("RuntimeChildEnvironmentInvalid");
-                child.Add(binding[..split], StaticPathAuthority.Directory(binding[(split + 1)..], roots, "RuntimeSaveOutsideRoots"));
-            }
+            var child = WindowsChildEnvironment(options, roots, endpoint, playerChild);
             return new(endpoint, image, new(executable, working, options.GetValueOrDefault("--argument") ?? [], child), hash);
         }
         catch { image.Dispose(); throw; }
     }
 
-    internal PersistenceRedactor CreateRedactor() => new(secret is null ? [] : [secret], ["password", "token", "authorization", "secretValue"]);
+    internal static void ValidateHash(string hash, EnvironmentDocument environment)
+    {
+        if (hash.Length != 64 || hash.Any(c => !char.IsAsciiHexDigit(c)) || environment.BuildId != "sha256-" + hash.ToLowerInvariant())
+            throw new InvalidDataException("RuntimeBuildIdentityInvalid");
+    }
+
+    internal static Dictionary<string, string> WindowsChildEnvironment(Dictionary<string, List<string>> options,
+        List<string> roots, Uri endpoint, bool playerChild)
+    {
+        if (endpoint.Scheme != "ws" || endpoint.Host != "127.0.0.1" || endpoint.AbsolutePath != "/" ||
+            endpoint.Port <= 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || endpoint.UserInfo.Length != 0)
+            throw new InvalidDataException("WindowsLoopbackRequired");
+        var child = ReplayRunCommand.ChildEnvironment(endpoint.Port, playerChild ? "Player" : "Debug");
+        foreach (var binding in options.GetValueOrDefault("--child-env") ?? [])
+        {
+            var split = binding.IndexOf('=');
+            if (split <= 0 || binding[..split] is not ("APPDATA" or "FACTORY_SAVE_DIR") || child.ContainsKey(binding[..split]))
+                throw new InvalidDataException("RuntimeChildEnvironmentInvalid");
+            child.Add(binding[..split], StaticPathAuthority.Directory(binding[(split + 1)..], roots, "RuntimeSaveOutsideRoots"));
+        }
+        return child;
+    }
+
+    internal PersistenceRedactor CreateRedactor() => CreateRedactor(secret);
+    internal static PersistenceRedactor CreateRedactor(string? secret) =>
+        new(secret is null ? [] : [secret], ["password", "token", "authorization", "secretValue"]);
 
     internal JsonElement Configuration(string hash, object limits, PersistenceRedactor redactor, ArtifactLimits artifactLimits, string? targetId = null)
         => Launch is null
