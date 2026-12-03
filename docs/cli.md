@@ -109,7 +109,7 @@ profiles.json はプロファイル ID から既存 CLI の引数配列への JS
 
 | /api/v1/projects/{project}/runner/ 以下 | 要求と応答 |
 | --- | --- |
-| claim | `{"profileIds":["observe"]}`。204 は空、200 は jobId・attemptId・profileId のみを持つ JSON。ID は ASCII 英数字・ハイフン・アンダースコアで1〜128文字。 |
+| claim | `{"profileIds":["observe"]}`。204 は空、手動 Job の 200 は jobId・attemptId・profileId を持つ JSON。自動 Job 用の登録がある Runner は全プロファイル ID に加えて `supportsGitHubSource: true` を加え、自動割当では trigger と source も受け取る。ID は ASCII 英数字・ハイフン・アンダースコアで1〜128文字。 |
 | jobs/{jobId}/attempts/{attemptId}/heartbeat | 空オブジェクト。204 が当該 attempt のリースを30秒更新する。409 は取消・失効を表す。 |
 | jobs/{jobId}/attempts/{attemptId}/complete | outcome に CliExit と既存 CLI 終了コードを連結した文字列、ProfileRejected、または AlreadyClaimed を渡す。実行したコミットを確認でき、Cloud が Run を受理した場合は runId も渡す。サーバーは現行 attempt を照合し、同一通知を冪等に扱い、失効後は409を返す。 |
 
@@ -138,6 +138,18 @@ profiles.json はプロファイル ID から既存 CLI の引数配列への JS
 期限切れ・取消後の Attempt には送信を開始しない。送信中にリースが切れた場合は Cloud 側の完了条件で関連付けを拒否する。別 Attempt は同じゲームを起動せず AlreadyClaimed で終了する。状態ファイルを削除せず、元の Run と Job 履歴を確認する。プロファイル修正後に再実行する場合は新しい Job を明示的に依頼する。手動 Job の再送は headless が担当する。単独実行のキューには cloud-flush を使用する。同じ登録で Job を処理中は単独送信をキューに保持し、次の flush で再試行する。
 
 ローカル Worker/D1 での再現手順は [Cloud Attempt 統合試験](cloud-attempt-integration.md) を参照。
+
+### PR ラベルから Windows の自動 Job を実行する
+
+固定 SHA で動作確認した Windows EXE 用 pipeline を用意する。上記の資格情報を保存し、自動 Job を許可する名前を一度登録する。
+
+~~~powershell
+gua-playtest profile add pr-smoke --pipeline C:\Runner\pipeline.json --origin $origin --project $project --device lab-a --github-source
+~~~
+
+表示された headless コマンドを起動する。Gua Cloud の GitHub トリガーに同じプロファイル名、リポジトリ、PR の head ブランチ（例 `refs/heads/playtest`）、イベント `label` とラベル名を設定する。Cloud の能力申告は Runner 単位なので、同じプロジェクト内で同名の自動プロファイルを公開する各 Runner に同じ許可を設定する。手動専用の名前への自動割当は ProfileRejected で終了する。そのブランチを pipeline の `source.trustedRef` に指定しておく。開発者が PR にラベルを付けると、Runner はイベント時の head SHA が現在の承認 ref から到達可能であることを確認し、その SHA を checkout する。force-push 等で到達不能になった場合はビルド前に終了する。[Cloud のトリガー設定](https://github.com/gua-project/gua-cloud/blob/main/docs/github-triggers.md)
+
+自動 Job では生成した EXE の SHA-256 を起動前に照合し、試行専用の Environment に `sha256-<hash>` を記録する。元の Environment と pipeline は次の Job でも再利用する。会員画面で元の Job の Attempt と Run ID、対象 SHA、起動種別 `automatic` を確認できる。手動 Job は同じプロファイルでも登録済みの固定 SHA と EXE ハッシュを使う。
 
 ## GitHub ソースの準備
 
@@ -326,7 +338,7 @@ Source、Build、生成物確認、配置で失敗したら後続の工程を停
 }
 ~~~
 
-実行に使う公開可能な build・Scenario・版の識別子を明示する。Windows EXE の buildId は `sha256-<固定した実行ファイルのハッシュ>`。単独送信では設定の trigger、会員画面の手動 Job では manual を使用する。設定・保存先は実行ユーザーが管理する私有ディレクトリに置き、同じ登録には同じ stateDirectory を使う。
+実行に使う公開可能な build・Scenario・版の識別子を明示する。Windows EXE の buildId は `sha256-<固定した実行ファイルのハッシュ>`。単独送信では設定の trigger、手動 Job では manual、自動 Job では automatic を使用する。設定・保存先は実行ユーザーが管理する私有ディレクトリに置き、同じ登録には同じ stateDirectory を使う。
 
 ~~~powershell
 gua-playtest pipeline --config C:\Runner\pipeline.json --upload --json

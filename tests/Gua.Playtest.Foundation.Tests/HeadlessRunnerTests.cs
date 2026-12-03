@@ -32,6 +32,75 @@ public sealed class HeadlessRunnerTests : IDisposable
         new(client, () => "marker", state, new Dictionary<string, string[]> { ["local"] = ["observe-run"] }, run);
 
     [Theory]
+    [InlineData("OWNER/game", "refs/heads/qa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true)]
+    [InlineData("owner/other", "refs/heads/qa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false)]
+    [InlineData("owner/game", "refs/heads/QA", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false)]
+    [InlineData("owner/game", "refs/heads/qa", "HEAD", false)]
+    public void AssignedSourceMustBeAnApprovedRepositoryAndExactRef(string repository, string reference, string sha, bool allowed)
+    {
+        var local = new PipelineCommand.Source("https://github.com/owner/game.git", "refs/heads/qa", new string('b', 40), state);
+        Assert.Equal(allowed, PipelineCommand.Matches(local, new(repository, reference, sha)));
+    }
+
+    [Fact]
+    public async Task MixedRegistryKeepsManualProfilesPublishedAndRejectsAutomaticWorkForThem()
+    {
+        var claims = new List<System.Text.Json.JsonElement>();
+        using var client = new HttpClient(new Handler(async (request, ct) =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/token"))
+                return new(HttpStatusCode.OK) { Content = System.Net.Http.Json.JsonContent.Create(
+                    new { id = "runner", scope = "jobs:work", accessToken = "access" }) };
+            if (request.RequestUri.AbsolutePath.EndsWith("/heartbeat")) return new(HttpStatusCode.NoContent);
+            if (request.RequestUri.AbsolutePath.EndsWith("/complete"))
+            {
+                Assert.Contains("ProfileRejected", await request.Content!.ReadAsStringAsync(ct));
+                return new(HttpStatusCode.NoContent);
+            }
+            Assert.EndsWith("/claim", request.RequestUri.AbsolutePath);
+            using var doc = System.Text.Json.JsonDocument.Parse(await request.Content!.ReadAsByteArrayAsync(ct));
+            claims.Add(doc.RootElement.Clone());
+            return Claim(",\"trigger\":\"automatic\",\"source\":{\"repository\":\"owner/game\",\"ref\":\"refs/heads/main\",\"commitSha\":\"" + new string('a', 40) + "\"}", "fixed");
+        })) { BaseAddress = new Uri("https://cloud.test/api/v1/projects/p/runner/") };
+        CloudCredentialCommand.TryTarget("https://cloud.test", "p", out var registration);
+        var profiles = new Dictionary<string, string[]> {
+            ["fixed"] = ["observe-run"],
+            ["dynamic"] = ["pipeline", "--config", "local", "--profile-policy", "policy", "--pipeline-sha256", "digest", "--upload", "--github-source"]
+        };
+        await new HeadlessRunner(client, () => "registration", state, profiles,
+            (_, _) => throw new InvalidOperationException(), registration).PollAsync(default);
+        var claim = Assert.Single(claims);
+        Assert.True(claim.GetProperty("supportsGitHubSource").GetBoolean());
+        Assert.Equal(new[] { "fixed", "dynamic" }, claim.GetProperty("profileIds").EnumerateArray().Select(id => id.GetString()));
+    }
+
+    [Fact]
+    public async Task BuildIdentityComesFromEachProductAndPreservesTheRegisteredInputs()
+    {
+        var fixture = Path.Combine(AppContext.BaseDirectory, "../../../../../fixtures/contracts/environment.json");
+        var originalHash = new string('a', 64);
+        var original = File.ReadAllText(fixture).Replace("fixture-build-A", "sha256-" + originalHash);
+        var template = Path.Combine(state, "environment.json");
+        File.WriteAllText(template, original);
+        string[] registered = ["observe-run", "--allow-root", state, "--environment", template,
+            "--argument", "--environment", "--executable-sha256", originalHash];
+        foreach (var bytes in new byte[][] { [1], [2] })
+        {
+            var product = Path.Combine(state, "game.exe");
+            File.WriteAllBytes(product, bytes);
+            var expected = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+            var run = registered.ToList();
+            Assert.Equal("sha256-" + expected, await PipelineCommand.BindProductAsync(run, product, state, default));
+            Assert.Equal(expected, run[^1]);
+            Assert.Equal("--environment", run[6]);
+            Assert.NotEqual(template, run[4]);
+            using var environment = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(run[4]));
+            Assert.Equal("sha256-" + expected, environment.RootElement.GetProperty("buildId").GetString());
+            Assert.Equal(original, File.ReadAllText(template));
+        }
+    }
+
+    [Theory]
     [InlineData("accepted")]
     [InlineData("mismatch")]
     [InlineData("lost")]

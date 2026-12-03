@@ -11,6 +11,8 @@ internal static class ProfileCommand
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken ct)
     {
         Task<int> Fail(string code) => CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", code, 2);
+        bool github = args is [.., "--github-source"];
+        if (github) args = args[..^1];
         if (args is not ["profile", "add", var name, "--pipeline", var file, "--origin", var origin,
             "--project", var project, "--device", var device]) return await Fail("ProfileAddArgumentsInvalid");
         if (!HeadlessRunner.Id(name)) return await Fail("ProfileNameInvalid");
@@ -110,6 +112,7 @@ internal static class ProfileCommand
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(policy, CloudDeliveryPolicy.Json);
                 var policyFile = Path.Combine(directory, Convert.ToHexStringLower(SHA256.HashData(bytes)) + ".json");
                 string[] argv = ["pipeline", "--config", Path.GetFullPath(file), "--profile-policy", policyFile, "--pipeline-sha256", digest, "--upload"];
+                if (github) argv = [.. argv, "--github-source"];
                 bool exists = profiles.TryGetValue(name, out var previous);
                 if (exists && !argv.SequenceEqual(previous!)) return await Fail("ProfileNameConflict");
                 if (!exists && profiles.Count >= HeadlessRunner.MaxAdvertisedProfiles) return await Fail("ProfileRegistryFull");

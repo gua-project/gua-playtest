@@ -62,6 +62,13 @@ internal static class PipelineCommand
                 return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "CloudCredentialStoreUnavailable", 2);
             if (attempt is not null && cloud?.Enabled == true && (!attempt.Matches(cloud) || profile.Source is null))
                 return await Invalid();
+            if (attempt?.Source is { } assigned)
+            {
+                if (overlay is null || cloud?.Enabled != true || profile.Source is not { } local
+                    || !Matches(local, assigned)) return await Invalid();
+                profile = profile with { Source = local with { Sha = assigned.CommitSha } };
+            }
+            string? productBuildId = null;
             RunStartIdentity? start = null;
             Func<RunStartIdentity, CancellationToken, bool>? admit = cloud?.Enabled == true ? (identity, _) => { start = identity; return true; } : null;
             token.ThrowIfCancellationRequested();
@@ -110,6 +117,8 @@ internal static class PipelineCommand
                         executable = Path.Combine(deployed, Path.GetRelativePath(root, executable));
                         root = deployed;
                     }
+                    if (attempt?.Source is not null)
+                        productBuildId = await BindProductAsync(run, executable, root, token);
                     run.AddRange(["--allow-root", root, "--executable", executable, "--working-directory", Path.GetDirectoryName(executable)!]);
                 }
             }
@@ -132,7 +141,7 @@ internal static class PipelineCommand
             int playExit = await Play(captured, true);
             if (attempt is not null && cloud is not null)
                 return await PipelineUpload.PrepareAttemptAsync(attempt, cloud, profile.CloudPolicy!, profile.Source!.Sha,
-                    start, captured.ToString(), playExit);
+                    start, captured.ToString(), playExit, productBuildId);
             if (cloud is not null)
                 return await PipelineUpload.CloudAsync(cloud, profile.CloudPolicy!, start, captured.ToString(), playExit, output, diagnostics, json, token);
             return await PipelineUpload.CompleteAsync(profile.UploadProvider!, captured.ToString(), playExit,
@@ -144,6 +153,44 @@ internal static class PipelineCommand
 
         Task<int> StageResult(int exit) => CommandOutput.WriteAsync(output, diagnostics, json,
             exit == 4 ? "Interrupted" : "Invalid", "Pipeline" + stage + (exit == 4 ? "Interrupted" : "Failed"), exit);
+    }
+
+    internal static bool Matches(Source local, HeadlessRunner.GitHubSource assigned)
+    {
+        if (assigned.CommitSha is null || !GitSourceCommand.ValidSource(local.Repository, local.TrustedRef, assigned.CommitSha, local.Root))
+            return false;
+        var repository = local.Repository["https://github.com/".Length..];
+        if (repository.EndsWith(".git", StringComparison.Ordinal)) repository = repository[..^4];
+        return string.Equals(repository, assigned.Repository, StringComparison.OrdinalIgnoreCase) && local.TrustedRef == assigned.Ref;
+    }
+
+    internal static async Task<string> BindProductAsync(List<string> run, string executable, string root, CancellationToken token)
+    {
+        var options = run[0] == "replay-run" ? ReplayRunCommand.Parse([.. run])
+            : ObservationRunCommand.Parse([.. run], run[0] != "observe-run", run[0] == "fixed-click-run");
+        var roots = options["--allow-root"];
+        var template = StaticPathAuthority.File(options["--environment"].Single(), roots, "InvalidEnvironmentTemplate");
+        var report = await StaticPathAuthority.Validator(roots).ValidateFileAsync(template, token);
+        if (!report.IsValid || report.Document is not Gua.Playtest.Core.Contracts.EnvironmentDocument environment)
+            throw new InvalidDataException();
+        RuntimeRunTarget.ValidateHash(options["--executable-sha256"].Single(), environment);
+        using var image = File.OpenRead(executable);
+        var hash = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(image, token));
+        var buildId = "sha256-" + hash;
+        var copy = report.Files.Values.Single().CopyJson();
+        copy["buildId"] = buildId;
+        var path = Path.Combine(root, "environment-" + Guid.NewGuid().ToString("N") + ".json");
+        using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await JsonSerializer.SerializeAsync(file, copy, cancellationToken: token);
+        for (int i = 1; i < run.Count; i++)
+        {
+            var option = run[i];
+            if (option == "--allow-candidate") continue;
+            i++;
+            if (option == "--environment") run[i] = path;
+            if (option == "--executable-sha256") run[i] = hash;
+        }
+        return buildId;
     }
 
     private static bool Valid(Profile profile)

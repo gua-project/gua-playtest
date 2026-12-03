@@ -20,6 +20,10 @@ Windows、.NET 10、Node.js、Git と Git LFS、Edge と Playwright を用意す
 
 `node scripts/cloud-attempt-integration.mjs C:\Runner\integration.json` を実行する。出力に Job ID、Attempt ID、Run ID、終了結果とコミットが揃うことを確認する。再起動試験では同じバイト列が 200 で再受理され、D1 に Attempt と Run がそれぞれ1件だけ残ることも照合する。終了時に試験用登録資格情報を端末から削除する。私有ディレクトリにはプロファイルと再送記録が残る。運用時の復旧は [手動 Job の再送手順](cli.md#会員画面から-run-を元の-attempt-に紐付ける) を参照。
 
+## PR ラベルの自動 Job
+
+`automaticCommits` に承認済みブランチから到達可能な異なる2件の SHA を指定し、pipeline.source.trustedRef をそのブランチの完全な ref にする。この2件では実行可能な EXE のバイト列が異なる fixture を使い、テスト専用の source.root、ビルドの stateDirectory と出力先を用意する。試験は profile add で自動実行を許可し、手動 Job に続いて署名付きの `pull_request.labeled` イベントをローカル Worker に送る。各 Job の checkout の HEAD、D1 の Attempt と Run、公開 SHA と trigger、登録ファイルの内容を照合する。生成された各 EXE を独立にハッシュし、ローカル Run の起動設定・buildId と Cloud の buildId に一致することも検証する。GitHub サービスから本番への webhook 配信は別途確認する。
+
 ## 2026-12-01 の検証
 
 Windows、.NET SDK 10.0.401、Gua SDK・Godot プラグイン 1.4.1、Godot 4.7 stable。gua-project/gua のタグ gua-v1.4.1（909f1f5fbeef5b03bb7358a977477b09e554675f）から GDScript サンプルを取得し、承認済みビルドコマンドでゲームとプラグインを配置・インポートした。ローカル Worker/D1、実 CLI と Edge を使用した。

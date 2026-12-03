@@ -13,15 +13,19 @@ internal sealed class HeadlessRunner(HttpClient client, Func<string> credential,
     IReadOnlyDictionary<string, string[]> profiles, Func<string[], CancellationToken, Task<int>> execute,
     string? registration = null)
 {
-    internal sealed record Lease(string JobId, string AttemptId, string ProfileId);
+    internal sealed record GitHubSource(string Repository, string Ref, string CommitSha);
+    internal sealed record Lease(string JobId, string AttemptId, string ProfileId, string? Trigger = null, GitHubSource? Source = null);
+    static bool SupportsGitHub(string[] argv) => argv is
+        ["pipeline", "--config", _, "--profile-policy", _, "--pipeline-sha256", _, "--upload", "--github-source"];
     internal sealed record Upload(CloudDeliveryPolicy Policy, string PolicyPath, string RunId, byte[] Payload, string Sha256)
     {
         internal static Upload Create(CloudDeliveryPolicy policy, string file, string id, byte[] payload) =>
             new(policy, file, id, payload, Convert.ToHexString(SHA256.HashData(payload)));
     }
     sealed record Receipt(string ProfileId, string Outcome, Upload? Upload = null, Lease? Assignment = null, string? AcceptedRunId = null);
-    internal sealed class Attempt(string target, string runner)
+    internal sealed class Attempt(string target, string runner, GitHubSource? source = null)
     {
+        internal GitHubSource? Source { get; } = source;
         internal Upload? Pending { get; set; }
         internal bool Matches(CloudDeliveryPolicy policy) => policy.Enabled && runner == policy.RunnerId
             && CloudCredentialCommand.TryTarget(policy.Origin, policy.Project, out var candidate) && target == candidate;
@@ -127,7 +131,10 @@ internal sealed class HeadlessRunner(HttpClient client, Func<string> credential,
 
     internal async Task PollAsync(CancellationToken ct, TimeSpan? interval = null)
     {
-        using var claim = await PostAsync("claim", new { profileIds = profiles.Keys }, ct);
+        // Cloud persists each claim as the runner's complete profile advertisement.
+        object capabilities = registration is not null && profiles.Values.Any(SupportsGitHub)
+            ? new { profileIds = profiles.Keys, supportsGitHubSource = true } : new { profileIds = profiles.Keys };
+        using var claim = await PostAsync("claim", capabilities, ct);
         if (claim.StatusCode == HttpStatusCode.NoContent) return;
         claim.EnsureSuccessStatusCode();
         if (claim.StatusCode != HttpStatusCode.OK) throw new InvalidDataException();
@@ -148,7 +155,8 @@ internal sealed class HeadlessRunner(HttpClient client, Func<string> credential,
             using var input = File.OpenRead(receipt);
             if (input.Length > 65536) throw new InvalidDataException();
             var saved = JsonSerializer.Deserialize<Receipt>(input, Json) ?? throw new InvalidDataException();
-            if (saved.ProfileId != lease.ProfileId || saved.Assignment is not null && saved.Assignment != lease)
+            if (saved.Assignment is null && (lease.Source is not null || lease.Trigger is not null)
+                || saved.ProfileId != lease.ProfileId || saved.Assignment is not null && saved.Assignment != lease)
                 outcome = "ProfileRejected";
             else
             {
@@ -159,14 +167,20 @@ internal sealed class HeadlessRunner(HttpClient client, Func<string> credential,
         }
         else
         {
-            if (!profiles.TryGetValue(lease.ProfileId, out var argv)) outcome = "ProfileRejected";
+            if (!profiles.TryGetValue(lease.ProfileId, out var argv)
+                || (lease.Trigger, lease.Source) switch
+                {
+                    (null, null) => false,
+                    ("automatic", not null) => registration is null || !SupportsGitHub(argv),
+                    _ => true
+                }) outcome = "ProfileRejected";
             else if (File.Exists(marker)) outcome = "AlreadyClaimed";
             else
             {
                 using (var reserved = new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     reserved.Flush(true);
-                var attempt = registration is null ? null : new Attempt(registration, runnerId!);
-                var result = await RunAsync(path, argv, attempt, interval ?? TimeSpan.FromSeconds(5), ct);
+                var attempt = registration is null ? null : new Attempt(registration, runnerId!, lease.Source);
+                var result = await RunAsync(path, SupportsGitHub(argv) ? argv[..^1] : argv, attempt, interval ?? TimeSpan.FromSeconds(5), ct);
                 if (result is null) return;
                 outcome = result;
                 upload = attempt?.Pending;
