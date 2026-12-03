@@ -8,6 +8,8 @@ using Xunit;
 
 namespace Gua.Playtest.Foundation.Tests;
 
+// The executor race fixtures wait for real worker threads at bounded synchronization points.
+[Collection("Preparation owner timing")]
 public sealed partial class RunTests
 {
     private sealed class Clock : IClock

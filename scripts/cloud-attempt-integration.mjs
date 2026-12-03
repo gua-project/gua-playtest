@@ -5,10 +5,10 @@
 // 最後に job_attempts と external_runs を読み、元の Attempt に保存された Run ID を照合する。
 // 実行には Cloud 側にインストールした Wrangler と、信頼済みの localhost 用 TLS 証明書が必要。
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createReadStream, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
@@ -44,9 +44,9 @@ function command(args, stdin) {
 let server, browser, runner, registrationArgs;
 try {
   await harness.listen();
-  const worker = harness.getWorker();
+  let worker = harness.getWorker();
   await worker.applyD1Migrations("DB");
-  const db = (await worker.getEnv()).DB;
+  let db = (await worker.getEnv()).DB;
   let origin, interrupted = false;
   const submissions = [];
   server = createServer({ pfx: readFileSync(pfx), passphrase: process.env.GUA_TEST_PFX_PASSWORD }, async (req, res) => {
@@ -87,13 +87,25 @@ try {
   }
   const org = await create("organizations", { name: "Runner integration" });
   const project = await create("organizations/" + org.id + "/projects", { name: "Windows" });
+  const webhookSecret = randomUUID();
+  if (settings.automaticCommits) {
+    assert.equal(new Set(settings.automaticCommits).size, 2);
+    assert.equal(settings.automaticCommits.length, 2);
+    assert.ok(pipeline.source.trustedRef.startsWith("refs/heads/"));
+    const rule = { org: org.id, project: project.id, installationId: 12, repositoryId: 34, repository,
+      profileId: "smoke", refs: [pipeline.source.trustedRef], events: ["label"], label: "playtest" };
+    await harness.update(current => ({ ...current, workers: current.workers.map(w => ({ ...w, config: { ...w.config,
+      vars: { GITHUB_TRIGGER_RULES: JSON.stringify([rule]), GITHUB_WEBHOOK_SECRET: webhookSecret } } })) }));
+    worker = harness.getWorker();
+    db = (await worker.getEnv()).DB;
+  }
   const reg = await create("organizations/" + org.id + "/projects/" + project.id + "/runners", { name: "Windows integration" });
   registrationArgs = ["--origin", origin, "--project", project.id];
   assert.equal((await command(["cloud-auth", "store", ...registrationArgs], reg.credential).done).code, 0);
   const file = write("pipeline.json", pipeline);
   const original = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), readFileSync(file)]);
   writeFileSync(file, original);
-  const add = (name, id = device) => command(["profile", "add", name, "--pipeline", file, ...registrationArgs, "--device", id, "--json"]).done;
+  const add = (name, id = device) => command(["profile", "add", name, "--pipeline", file, ...registrationArgs, "--device", id, ...(settings.automaticCommits && name === "smoke" ? ["--github-source"] : []), "--json"]).done;
   const added = await add("smoke");
   assert.equal(added.code, 0, added.stdout);
   const { headless } = JSON.parse(added.stdout).details;
@@ -136,7 +148,7 @@ try {
   write("pipeline.json", { ...pipeline, run });
   await unchanged("ProfileAbsolutePathRequired --environment");
   writeFileSync(file, Buffer.concat([original, Buffer.from(" ")]));
-  const stale = await command([...JSON.parse(saved).smoke, "--json"]).done;
+  const stale = await command([...JSON.parse(saved).smoke.filter(arg => arg !== "--github-source"), "--json"]).done;
   assert.equal(stale.code, 2);
   assert.equal(JSON.parse(stale.stdout).code, "PipelineProfileInvalid");
   writeFileSync(file, original);
@@ -195,6 +207,67 @@ try {
     assert.equal(submissions[0].digest, submissions[1].digest);
   }
   console.log(JSON.stringify({ restarted, jobId, attemptId: attempt.id, runId: row.run_id, outcome: attempt.outcome, commitSha }));
+  if (settings.automaticCommits) {
+    const environmentPath = pipeline.run[pipeline.run.indexOf("--environment") + 1];
+    const environmentBytes = readFileSync(environmentPath);
+    const buildState = JSON.parse(readFileSync(pipeline.buildConfig, "utf8").replace(/^\uFEFF/, "")).stateDirectory;
+    const outputRoot = pipeline.run[pipeline.run.indexOf("--output-root") + 1];
+    const buildIds = new Set();
+    let queuedWhileBusy = false;
+    for (const sha of settings.automaticCommits) {
+      const priorBuilds = new Set(readdirSync(buildState));
+      const previous = new Set(readdirSync(pipeline.source.root));
+      const body = JSON.stringify({ installation: { id: 12 }, repository: { id: 34, full_name: repository },
+        action: "labeled", label: { name: "playtest" }, pull_request: { head: {
+          repo: { id: 34 }, ref: pipeline.source.trustedRef.slice("refs/heads/".length), sha } } });
+      const event = await worker.fetch(origin + "/api/v1/webhooks/github", { method: "POST", body, headers: {
+        "X-GitHub-Event": "pull_request", "X-GitHub-Delivery": randomUUID(),
+        "X-Hub-Signature-256": "sha256=" + createHmac("sha256", webhookSecret).update(body).digest("hex") } });
+      assert.equal(event.status, 201);
+      const { jobId } = await event.json();
+      const until = Date.now() + 300_000;
+      let attempt;
+      do {
+        attempt = await db.prepare("SELECT id, outcome, run_id FROM job_attempts WHERE job_id=?").bind(jobId).first();
+        if (attempt && !attempt.outcome && !queuedWhileBusy) {
+          const jobs = "organizations/" + org.id + "/projects/" + project.id + "/jobs";
+          const manual = await create(jobs, { requestId: randomUUID(), profileId: "second", repository, commitSha });
+          const cancel = await worker.fetch(origin + "/api/v1/" + jobs + "/" + manual.jobId + "/cancel", {
+            method: "POST", headers: { Cookie: "__Host-gua_session=" + session, Origin: origin, "X-CSRF-Token": digest("csrf:" + session) } });
+          assert.equal(cancel.status, 204);
+          queuedWhileBusy = true;
+        }
+        if (!attempt?.outcome) await delay(500);
+      } while (!attempt?.outcome && Date.now() < until);
+      assert.equal(attempt?.outcome, "CliExit0");
+      const row = await db.prepare("SELECT metadata FROM external_runs WHERE project=? AND runner_id=? AND run_id=?")
+        .bind(project.id, reg.id, attempt.run_id).first();
+      const result = JSON.parse(row.metadata);
+      assert.equal(result.trigger, "automatic");
+      assert.equal(result.commitSha, sha);
+      assert.equal(result.result.reason, "GoalSatisfied");
+      const checkout = readdirSync(pipeline.source.root).filter(dir => dir.startsWith("checkout-") && !previous.has(dir));
+      assert.equal(checkout.length, 1);
+      assert.equal(execFileSync("git", ["rev-parse", "HEAD"], { cwd: join(pipeline.source.root, checkout[0]), encoding: "utf8" }).trim(), sha);
+      const builds = readdirSync(buildState).filter(name => /^[0-9a-f]{32}$/.test(name) && !priorBuilds.has(name));
+      assert.equal(builds.length, 1);
+      const product = join(buildState, builds[0], pipeline.mode === "build-deploy-test" ? "deployed" : "output", pipeline.product);
+      const hash = createHash("sha256");
+      for await (const chunk of createReadStream(product)) hash.update(chunk);
+      const productSha256 = hash.digest("hex");
+      const savedRun = JSON.parse(readFileSync(join(outputRoot, attempt.run_id, "run.json"), "utf8"));
+      assert.equal(savedRun.identity.buildId, "sha256-" + productSha256);
+      assert.equal(savedRun.settings.find(s => s.name === "gameExecutableSha256")?.value, productSha256);
+      assert.equal(result.buildId, savedRun.identity.buildId);
+      buildIds.add(result.buildId);
+      assert.deepEqual(readFileSync(file), original);
+      assert.deepEqual(readFileSync(environmentPath), environmentBytes);
+      assert.deepEqual(readFileSync(registry), completeRegistry);
+      console.log(JSON.stringify({ jobId, attemptId: attempt.id, runId: attempt.run_id, sha, buildId: result.buildId, trigger: result.trigger }));
+    }
+    assert.ok(queuedWhileBusy, "manual-only profile remained available during an automatic attempt");
+    assert.equal(buildIds.size, 2, "Use a fixture whose two commits produce different executable bytes");
+  }
 } finally {
   if (runner) { runner.child.kill(); await runner.done; }
   if (browser) await browser.close();
