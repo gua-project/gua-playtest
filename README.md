@@ -1,5 +1,10 @@
 # Gua Playtest
 
+> [!WARNING]
+> Gua Playtest is under development. It does not work yet and is not ready for use.
+>
+> Gua Playtest は現在開発中です。まだ動作せず、利用できる状態ではありません。
+
 変更・push前の検証と独立サブエージェント監査は [AGENTS.md](AGENTS.md) と
 [$playtest-bug-hunt](.agents/skills/playtest-bug-hunt/SKILL.md) に従う。
 通常最大2回、意図的なPR全体監査は総計最大4回。上限は追加独立監査を止める。
