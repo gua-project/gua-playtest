@@ -23,17 +23,31 @@ does not imply unpublished guarded APIs or real engine acceptance.
   also require the affected README/CI checks; documentation-only changes need
   content, link and consistency checks, not invented runtime tests.
 
-## Independent audit and push gate
+## Local independent audit decision
 
-Use [$playtest-bug-hunt](.agents/skills/playtest-bug-hunt/SKILL.md) for independent
-defect investigation and every gate below. The implementer owns fixes; the
-auditor is a separate, fresh, behaviorally read-only subagent.
+Before the initial push, final handoff and each consolidated review-fix push,
+the parent reassesses the entire merge-base-to-HEAD diff plus staged, unstaged
+and relevant untracked contents. Apply the highest risk present. Read-only
+work with no changes needs no automatic audit.
 
-- After repository changes, including untracked additions, finish focused
-  validation and spawn exactly one `playtest_auditor` before the initial push
-  or final handoff. Repeat this gate before each consolidated review-fix push
-  within the remaining audit budget, except for the known-defect path below.
-  A read-only audit or unchanged repository needs no automatic audit.
+| Local audit | Effect of the cumulative change |
+| --- | --- |
+| Required | Wire contracts, Assertion or Condition semantics, verdict criteria, Runner deadlines or cancellation, GuaIntegration ownership or dispatch controls, Planner permission boundaries, or any cumulative diff under pre-release review |
+| Recommended | Ordinary features and fixes outside the required cases |
+| Normally skip | Typo or translation only, with meaning preserved |
+
+Classify by effect even when only normative documents, fixtures or tests
+change. Require an audit if they change contract meaning or materially affect
+critical verification. Skipping applies only to the local independent pass.
+Always perform the applicable validation above and meet all merge conditions
+below. A report for the same snapshot can be reused.
+
+## Parent responsibilities and audit limits
+
+- When conducting an independent investigation, use
+  [$playtest-bug-hunt](.agents/skills/playtest-bug-hunt/SKILL.md).
+  After focused validation, spawn exactly one fresh, read-only
+  `playtest_auditor` per pass within the budget below. The implementer owns fixes.
 - Supply task scope, intended base and resolved merge-base/HEAD, cumulative
   branch diff, status, staged/unstaged diffs and relevant untracked contents,
   contract mapping and accessible execution evidence. Audit every matrix lane
@@ -73,17 +87,29 @@ auditor is a separate, fresh, behaviorally read-only subagent.
   require a blocker report. Evidence-supported code or test fixes require fresh
   regression verification and may proceed to the known-defect path above.
   Such verification is not an additional audit and does not reset its counter.
-- If independent agents or required evidence are unavailable, disclose the
-  blocker; a self-review is not an independent pass. An explicit user waiver
-  can waive the local gate only, never the merge conditions below.
+- If a required independent auditor or required evidence is unavailable,
+  disclose the blocker. Self-review cannot replace an independent pass.
+  An explicit user waiver can waive the local gate only.
 
 ## External review and merge
 
-Local audit is not a substitute for external review. After any batch is pushed,
-including the disclosed known-defect path, require actual CI success and actual
-Codex GitHub AI review completion for the **final HEAD**, with zero new or unresolved actionable findings before
+For every change, including skipped local audits and known-defect fixes,
+require actual CI success and completed Codex GitHub AI review on the
+**final HEAD**, with zero new or unresolved actionable findings before
 merge. Absence of comments, a pending request, old-commit review or local success
-does not prove completion. A subsequent code change invalidates that evidence.
+does not prove completion. Any subsequent HEAD change invalidates that evidence.
 Do not hide findings, omit external review or weaken tests to reduce pushes.
 Do not merge until these conditions and the coordinating parent's ordering
 approval are satisfied. Do not open new issues without user authorization.
+
+## Decision examples
+
+All four cases require `git diff --check` and the same final-HEAD merge
+conditions above, including the coordinating parent's ordering approval.
+
+| Cumulative change | Local audit | Focused verification |
+| --- | --- | --- |
+| README typo only | Normally skip | Check meaning, links and consistency |
+| Only the verdict specification changes from inclusive to exclusive | Required | Check references and compare the exact boundary example with the ledger and existing assertions. Report any mismatch |
+| Runner cancellation fix followed by a documentation commit | Required for the combined diff | Verify the cancellation regression catches the original failure, run affected README/CI checks and check the docs |
+| Actual CI exposes a known defect after the pass cap | No further pass | Follow the known-defect path above, check analogous branches, verify regressions and affected surfaces, disclose the unaudited diff and obtain fresh CI and review |
