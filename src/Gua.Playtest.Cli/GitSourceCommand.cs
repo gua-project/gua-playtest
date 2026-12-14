@@ -17,6 +17,12 @@ internal static class GitSourceCommand
         && (reference.StartsWith("refs/heads/", StringComparison.Ordinal) || reference.StartsWith("refs/tags/", StringComparison.Ordinal))
         && Regex.IsMatch(sha, @"\A[0-9a-fA-F]{40}\z");
 
+    // QA 1.0 GitBuild accepts dots within the repository name, but not as
+    // the first character. A named source-prepare checkout uses its own Git path.
+    internal static bool ValidBuildSource(PipelineCommand.Source source) =>
+        ValidSource(source.Repository, source.TrustedRef, source.Sha, source.Root)
+        && source.Repository[source.Repository.LastIndexOf('/') + 1] != '.';
+
     static string CloneUrl(string url) => url.EndsWith(".git", StringComparison.Ordinal) ? url : url + ".git";
 
     // QA GitBuild inherits its process environment. This is set on the private tool
@@ -41,7 +47,7 @@ internal static class GitSourceCommand
     // Keep the named source-prepare cache separate from QA's short-lived pipeline checkout.
     internal static async Task<Product> BuildAsync(PipelineCommand.Source source, IBuildProvider provider, CancellationToken token)
     {
-        if (!ValidSource(source.Repository, source.TrustedRef, source.Sha, source.Root)) throw new InvalidDataException();
+        if (!ValidBuildSource(source)) throw new InvalidDataException();
         await ValidateCheckoutRootAsync(source.Root, source.TrustedRef, token);
         var url = CloneUrl(source.Repository);
         return await new GitBuild(url, source.TrustedRef, source.Sha, source.Root,

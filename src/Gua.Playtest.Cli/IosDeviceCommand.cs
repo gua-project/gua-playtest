@@ -113,6 +113,7 @@ internal static class IosDeviceCommand
         catch (PreparationException e) when (e.Code == PreparationCode.Busy) { return await Result("DeviceBusy"); }
         catch (OperationCanceledException) { return ct.IsCancellationRequested ? await Result("Interrupted", 4) : await Result("DeviceTimeout"); }
         catch (InvalidDataException e) when (e.Message is "RuntimeBuildMismatch" or "RuntimeAuthenticationFailed" or
+            "RuntimeResponseInvalid" or "RuntimeHandshakeInterrupted" or
             "DeviceAlreadyRegistered" or "DeviceNotRegistered" or "DeviceIdentityMismatch" or "DeviceEnvironmentMismatch" or
             "InvalidRuntimeKey" or "InvalidDeviceSelection" or "RuntimeKeyStoreUnavailable" or "InvalidDevicePaths") { return await Result(e.Message); }
         catch (Exception e) when (e is WebSocketException or HttpRequestException) { return await Result("RuntimeConnectionFailed"); }

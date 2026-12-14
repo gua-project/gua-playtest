@@ -52,7 +52,7 @@ public static class RuntimeNetworkObservation
         {
             using var connection = await RuntimeConnection.ConnectAsync(profile.Runtime, keys, token);
             token.ThrowIfCancellationRequested();
-        });
+        }, registration: false);
     }
 
     // Registration and observation use the same authenticated QA transport. The Running
@@ -62,7 +62,7 @@ public static class RuntimeNetworkObservation
     {
         if (!ValidKey(key.Span)) throw new InvalidDataException("InvalidRuntimeKey");
         var keys = new RuntimeKey(device.RuntimeKeyReference, key);
-        await ProbeAsync(keys, () => new DeviceRegistry(directory, keys).RegisterAsync(name, device, update, token));
+        await ProbeAsync(keys, () => new DeviceRegistry(directory, keys).RegisterAsync(name, device, update, token), registration: true);
     }
 
     private sealed class RuntimeKey(string account, ReadOnlyMemory<byte> key) : IRuntimeKeyStore
@@ -77,14 +77,23 @@ public static class RuntimeNetworkObservation
         }
     }
 
-    private static async Task ProbeAsync(RuntimeKey keys, Func<Task> probe)
+    private static async Task ProbeAsync(RuntimeKey keys, Func<Task> probe, bool registration)
     {
         try { await probe(); }
         catch (InvalidDataException e) when (e.Message == "Unexpected runtime build.")
         { throw new InvalidDataException("RuntimeBuildMismatch", e); }
-        catch (Exception e) when (keys.Requested && (e is WebSocketException or JsonException or KeyNotFoundException ||
-            e is InvalidDataException { Message: "Invalid runtime frame." or "Runtime authentication failed." }))
+        catch (InvalidDataException e) when (e.Message == "Runtime authentication failed.")
         { throw new InvalidDataException("RuntimeAuthenticationFailed", e); }
+        catch (Exception e) when (keys.Requested && (e is JsonException or KeyNotFoundException or FormatException
+            or InvalidOperationException or InvalidDataException { Message: "Runtime build query failed." }))
+        { throw new InvalidDataException("RuntimeResponseInvalid", e); }
+        catch (Exception e) when (keys.Requested && e is WebSocketException or InvalidDataException { Message: "Invalid runtime frame." })
+        {
+            // The native bridge closes a bad-key connection without a reply. QA 1.0
+            // does not expose which read failed. Preserve ObserveAsync's public
+            // rejection code, but don't diagnose a key error during registration.
+            throw new InvalidDataException(registration ? "RuntimeHandshakeInterrupted" : "RuntimeAuthenticationFailed", e);
+        }
     }
 
     internal static void ConfirmBuild(JsonElement tree, RuntimeNetworkProfile profile, CancellationToken token)

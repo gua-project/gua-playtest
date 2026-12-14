@@ -84,6 +84,31 @@ public sealed class IosDeviceTests
     }
 
     [Fact]
+    public void AmbiguousQaLanPermissionIsRejectedBeforeResolvingTheKey()
+    {
+        var temp = Directory.CreateTempSubdirectory();
+        try
+        {
+            var root = temp.FullName;
+            var device = new IosDeviceSettings(Guid.NewGuid(), "ws://127.0.0.1:8765", true, "sample",
+                Path.Combine(root, "environment.json"), root, root, Guid.NewGuid());
+            var registration = Directory.CreateDirectory(Path.Combine(root, "registered-devices"));
+            var file = Path.Combine(registration.FullName, "phone.json");
+            var json = JsonSerializer.Serialize(device.Profile.Runtime with { RuntimeKeyReference = device.Account });
+            File.WriteAllText(file, json);
+            File.WriteAllText(Path.Combine(root, device.Generation.ToString("N") + ".binding"),
+                JsonSerializer.Serialize(new { device.EnvironmentFile, device.OutputRoot, device.AllowedRoot }));
+            var registry = new IosDeviceRegistry(root);
+            Assert.Equal(device, registry.Load("phone"));
+            File.WriteAllText(file, "{\"TrustedIsolatedLan\":false," + json[1..]);
+            Assert.Throws<JsonException>(() => registry.Load("phone"));
+            File.WriteAllText(file, "{\"trustedIsolatedLan\":false," + json[1..]);
+            Assert.Throws<JsonException>(() => registry.Load("phone"));
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [Fact]
     public async Task RegistrationPublishesOnlyAfterProbeAndKeychainCommit()
     {
         var temp = Directory.CreateTempSubdirectory();
@@ -91,7 +116,7 @@ public sealed class IosDeviceTests
         {
             var root = temp.FullName;
             var key = Encoding.ASCII.GetBytes(RandomNumberGenerator.GetHexString(64, lowercase: true));
-            bool probeOk = false, storeOk = true;
+            bool probeOk = false, storeOk = true, malformedReply = false, closeAfterAuth = false;
             int probes = 0;
             var builder = WebApplication.CreateSlimBuilder();
             builder.Logging.ClearProviders();
@@ -112,6 +137,16 @@ public sealed class IosDeviceTests
                 input = await socket.ReceiveAsync(buffer.AsMemory(), context.RequestAborted);
                 using var command = JsonDocument.Parse(buffer.AsMemory(0, input.Count));
                 Assert.Equal("get_ui_tree", command.RootElement.GetProperty("type").GetString());
+                if (closeAfterAuth)
+                {
+                    await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", context.RequestAborted);
+                    return;
+                }
+                if (malformedReply)
+                {
+                    await Send(new { id = command.RootElement.GetProperty("id"), ok = true, result = new { } });
+                    return;
+                }
                 await Send(new { id = command.RootElement.GetProperty("id"), ok = true,
                     result = new { nodes = new[] { new { id = "playtest-build.fixture-build-A" } } } });
             });
@@ -165,6 +200,16 @@ public sealed class IosDeviceTests
             probeOk = false;
             await Assert.ThrowsAsync<InvalidDataException>(() => Register(true, candidate));
             probeOk = true;
+            malformedReply = true;
+            Assert.Equal("RuntimeResponseInvalid", (await Assert.ThrowsAsync<InvalidDataException>(() => Register(true, candidate))).Message);
+            Assert.Equal(first, registry.Load("qa"));
+            Assert.Equal(first.Account, Assert.Single(secrets));
+            malformedReply = false;
+            closeAfterAuth = true;
+            Assert.Equal("RuntimeHandshakeInterrupted", (await Assert.ThrowsAsync<InvalidDataException>(() => Register(true, candidate))).Message);
+            Assert.Equal(first, registry.Load("qa"));
+            Assert.Equal(first.Account, Assert.Single(secrets));
+            closeAfterAuth = false;
             storeOk = false;
             await Assert.ThrowsAsync<InvalidDataException>(() => Register(true, candidate));
             Assert.Equal(first, registry.Load("qa"));
@@ -188,7 +233,7 @@ public sealed class IosDeviceTests
             Assert.Single(Directory.GetFiles(root, "*.binding"));
             var qa = new Gua.Execution.DeviceRegistry(Path.Combine(root, "registered-devices"), new Gua.Execution.MacRuntimeKeyStore());
             Assert.Equal(updated.Account, qa.Load("qa").RuntimeKeyReference);
-            Assert.Equal(4, probes);
+            Assert.Equal(6, probes);
 
             // Upgrade a pre-QA registration in place. The original JSON remains
             // authoritative until the verified QA registration is published.
@@ -212,7 +257,7 @@ public sealed class IosDeviceTests
             Assert.NotEqual(legacy.Generation, current.Generation);
             Assert.DoesNotContain(legacy.Account, secrets);
             Assert.Contains(current.Account, secrets);
-            Assert.Equal(6, probes);
+            Assert.Equal(8, probes);
         }
         finally { temp.Delete(recursive: true); }
     }

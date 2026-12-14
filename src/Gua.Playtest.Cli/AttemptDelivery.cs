@@ -59,7 +59,6 @@ internal sealed class AttemptDelivery(RunnerCloudClient jobs, RunnerCloudClient 
     internal async Task<bool> TryRecoverAsync(CancellationToken token)
     {
         if (!File.Exists(file)) return false;
-        using var window = await CloudRegistration.LockAsync(endpoint.CredentialTarget, token, ".attempt");
         Pending pending;
         using (var input = File.OpenRead(file))
         {

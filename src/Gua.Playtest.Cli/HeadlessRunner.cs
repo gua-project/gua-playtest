@@ -162,6 +162,10 @@ internal sealed class HeadlessRunner(RunnerCloudClient jobs, RunnerCloudClient s
     private ExceptionDispatchInfo? interrupted;
     internal async Task PollAsync(CancellationToken ct)
     {
+        // Wait for any standalone exchange *before* QA starts a lease. Hold the
+        // registration through the first heartbeat, execution and completion,
+        // even on receipt replay where the worker never calls ExecuteAsync.
+        using var window = await CloudRegistration.LockAsync(target, ct, ".attempt");
         if (await delivery.TryRecoverAsync(ct)) return;
         using var poll = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var worker = new CloudJobWorker(jobs, state,
@@ -177,10 +181,9 @@ internal sealed class HeadlessRunner(RunnerCloudClient jobs, RunnerCloudClient s
 
     private async Task<JobResult> ExecuteAsync(string[] argv, JobAttempt job, CancellationTokenSource poll, CancellationToken token)
     {
-        using var window = await CloudRegistration.LockAsync(target, token, ".attempt");
         try
         {
-            // Recheck after the create-only QA reservation and any wait for an existing flush.
+            // Recheck after the create-only QA reservation.
             await jobs.HeartbeatAsync(job.Assignment.JobId, job.Assignment.AttemptId, token);
             token.ThrowIfCancellationRequested();
             if (argv[0] != "pipeline" || argv.Count(arg => arg == "--json") > 1)

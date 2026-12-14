@@ -73,7 +73,7 @@ internal static class PipelineCommand
             Func<RunStartIdentity, CancellationToken, bool>? admit = cloud?.Enabled == true ? (identity, _) => { start = identity; return true; } : null;
             token.ThrowIfCancellationRequested();
 
-            if (profile.Source is { } source && !GitSourceCommand.ValidSource(source.Repository, source.TrustedRef, source.Sha, source.Root))
+            if (profile.Source is { } source && !GitSourceCommand.ValidBuildSource(source))
             {
                 stage = "Source";
                 return await StageResult(2);
@@ -153,7 +153,7 @@ internal static class PipelineCommand
 
     internal static bool Matches(Source local, Gua.Execution.Cloud.AssignedSource assigned)
     {
-        if (assigned.CommitSha is null || !GitSourceCommand.ValidSource(local.Repository, local.TrustedRef, assigned.CommitSha, local.Root))
+        if (assigned.CommitSha is null || !GitSourceCommand.ValidBuildSource(local with { Sha = assigned.CommitSha }))
             return false;
         var repository = local.Repository["https://github.com/".Length..];
         if (repository.EndsWith(".git", StringComparison.Ordinal)) repository = repository[..^4];

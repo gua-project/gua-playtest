@@ -2,6 +2,7 @@ using Gua.Execution;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.GuaIntegration;
@@ -48,12 +49,18 @@ internal sealed class IosDeviceRegistry(string directory)
 
     private static readonly JsonSerializerOptions Json = new()
     {
-        RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true, AllowDuplicateProperties = false
+        RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true, AllowDuplicateProperties = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
     private static T Read<T>(string path) where T : class
     {
         using var stream = File.OpenRead(path);
+        return Read<T>(stream);
+    }
+
+    private static T Read<T>(Stream stream) where T : class
+    {
         if (stream.Length > 32768) throw new InvalidDataException("InvalidDeviceSettings");
         return JsonSerializer.Deserialize<T>(stream, Json) ?? throw new InvalidDataException("InvalidDeviceSettings");
     }
@@ -67,9 +74,13 @@ internal sealed class IosDeviceRegistry(string directory)
             if (!File.Exists(legacy)) throw new InvalidDataException("DeviceNotRegistered");
             return Read<IosDeviceSettings>(legacy);
         }
-        if (new FileInfo(path).Length > 32768) throw new InvalidDataException("InvalidDeviceSettings");
+        // QA validates the runtime profile but its 1.0 reader accepts duplicate
+        // and unknown fields. Bind that validation to our strict snapshot before
+        // resolving the key, including on systems where an open path can be replaced.
+        using var registration = File.OpenRead(path);
+        var snapshot = Read<RuntimeDevice>(registration);
         var device = new DeviceRegistry(Registrations, new MacRuntimeKeyStore()).Load(name);
-        if (!Guid.TryParseExact(device.RuntimeKeyReference.Split('/')[^1], "N", out var generation))
+        if (device != snapshot || !Guid.TryParseExact(device.RuntimeKeyReference.Split('/')[^1], "N", out var generation))
             throw new InvalidDataException("InvalidDeviceSettings");
         var paths = Read<RunPaths>(Binding(generation));
         var settings = new IosDeviceSettings(device.DeviceId, device.Endpoint, device.TrustedIsolatedLan, device.ExpectedBuild,

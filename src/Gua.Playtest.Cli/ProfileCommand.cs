@@ -28,7 +28,7 @@ internal static class ProfileCommand
             var (profile, digest) = await PipelineCommand.ReadAsync(file, ct);
             if (profile.Source is not { } source || profile.Ios is not null ||
                 profile.Product?.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) != true ||
-                !GitSourceCommand.ValidSource(source.Repository, source.TrustedRef, source.Sha, source.Root) ||
+                !GitSourceCommand.ValidBuildSource(source) ||
                 !Directory.Exists(source.Root)) return await Fail("ProfileBuildSourceInvalid");
             problem = "ProfileBuildSourceInvalid";
             await GitSourceCommand.ValidateCheckoutRootAsync(source.Root, source.TrustedRef, ct);

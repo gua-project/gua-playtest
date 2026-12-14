@@ -132,7 +132,7 @@ QA の `CloudJobWorker` は heartbeat 成功後に最大1件を実行する。HT
 ### 会員画面から Run を元の Attempt に紐付ける
 
 1. [登録資格情報](#cloud-runner-の資格情報windows) を確認し、未登録なら `gua-qa cloud-auth store` で一度保存する。ビルドに使用するリポジトリ、承認 ref、固定 SHA を pipeline の `source` に設定する。`build-test` または `build-deploy-test` を選び、ビルドがその checkout から作った product を起動する。カスタムビルドでは設定したコマンドとその入力を管理者が管理する。
-2. 動作確認済みの Windows EXE 用 pipeline に公開名を付ける。次の例ではプロジェクトの登録資格情報から Runner ID を取得し、Scenario と Environment から公開用 ID を読み込む。
+2. 動作確認済みの Windows EXE 用 pipeline に公開名を付ける。QA 1.0.0 のビルドはリポジトリ名が `.` で始まる URL を扱えないため、登録と実行の前に拒否する。単独の `source-prepare` の許可範囲は従来通り。次の例ではプロジェクトの登録資格情報から Runner ID を取得し、Scenario と Environment から公開用 ID を読み込む。
 
    ~~~powershell
    gua-playtest profile add windows-smoke --pipeline C:\Runner\pipeline.json --origin $origin --project $project --device lab-a
@@ -268,7 +268,9 @@ IP、共有キー、ビルド、保存先を変更したら、同じ実機を選
 | 診断 | 確認する箇所 |
 | --- | --- |
 | `RuntimeConnectionFailed` / `DeviceTimeout` | ゲームの起動、URL、到達性、ローカルネットワーク許可、WSS の証明書 |
-| `RuntimeAuthenticationFailed` | 接続後に認証応答を確認できなかった。ゲームと共有キーが一致しているか |
+| `RuntimeAuthenticationFailed` | 認証が拒否された。ゲームと共有キーが一致しているか |
+| `RuntimeHandshakeInterrupted` | キー送信からビルド確認までの間に接続が終了したか、フレームが不正だった。誤ったキーで応答せず切断するゲームもあるので、キーと接続の両方を確認する |
+| `RuntimeResponseInvalid` | 認証または UI ツリー応答の形式を確認できなかった。ゲーム側の Gua の版と応答を確認する |
 | `RuntimeBuildMismatch` | ゲームの UI ツリーに期待した `playtest-build.<ID>` が一つだけあるか |
 | `DeviceEnvironmentMismatch` | Environment の URL、ビルド ID、credential の有無 |
 | `DeviceBusy` | 同じ端末を使う Run や配置が進行中か |

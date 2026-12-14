@@ -205,6 +205,50 @@ public sealed class HeadlessRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task StandaloneFlushStaysQueuedFromFirstHeartbeatThroughCompletion()
+    {
+        var policy = new CloudDeliveryPolicy(true, "https://cloud.example", "project", "runner", state,
+            "device", "Windows", "manual", "build", "scenario", "v1");
+        var file = Path.Combine(state, "policy.json");
+        File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(policy, CloudDeliveryPolicy.Json));
+        string runId = Guid.NewGuid().ToString("N");
+        int sent = 0;
+        // Keep the mock exchange locks separate. Waiting for a token lock inside
+        // a heartbeat would obscure the registration-wide outbox exclusion.
+        using var submit = CloudClientFixture.Open(new Service((path, _, _) =>
+        {
+            Assert.Equal("runs", path);
+            sent++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Created) { Content = JsonContent.Create(new { runId }) });
+        }), Path.Combine(state, "standalone"));
+        var outbox = new CloudOutbox(policy, file, submit, TimeProvider.System);
+        outbox.Enqueue(runId, CloudClientFixture.Summary(runId, policy));
+        var phases = new List<string>();
+        var overlaps = new List<string>();
+        using var jobs = Jobs(async (path, _, ct) =>
+        {
+            if (path == "claim") return Claim();
+            var phase = path.Split('/')[^1];
+            phases.Add(phase);
+            using (var window = CloudRegistration.TryLock(Endpoint.CredentialTarget, ".attempt"))
+                if (window != null) overlaps.Add(phase);
+            var previous = sent;
+            await outbox.FlushAsync(ct);
+            if (sent != previous) overlaps.Add("sent during " + phase);
+            return new(HttpStatusCode.NoContent);
+        });
+        await Runner(jobs, (_, _) => Task.FromResult(0)).PollAsync(default);
+        Assert.Equal("heartbeat", phases.First());
+        Assert.Equal("complete", phases.Last());
+        Assert.Empty(overlaps);
+        Assert.Equal(0, sent);
+        Assert.Single(Directory.GetFiles(policy.DirectoryPath, "*.pending"));
+        Assert.True(await outbox.FlushAsync(default));
+        Assert.Equal(1, sent);
+        Assert.Empty(Directory.GetFiles(policy.DirectoryPath, "*.pending"));
+    }
+
+    [Fact]
     public async Task ClaimedPipelineReportsTheExitOfItsLocalProfile()
     {
         var file = Path.Combine(state, "pipeline.json");
