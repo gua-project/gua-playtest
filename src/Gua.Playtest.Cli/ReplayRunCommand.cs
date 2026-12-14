@@ -227,6 +227,7 @@ internal static class ReplayRunCommand
                 new { runId = store.RunId, artifactDirectory = store.DirectoryPath, connection = connector.Status(outcome.Run.Primary.Cause.Reason), ownedProcessId = launcher.Process?.ProcessId,
                     effectiveEnvironmentSha256 = runtimeHash, driver = driverName, click = lastClick,
                     progress = outcome.Progress, planSha256 = replay.PlanSha256, scenarioSha256 = replay.ScenarioSha256, recordingSha256 = replay.RecordingSha256,
+                    qaManifest = store.PublishQaManifest(),
                     trialId, trialState, acceptedAtStart = accepted, observationTiming = includeTimingDiagnostics ? observationTiming.Snapshot() : null,
                     lifecycleTiming = includeTimingDiagnostics ? lifecycleTiming?.Snapshot() : null,
                     postProcessingComplete = exit == 0 || outcome.Run.PostProcessingComplete && completion.Persistence.Saved &&

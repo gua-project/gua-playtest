@@ -286,6 +286,7 @@ internal static class ObservationRunCommand
                     pollsStarted = explore?.PollsStarted ?? 0, pollsCompleted = explore?.PollsCompleted ?? 0,
                     observationTiming = includeTimingDiagnostics ? observationTiming.Snapshot() : null,
                     lifecycleTiming = includeTimingDiagnostics ? lifecycleTiming.Snapshot() : null,
+                    qaManifest = store.PublishQaManifest(),
                     recordingState = completion.Receipts.SingleOrDefault(x => x.Kind == ArtifactKind.Recording)?.State.ToString(),
                     recordedActions = capturedRecording?.Recording?.Steps.Count ?? 0,
                     phase = outcome.Primary.Cause.Phase.ToString(), origin = outcome.Primary.Cause.Origin.ToString(),

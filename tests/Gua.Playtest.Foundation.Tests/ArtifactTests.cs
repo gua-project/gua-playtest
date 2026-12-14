@@ -123,6 +123,55 @@ public sealed class ArtifactTests : IDisposable
         Assert.Equal("Passed", primary.RootElement.GetProperty("result").GetProperty("status").GetString());
     }
     [Fact]
+    public void QaManifestReferencesOnlyPublishedPlaytestSummaries()
+    {
+        var store = Store();
+        Assert.True(store.BeginPreparation(Metadata).Saved);
+        Confirm(store);
+        var manifest = Path.Combine(store.DirectoryPath, "artifacts.json");
+        Assert.Equal("Unavailable", store.PublishQaManifest());
+        Assert.False(File.Exists(manifest));
+        File.WriteAllText(Path.Combine(store.DirectoryPath, "private.log"), Secret);
+        var saved = store.Complete(Outcome(), Omitted, [new(ObservationBoundary.AfterCleanup, "after-release")], DateTimeOffset.UtcNow);
+        Assert.True(saved.Saved);
+        Assert.Equal("Saved", store.PublishQaManifest());
+        var json = File.ReadAllText(manifest);
+        Assert.DoesNotContain(Secret, json);
+        using var document = JsonDocument.Parse(json);
+        var entries = document.RootElement.EnumerateArray().ToArray();
+        Assert.Equal(["run.json", "primary.json", "completion.json", "result.json"],
+            entries.Select(entry => entry.GetProperty("path").GetString()));
+        foreach (var entry in entries)
+        {
+            var path = entry.GetProperty("path").GetString()!;
+            var bytes = File.ReadAllBytes(Path.Combine(store.DirectoryPath, path));
+            Assert.Equal(store.RunId, entry.GetProperty("runId").GetString());
+            Assert.Equal("playtest-" + Path.GetFileNameWithoutExtension(path), entry.GetProperty("kind").GetString());
+            Assert.Equal(bytes.Length, entry.GetProperty("bytes").GetInt64());
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(bytes)), entry.GetProperty("sha256").GetString());
+            Assert.DoesNotContain(Secret, Encoding.UTF8.GetString(bytes));
+        }
+        Assert.Contains("action-1", File.ReadAllText(Path.Combine(store.DirectoryPath, "primary.json")));
+        Assert.Contains("after-release", File.ReadAllText(Path.Combine(store.DirectoryPath, "completion.json")));
+    }
+
+    [Fact]
+    public async Task QaManifestCollisionPreservesResultAndExistingFile()
+    {
+        var store = Store();
+        Assert.True(store.BeginPreparation(Metadata).Saved);
+        Confirm(store);
+        var saved = store.Complete(Outcome(), Omitted, [], DateTimeOffset.UtcNow);
+        Assert.True(saved.Saved);
+        var manifest = Path.Combine(store.DirectoryPath, "artifacts.json");
+        File.WriteAllText(manifest, "existing");
+        Assert.Equal("SaveFailed", store.PublishQaManifest());
+        Assert.Equal("existing", File.ReadAllText(manifest));
+        Assert.Equal(0, saved.ExitCode(Outcome()));
+        Assert.Equal(ResultStatus.Passed, (await RunArtifactReader.ReadResultAsync(store.DirectoryPath, Limits)).Result!.Status);
+    }
+
+    [Fact]
     public async Task Unique_create_only_result_and_independent_schema_readback()
     {
         var store = Store(); var second = Store();

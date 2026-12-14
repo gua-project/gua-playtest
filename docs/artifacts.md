@@ -30,6 +30,12 @@ Use the final [execution contract](execution.md) for validated clock authority, 
 
 The host-owned `PlannerDecisionReference` maps `DecisionRequestId` to `DecisionReference.DecisionId`, `BasedOnObservationId` to `ObservationId`, and the defined `Code` enum name to `ReasonCode`. The #15 execution owner must require `Reference.RunId == store.RunId` and obtain any action identifier from approved Gua payloads; this storage record does not itself grant proposal or dispatch authority. Raw rationale, expected criteria and artifact metadata never enter Planner projections. The real provider/guard/Trace acceptance conditions below remain open.
 
+## QA 用の成果物一覧
+
+観測・クリック・探索・Replay の CLI は Run の保存を終えた後、同じディレクトリに `artifacts.json` を新規作成する。各要素は `runId`、`kind`、`path`、`bytes`、`sha256` を持つ。順に `run.json`、`primary.json`、`completion.json`、`result.json` を指し、種別は拡張子を除いた名前に `playtest-` を付ける。サイズと SHA-256 は各文書の公開時に確定する。Trace と Recording への参照は completion.json に残る。機密を含み得るローカル資料として扱う。
+
+CLI の JSON 出力の `details.qaManifest` は一覧の作成成功で `Saved`、4 文書のいずれかを公開できなかった場合は `Unavailable`、一覧の保存上限超過や既存ファイルとの衝突では `SaveFailed` になる。既存ファイルは上書きしない。任意の索引なので、Run の結果・終了コード、Plan 試行の認定、転送状態には使わない。保存後に参照先が変わっていないかは [QA が読み込み時に照合する](qa-migration.md#playtest-の結果を-qa-から参照する)。一覧だけで成功や送信許可を判断しない。
+
 ## Gua-owned receipts and safety
 
 ### Trusted Gua writer composition
