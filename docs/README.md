@@ -7,6 +7,7 @@
 | 知りたいこと | 参照先 |
 | --- | --- |
 | どのコマンドでゲームを起動できるか | [CLI のコマンド一覧](cli.md) |
+| 旧 Runner の資格情報・端末名・ビルド設定を移行したい | [Gua QA 1.0.0 への移行](qa-migration.md) |
 | Windows でゲームを起動して観測したい | [observe-run](observation-runtime.md) |
 | 指定した UI を最大１回クリックしたい | [click-run](single-ui-runtime.md) |
 | Player の公開 UI を台本型 Planner で操作したい | [scripted-explore-run](scripted-explore-runtime.md) |

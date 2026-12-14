@@ -60,12 +60,12 @@ internal sealed class RuntimeRunTarget : IDisposable
             if (deployment is not null)
             {
                 if (profile.Device != deployment.Device) throw new InvalidDataException("InvalidRuntimeProfile");
-                try { ios = new IosDeviceDeployment(deployment.Device, deployment.App, deployment.Bundle); }
+                try { ios = IosProductInstaller.Create(profile.Runtime, deployment.App, deployment.Bundle, deployment.Product); }
                 catch (ArgumentException error) { throw new InvalidDataException("InvalidRuntimeProfile", error); }
             }
             if (named is { } registered) return new(profile, registered.Key, ios);
-            var bytes = OperatingSystem.IsMacOS() ? RuntimeKeychain.Read(profile.CredentialTarget)
-                : CloudCredentialCommand.ReadSecretBytes(profile.CredentialTarget);
+            var bytes = OperatingSystem.IsMacOS() ? await RuntimeKeychain.ReadAsync(profile.CredentialTarget, token)
+                : WindowsRuntimeKeys.Read(profile);
             try { return new(profile, Encoding.ASCII.GetString(bytes), ios); }
             finally { CryptographicOperations.ZeroMemory(bytes); }
         }
@@ -78,8 +78,9 @@ internal sealed class RuntimeRunTarget : IDisposable
         var image = new FileStream(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
-            if (Convert.ToHexStringLower(await SHA256.HashDataAsync(image, token)) != hash.ToLowerInvariant())
-                throw new InvalidDataException("RuntimeBuildHashMismatch");
+            var name = Path.GetFileName(executable);
+            try { await new Gua.Execution.Product(name, name, hash).VerifyAsync(Path.GetDirectoryName(executable)!, token); }
+            catch (InvalidDataException e) { throw new InvalidDataException("RuntimeBuildHashMismatch", e); }
             var child = WindowsChildEnvironment(options, roots, endpoint, playerChild);
             return new(endpoint, image, new(executable, working, options.GetValueOrDefault("--argument") ?? [], child), hash);
         }

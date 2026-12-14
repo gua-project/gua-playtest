@@ -1,19 +1,13 @@
+using Gua.Cloud.Client;
 using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace Gua.Playtest.Cli;
 
-internal sealed class CloudOutbox(CloudDeliveryPolicy policy, string policyPath, HttpClient client, Func<string> credential, TimeProvider clock)
+internal sealed class CloudOutbox(CloudDeliveryPolicy policy, string policyPath, RunnerCloudClient client, TimeProvider clock)
 {
     private sealed record Pending(byte[] Payload, string Sha256, int Attempts, DateTimeOffset NextAttempt);
     private string PathFor(string id) => Path.Combine(policy.DirectoryPath, id + ".pending");
-
-    internal static CloudOutbox Open(CloudDeliveryPolicy policy, string policyPath, HttpClient client)
-    {
-        CloudCredentialCommand.TryTarget(policy.Origin, policy.Project, out var target);
-        return new(policy, policyPath, client, () => OperatingSystem.IsWindows() ? CloudCredentialCommand.ReadToken(target)
-            : throw new InvalidDataException("CloudCredentialStoreUnavailable"), TimeProvider.System);
-    }
 
     internal void Enqueue(string id, byte[] payload)
     {
@@ -63,7 +57,7 @@ internal sealed class CloudOutbox(CloudDeliveryPolicy policy, string policyPath,
         if (!Guid.TryParseExact(id, "N", out _)) return "Failed";
         string path = PathFor(id);
         // Serialize exchanges across policies for this registration under the same private state root.
-        CloudCredentialCommand.TryTarget(policy.Origin, policy.Project, out var target);
+        var target = new RunnerEndpoint(policy.Origin, policy.Project).CredentialTarget;
         try
         {
             using var owner = new FileStream(Path.Combine(policy.StateDirectory, target.Split('/')[^1] + ".lock"),
@@ -79,7 +73,7 @@ internal sealed class CloudOutbox(CloudDeliveryPolicy policy, string policyPath,
             if (entry.NextAttempt > clock.GetUtcNow()) return "Queued";
             var attempts = Math.Min(entry.Attempts + 1, 10);
             Save(path, entry with { Attempts = attempts, NextAttempt = clock.GetUtcNow().AddSeconds(Math.Min(300, 1 << attempts)) }, true);
-            try { await CloudDelivery.SendAsync(policy, policyPath, client, credential, id, entry.Payload, token); }
+            try { await CloudDelivery.SendAsync(policy, policyPath, client, id, entry.Payload, token); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested) { return "Queued"; }
             catch (Exception ex) when (DeliveryError(ex)) { return "Queued"; }
             File.Delete(path);
@@ -108,7 +102,6 @@ internal sealed class CloudOutbox(CloudDeliveryPolicy policy, string policyPath,
             exit == 0 ? "CommandSucceeded" : exit == 4 ? "Interrupted" : "Invalid", code, exit);
         bool watch = args is ["cloud-flush", "--config", _, "--watch"];
         if (args is not ["cloud-flush", "--config", _] && !watch) return await Result(2, "CloudFlushArgumentsInvalid");
-        using var client = CloudDelivery.Client();
         try
         {
             while (true)
@@ -116,7 +109,8 @@ internal sealed class CloudOutbox(CloudDeliveryPolicy policy, string policyPath,
                 var policy = await CloudDeliveryPolicy.LoadAsync(args[2], token);
                 if (!policy.Enabled) return await Result(0, "CloudDisabled");
                 if (!OperatingSystem.IsWindows()) return await Result(2, "CloudCredentialStoreUnavailable");
-                var complete = await Open(policy, args[2], client).FlushAsync(token);
+                using var client = CloudDelivery.Client(policy);
+                var complete = await new CloudOutbox(policy, args[2], client, TimeProvider.System).FlushAsync(token);
                 if (!watch) return await Result(complete ? 0 : 12, complete ? "CloudOutboxFlushed" : "CloudOutboxPending");
                 await Task.Delay(TimeSpan.FromSeconds(2), token);
             }

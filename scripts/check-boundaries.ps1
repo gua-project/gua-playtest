@@ -21,6 +21,15 @@ foreach ($name in $expected.Keys) {
         throw "Dependency graph mismatch: $name"
     }
     $packages = @($project.SelectNodes('//PackageReference'))
+    # QA libraries have no game SDK/native dependency. Keep the Gua SDK confined to GuaIntegration.
+    $qa = switch ($name) {
+        'Runner' { 'Gua.Execution' }
+        'GuaIntegration' { 'Gua.Execution' }
+        'Cli' { 'Gua.Cloud.Client', 'Gua.Execution', 'Gua.Execution.Cloud', 'Gua.Execution.Custom', 'Gua.Execution.Godot' }
+    }
+    $actualQa = @($packages | Where-Object { $_.Include -in $qa -and $_.Version -eq '[1.0.0]' })
+    if ($qa -and (Compare-Object @($qa) @($actualQa | ForEach-Object Include))) { throw "QA package pin mismatch: $name" }
+    $packages = @($packages | Where-Object { $_ -notin $actualQa })
     if ($name -notin @('Core', 'GuaIntegration') -and $packages.Count) { throw "Unexpected product package dependency: $name" }
     if ($name -eq 'Core') {
         if ($packages.Count -ne 2) { throw 'Unexpected schema package graph' }

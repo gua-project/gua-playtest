@@ -1,3 +1,4 @@
+using Gua.Cloud.Client;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -11,10 +12,13 @@ internal static class ProfileCommand
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken ct)
     {
         Task<int> Fail(string code) => CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", code, 2);
+        bool github = args is [.., "--github-source"];
+        if (github) args = args[..^1];
         if (args is not ["profile", "add", var name, "--pipeline", var file, "--origin", var origin,
             "--project", var project, "--device", var device]) return await Fail("ProfileAddArgumentsInvalid");
         if (!HeadlessRunner.Id(name)) return await Fail("ProfileNameInvalid");
-        if (!CloudCredentialCommand.TryTarget(origin, project, out var target)) return await Fail("ProfileOriginOrProjectInvalid");
+        if (!CloudCredentialCommand.TryEndpoint(origin, project, out var endpoint)) return await Fail("ProfileOriginOrProjectInvalid");
+        var target = endpoint.CredentialTarget;
         if (!Regex.IsMatch(device, @"\A[A-Za-z][A-Za-z0-9_-]{0,63}\z")) return await Fail("ProfileDeviceInvalid");
         if (!OperatingSystem.IsWindows()) return await Fail("CloudCredentialStoreUnavailable");
 
@@ -24,18 +28,12 @@ internal static class ProfileCommand
             var (profile, digest) = await PipelineCommand.ReadAsync(file, ct);
             if (profile.Source is not { } source || profile.Ios is not null ||
                 profile.Product?.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) != true ||
-                !GitSourceCommand.ValidSource(source.Repository, source.TrustedRef, source.Sha, source.Root) ||
+                !GitSourceCommand.ValidBuildSource(source) ||
                 !Directory.Exists(source.Root)) return await Fail("ProfileBuildSourceInvalid");
             problem = "ProfileBuildSourceInvalid";
             await GitSourceCommand.ValidateCheckoutRootAsync(source.Root, source.TrustedRef, ct);
             problem = "ProfileBuildConfigInvalid";
-            var (build, provider, _) = await BuildCommand.ReadAsync(profile.BuildConfig!, source.Root, false, ct);
-            if (provider is CustomBuildProvider)
-            {
-                if (provider.Arguments(build, source.Root).Any(arg => arg.Contains('\0'))) return await Fail(problem);
-            }
-            else if (string.IsNullOrWhiteSpace(build.Preset) || build.Preset.Contains('\0') || build.Arguments is not null)
-                return await Fail(problem);
+            await BuildCommand.ReadAsync(profile.BuildConfig!, profile.Product, false, ct);
 
             problem = "ProfileRunArgumentsInvalid";
             var command = profile.Run[0];
@@ -90,14 +88,8 @@ internal static class ProfileCommand
                 device, "Windows", "manual", environment.BuildId, scenario.ScenarioId, scenario.DefinitionVersion);
             if (!policy.Valid()) return await Fail("ProfilePublicationIdentifiersInvalid");
             problem = "ProfileCloudRegistrationInvalid";
-            using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
-            { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 8192 };
-            using (await CloudRegistration.LockAsync(target, ct))
-            {
-                var grant = await CloudRegistration.ExchangeAsync(client, new Uri(origin + "/api/v1/projects/" + project + "/runner/"),
-                    "jobs:work", () => CloudCredentialCommand.ReadToken(target), ct);
-                policy = policy with { RunnerId = grant.Runner };
-            }
+            using var client = new RunnerCloudClient(endpoint);
+            policy = policy with { RunnerId = (await client.GetSelfAsync(ct)).Id };
             if (!policy.Valid()) return await Fail(problem);
 
             problem = "ProfileStorageInvalid";
@@ -110,6 +102,7 @@ internal static class ProfileCommand
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(policy, CloudDeliveryPolicy.Json);
                 var policyFile = Path.Combine(directory, Convert.ToHexStringLower(SHA256.HashData(bytes)) + ".json");
                 string[] argv = ["pipeline", "--config", Path.GetFullPath(file), "--profile-policy", policyFile, "--pipeline-sha256", digest, "--upload"];
+                if (github) argv = [.. argv, "--github-source"];
                 bool exists = profiles.TryGetValue(name, out var previous);
                 if (exists && !argv.SequenceEqual(previous!)) return await Fail("ProfileNameConflict");
                 if (!exists && profiles.Count >= HeadlessRunner.MaxAdvertisedProfiles) return await Fail("ProfileRegistryFull");

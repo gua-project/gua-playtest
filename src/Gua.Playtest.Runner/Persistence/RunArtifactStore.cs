@@ -76,7 +76,7 @@ public sealed class RunArtifactStore
         catch (Exception error) when (error is ArtifactLimitException or InvalidDataException or JsonException or OverflowException)
         { return false; }
     }
-    private RunArtifactStore(string root, ArtifactLimits limits, PersistenceRedactor redactor)
+    private RunArtifactStore(string root, ArtifactLimits limits, PersistenceRedactor redactor, Guid id)
     {
         this.limits = limits; this.redactor = redactor;
         var absoluteRoot = Path.GetFullPath(root);
@@ -86,7 +86,7 @@ public sealed class RunArtifactStore
         CheckPath(existing);
         Directory.CreateDirectory(absoluteRoot);
         CheckPath(absoluteRoot);
-        RunId = Guid.NewGuid().ToString("N");
+        RunId = id.ToString("N");
         DirectoryPath = Path.Combine(absoluteRoot, RunId);
         // Random identity and exclusive owner marker prevent any reuse of an existing Run.
         if (Directory.Exists(DirectoryPath)) throw new IOException("RunAlreadyExists");
@@ -96,7 +96,14 @@ public sealed class RunArtifactStore
     public static RunArtifactStore Create(string root, ArtifactLimits limits, PersistenceRedactor redactor)
     {
         ArgumentNullException.ThrowIfNull(limits); ArgumentNullException.ThrowIfNull(redactor);
-        return new(root, limits, redactor);
+        return new(root, limits, redactor, Guid.NewGuid());
+    }
+    // Only the trusted QA worker supplies this ID. No CLI option, profile or Cloud assignment sets it.
+    internal static RunArtifactStore CreateForAttempt(string root, ArtifactLimits limits, PersistenceRedactor redactor, string id)
+    {
+        if (!Guid.TryParseExact(id, "N", out var parsed) || parsed == Guid.Empty || parsed.ToString("N") != id)
+            throw new InvalidDataException("InvalidAttemptRunId");
+        return new(root, limits, redactor, parsed);
     }
     /// <summary>Call before launch/connect, at Preparing entry. Input copies are sanitized, never raw files.</summary>
     public PersistenceResult BeginPreparation(RunArtifactMetadata metadata, CancellationToken cancellationToken = default)

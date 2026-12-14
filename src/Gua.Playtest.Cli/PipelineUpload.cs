@@ -31,16 +31,17 @@ internal static class PipelineUpload
     }
 
     internal static async Task<int> PrepareAttemptAsync(HeadlessRunner.Attempt attempt, CloudDeliveryPolicy policy,
-        string file, string sha, RunStartIdentity? start, string runJson, int runExit)
+        string file, string sha, RunStartIdentity? start, string runJson, int runExit, string? productBuildId = null)
     {
         try
         {
-            if (start is not null)
+            if (start is not null && start.RunId == attempt.RunId)
             {
                 using var document = JsonDocument.Parse(runJson);
-                var payload = await CloudDelivery.ProjectAsync(policy, start, document.RootElement, runExit,
-                    sha.ToLowerInvariant(), "manual");
-                attempt.Pending = HeadlessRunner.Upload.Create(policy, file, start.RunId, payload);
+                var projection = attempt.Source is null ? policy : policy with { BuildId = productBuildId ?? throw new InvalidDataException() };
+                var payload = await CloudDelivery.ProjectAsync(projection, start, document.RootElement, runExit,
+                    sha.ToLowerInvariant(), attempt.Source is null ? "manual" : "automatic");
+                attempt.Pending = new(policy, file, payload);
                 return runExit;
             }
         }
@@ -59,8 +60,8 @@ internal static class PipelineUpload
             try
             {
                 var payload = await CloudDelivery.ProjectAsync(policy, start, run, runExit);
-                using var client = CloudDelivery.Client();
-                var outbox = CloudOutbox.Open(policy, policyPath, client);
+                using var client = CloudDelivery.Client(policy);
+                var outbox = new CloudOutbox(policy, policyPath, client, TimeProvider.System);
                 outbox.Enqueue(start.RunId, payload);
                 delivery = await outbox.DeliverAsync(start.RunId, token);
             }

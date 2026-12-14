@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using Gua.Execution;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -16,7 +17,53 @@ internal static class GitSourceCommand
         && (reference.StartsWith("refs/heads/", StringComparison.Ordinal) || reference.StartsWith("refs/tags/", StringComparison.Ordinal))
         && Regex.IsMatch(sha, @"\A[0-9a-fA-F]{40}\z");
 
+    // QA 1.0 GitBuild accepts dots within the repository name, but not as
+    // the first character. A named source-prepare checkout uses its own Git path.
+    internal static bool ValidBuildSource(PipelineCommand.Source source) =>
+        ValidSource(source.Repository, source.TrustedRef, source.Sha, source.Root)
+        && source.Repository[source.Repository.LastIndexOf('/') + 1] != '.';
+
     static string CloneUrl(string url) => url.EndsWith(".git", StringComparison.Ordinal) ? url : url + ".git";
+
+    // QA GitBuild inherits its process environment. This is set on the private tool
+    // host only, so simultaneous CLI operations never see one another's Git settings.
+    internal static void ConfigureGit(ProcessStartInfo start, string run)
+    {
+        foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToArray())
+            start.Environment.Remove(key);
+        start.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        start.Environment["GCM_INTERACTIVE"] = "Never";
+        start.Environment["GIT_LFS_SKIP_SMUDGE"] = "1";
+        string[] settings = ["core.hooksPath", "protocol.allow", "protocol.https.allow", "http.followRedirects", "submodule.recurse"];
+        string[] values = [Path.Combine(run, "unused-hooks"), "never", "always", "false", "false"];
+        start.Environment["GIT_CONFIG_COUNT"] = settings.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        for (var i = 0; i < settings.Length; i++)
+        {
+            start.Environment["GIT_CONFIG_KEY_" + i] = settings[i];
+            start.Environment["GIT_CONFIG_VALUE_" + i] = values[i];
+        }
+    }
+
+    // Keep the named source-prepare cache separate from QA's short-lived pipeline checkout.
+    internal static async Task<Product> BuildAsync(PipelineCommand.Source source, IBuildProvider provider, CancellationToken token)
+    {
+        if (!ValidBuildSource(source)) throw new InvalidDataException();
+        await ValidateCheckoutRootAsync(source.Root, source.TrustedRef, token);
+        var url = CloneUrl(source.Repository);
+        return await new GitBuild(url, source.TrustedRef, source.Sha, source.Root,
+            new CheckedCheckout(url, provider)).AcquireAsync(token);
+    }
+
+    private sealed class CheckedCheckout(string url, IBuildProvider provider) : IBuildProvider
+    {
+        public async Task<Product> BuildAsync(string sourceDirectory, string commitSha, CancellationToken token)
+        {
+            await Git(sourceDirectory, token, "remote", "add", "origin", url);
+            await CheckTreePaths(sourceDirectory, commitSha, token);
+            await PopulateAsync(sourceDirectory, url, token);
+            return await provider.BuildAsync(sourceDirectory, commitSha, token);
+        }
+    }
 
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics,
         bool json, CancellationToken ct)

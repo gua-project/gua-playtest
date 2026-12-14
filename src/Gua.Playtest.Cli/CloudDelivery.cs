@@ -1,5 +1,6 @@
-using System.Net;
-using System.Net.Http.Headers;
+using Gua.Cloud.Client;
+using Gua.Execution.Cloud;
+using Gua.Playtest.Core.Contracts;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -15,13 +16,18 @@ internal sealed record CloudDeliveryPolicy(bool Enabled, string Origin, string P
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         AllowDuplicateProperties = false, PropertyNameCaseInsensitive = false, RespectRequiredConstructorParameters = true,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, NumberHandling = JsonNumberHandling.Strict
     };
 
     internal static async Task<CloudDeliveryPolicy> LoadAsync(string path, CancellationToken token)
     {
         if (!Path.IsPathFullyQualified(path)) throw new InvalidDataException();
         using var input = File.OpenRead(path);
+        return await ReadAsync(input, token);
+    }
+
+    internal static async Task<CloudDeliveryPolicy> ReadAsync(Stream input, CancellationToken token)
+    {
         if (input.Length > 16384) throw new InvalidDataException();
         var policy = await JsonSerializer.DeserializeAsync<CloudDeliveryPolicy>(input, Json, token);
         if (policy is null || !policy.Valid()) throw new InvalidDataException();
@@ -31,7 +37,7 @@ internal sealed record CloudDeliveryPolicy(bool Enabled, string Origin, string P
     internal bool Valid()
     {
         static bool Id(string? value) => value is not null && Regex.IsMatch(value, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z");
-        return Origin is not null && Project is not null && CloudCredentialCommand.TryTarget(Origin, Project, out _)
+        return Origin is not null && Project is not null && CloudCredentialCommand.TryEndpoint(Origin, Project, out _)
             && Id(RunnerId) && Id(BuildId) && Id(ScenarioId) && Id(DefinitionVersion)
             && DeviceId is not null && Regex.IsMatch(DeviceId, @"\A[A-Za-z][A-Za-z0-9_-]{0,63}\z")
             && DeviceOs is "Windows" or "Linux" or "macOS" or "Android" or "iOS" or "Other"
@@ -44,6 +50,46 @@ internal sealed record CloudDeliveryPolicy(bool Enabled, string Origin, string P
 
 internal static class CloudDelivery
 {
+    private sealed record Device(string Id, string Os);
+    private sealed record Result(string RunId, string Status, string Reason, string Origin, bool PostProcessingComplete);
+    private sealed record CliResult(string RunId, string Status, string Reason, bool PostProcessingComplete, int ExitCode);
+    private sealed record Summary(int SchemaVersion, string RunId, string Trigger, string BuildId, string? CommitSha,
+        string ScenarioId, string DefinitionVersion, string ScenarioSha256, string EnvironmentSha256,
+        Device Device, string Connection, Result Result, CliResult Cli, string? Report);
+
+    // The legacy v1 outbox stores bytes. The checksum detects file damage but cannot
+    // authorize arbitrary fields. Apply the same closed projection on every retry.
+    internal static void CheckSummary(JsonElement body, CloudDeliveryPolicy policy, string id, JobAttempt? job = null, int? exit = null)
+    {
+        var run = body.Deserialize<Summary>(CloudDeliveryPolicy.Json) ?? throw new InvalidDataException();
+        var source = job?.Assignment.Source;
+        static bool Digest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
+        static bool Known<T>(string? value, out T parsed) where T : struct, Enum =>
+            Enum.TryParse(value, out parsed) && Enum.IsDefined(parsed) && value == parsed.ToString();
+        if (run.SchemaVersion != 1 || run.RunId != id || run.Report != null || run.ScenarioId != policy.ScenarioId
+            || run.DefinitionVersion != policy.DefinitionVersion || run.Device != new Device(policy.DeviceId, policy.DeviceOs)
+            || !Digest(run.EnvironmentSha256) || !Digest(run.ScenarioSha256)
+            || run.Connection is not ("ready" or "timed_out" or "connection_failed" or "authentication_failed" or "build_mismatch")
+            || run.Result is not { } result || run.Cli is not { } cli || result.RunId != id || cli.RunId != id
+            || !Known(result.Status, out ResultStatus status) || !Known(result.Reason, out RunReason reason)
+            || !Known(result.Origin, out RunOrigin origin)
+            || cli.Status != result.Status || cli.Reason != result.Reason || cli.PostProcessingComplete != result.PostProcessingComplete
+            || (exit.HasValue && exit != cli.ExitCode) || (job != null && job.RunId != id)
+            || (status == ResultStatus.Passed) != (reason == RunReason.GoalSatisfied)
+            || status == ResultStatus.Passed && run.Connection != "ready"
+            || cli.ExitCode != ExpectedExit(status, reason, origin, result.PostProcessingComplete)
+            || run.Trigger != (job == null ? policy.Trigger : source == null ? "manual" : "automatic")
+            || (source == null ? run.BuildId != policy.BuildId :
+                run.BuildId is not { Length: 71 } || !run.BuildId.StartsWith("sha256-", StringComparison.Ordinal)
+                || !Digest(run.BuildId[7..]) || !string.Equals(source.CommitSha, run.CommitSha, StringComparison.OrdinalIgnoreCase))
+            || (job == null ? run.CommitSha != null : run.CommitSha is not { Length: 40 } || !run.CommitSha.All(char.IsAsciiHexDigit)))
+            throw new InvalidDataException();
+    }
+
+    // Phase is not projected in v1 and does not affect the CLI exit code.
+    private static int ExpectedExit(ResultStatus status, RunReason reason, RunOrigin origin, bool complete) =>
+        status == ResultStatus.Passed && !complete ? 11 : new PrimaryResult(status, new(reason, RunPhase.Execution, origin)).ExitCode;
+
     internal static async Task<byte[]> ProjectAsync(CloudDeliveryPolicy policy, RunStartIdentity start, JsonElement run, int exit, string? commitSha = null, string? trigger = null)
     {
         var identity = start.Identity;
@@ -78,45 +124,31 @@ internal static class CloudDelivery
             complete = false;
         }
         if (complete != details.GetProperty("postProcessingComplete").GetBoolean()) throw new InvalidDataException();
-        var expectedExit = passed && !complete ? 11
-            : new PrimaryResult(saved.Status, new(reason, phase, origin)).ExitCode;
+        var expectedExit = ExpectedExit(saved.Status, reason, origin, complete);
         if (exit != expectedExit || passed != (reason == RunReason.GoalSatisfied) || passed && connection != "ready")
             throw new InvalidDataException();
         var status = saved.Status.ToString();
-        return JsonSerializer.SerializeToUtf8Bytes(new {
-            schemaVersion = 1, runId = id, trigger = trigger ?? policy.Trigger, buildId = policy.BuildId, commitSha,
-            scenarioId = policy.ScenarioId, definitionVersion = policy.DefinitionVersion,
-            scenarioSha256 = identity.ScenarioSha256, environmentSha256 = identity.EnvironmentSha256,
-            device = new { id = policy.DeviceId, os = policy.DeviceOs }, connection,
-            result = new { runId = id, status, reason = saved.Reason, origin = saved.Origin, postProcessingComplete = complete },
-            cli = new { runId = id, status, reason = saved.Reason, postProcessingComplete = complete, exitCode = exit }, report = (object?)null
-        });
+        var summary = new Summary(1, id, trigger ?? policy.Trigger, policy.BuildId, commitSha,
+            policy.ScenarioId, policy.DefinitionVersion, identity.ScenarioSha256, identity.EnvironmentSha256,
+            new(policy.DeviceId, policy.DeviceOs), connection, new(id, status, saved.Reason, saved.Origin, complete),
+            new(id, status, saved.Reason, complete, exit), null);
+        return JsonSerializer.SerializeToUtf8Bytes(summary, CloudDeliveryPolicy.Json);
     }
 
-    internal static HttpClient Client() => new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
-    { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 8192 };
+    internal static RunnerCloudClient Client(CloudDeliveryPolicy policy) =>
+        new(new RunnerEndpoint(policy.Origin, policy.Project), policy.RunnerId, RunnerPermissions.SubmitRuns);
 
-    internal static async Task SendAsync(CloudDeliveryPolicy policy, string policyPath, HttpClient client, Func<string> credential,
-        string id, byte[] bytes, CancellationToken ct)
+    internal static async Task SendAsync(CloudDeliveryPolicy policy, string policyPath, RunnerCloudClient client,
+        string id, byte[] bytes, CancellationToken ct, JobAttempt? job = null, int? exit = null)
     {
-        var root = policy.Origin.TrimEnd('/') + "/api/v1/projects/" + policy.Project + "/runner/";
-        async Task RequireCurrentPermission()
-        {
-            if (!policy.Enabled || await CloudDeliveryPolicy.LoadAsync(policyPath, ct) != policy)
-                throw new InvalidDataException();
-        }
-        CloudCredentialCommand.TryTarget(policy.Origin, policy.Project, out var target);
-        using var owner = await CloudRegistration.LockAsync(target, ct);
-        await RequireCurrentPermission();
-        var grant = await CloudRegistration.ExchangeAsync(client, new Uri(root), "runs:write", credential, ct);
-        if (grant.Runner != policy.RunnerId) throw new InvalidDataException();
-        using var submit = new HttpRequestMessage(HttpMethod.Post, root + "runs") { Content = new ByteArrayContent(bytes) };
-        submit.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        submit.Headers.Authorization = new AuthenticationHeaderValue("Bearer", grant.Access);
-        await RequireCurrentPermission();
-        using var receipt = await client.SendAsync(submit, ct);
-        if (receipt.StatusCode is not (HttpStatusCode.Created or HttpStatusCode.OK)) throw new HttpRequestException("Run rejected", null, receipt.StatusCode);
-        using var reply = JsonDocument.Parse(await receipt.Content.ReadAsByteArrayAsync(ct));
-        if (reply.RootElement.GetProperty("runId").GetString() != id) throw new InvalidDataException();
+        if (!policy.Enabled || !Path.IsPathFullyQualified(policyPath) || bytes.Length is 0 or > 16384)
+            throw new InvalidDataException();
+        using var body = JsonDocument.Parse(bytes, new() { AllowDuplicateProperties = false });
+        CheckSummary(body.RootElement, policy, id, job, exit);
+        // On Windows, deny changes and replacement for the whole exchange and POST. The QA
+        // client performs both under its registration lock, with no callback between requests.
+        await using var permission = new FileStream(policyPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (await CloudDeliveryPolicy.ReadAsync(permission, ct) != policy) throw new InvalidDataException();
+        await client.SubmitRunAsync(body.RootElement, ct);
     }
 }

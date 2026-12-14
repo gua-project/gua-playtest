@@ -1,4 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup><ProjectReference Include="../Gua.Playtest.Core/Gua.Playtest.Core.csproj" /></ItemGroup>
+  <ItemGroup><PackageReference Include="Gua.Execution" Version="[1.0.0]" /></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="Gua.Playtest.Cli" /></ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="Gua.Playtest.Foundation.Tests" /></ItemGroup>
 </Project>

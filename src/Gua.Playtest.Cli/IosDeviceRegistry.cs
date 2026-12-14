@@ -1,6 +1,8 @@
+using Gua.Execution;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.GuaIntegration;
@@ -41,60 +43,111 @@ internal sealed class IosDeviceRegistry(string directory)
         return Path.Combine(directory, name + ".json");
     }
 
-    internal IosDeviceSettings Load(string name)
-    {
-        var path = PathFor(name);
-        if (!File.Exists(path)) throw new InvalidDataException("DeviceNotRegistered");
-        using var stream = File.OpenRead(path);
-        if (stream.Length > 32768) throw new InvalidDataException("InvalidDeviceSettings");
-        return JsonSerializer.Deserialize<IosDeviceSettings>(stream, Json) ?? throw new InvalidDataException("InvalidDeviceSettings");
-    }
+    private string Registrations => Path.Combine(directory, "registered-devices");
+    private string Binding(Guid generation) => Path.Combine(directory, generation.ToString("N") + ".binding");
+    private sealed record RunPaths(string EnvironmentFile, string OutputRoot, string AllowedRoot);
 
     private static readonly JsonSerializerOptions Json = new()
     {
-        IgnoreReadOnlyProperties = true, RespectRequiredConstructorParameters = true, AllowDuplicateProperties = false
+        RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true, AllowDuplicateProperties = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
+
+    private static T Read<T>(string path) where T : class
+    {
+        using var stream = File.OpenRead(path);
+        return Read<T>(stream);
+    }
+
+    private static T Read<T>(Stream stream) where T : class
+    {
+        if (stream.Length > 32768) throw new InvalidDataException("InvalidDeviceSettings");
+        return JsonSerializer.Deserialize<T>(stream, Json) ?? throw new InvalidDataException("InvalidDeviceSettings");
+    }
+
+    internal IosDeviceSettings Load(string name)
+    {
+        var legacy = PathFor(name);
+        var path = Path.Combine(Registrations, name + ".json");
+        if (!File.Exists(path))
+        {
+            if (!File.Exists(legacy)) throw new InvalidDataException("DeviceNotRegistered");
+            return Read<IosDeviceSettings>(legacy);
+        }
+        // QA validates the runtime profile but its 1.0 reader accepts duplicate
+        // and unknown fields. Bind that validation to our strict snapshot before
+        // resolving the key, including on systems where an open path can be replaced.
+        using var registration = File.OpenRead(path);
+        var snapshot = Read<RuntimeDevice>(registration);
+        var device = new DeviceRegistry(Registrations, new MacRuntimeKeyStore()).Load(name);
+        if (device != snapshot || !Guid.TryParseExact(device.RuntimeKeyReference.Split('/')[^1], "N", out var generation))
+            throw new InvalidDataException("InvalidDeviceSettings");
+        var paths = Read<RunPaths>(Binding(generation));
+        var settings = new IosDeviceSettings(device.DeviceId, device.Endpoint, device.TrustedIsolatedLan, device.ExpectedBuild,
+            paths.EnvironmentFile, paths.OutputRoot, paths.AllowedRoot, generation);
+        if (device.RuntimeKeyReference != settings.Account) throw new InvalidDataException("InvalidDeviceSettings");
+        return settings;
+    }
 
     private FileStream Lock(string name) => new(PathFor(name) + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
-    internal (IosDeviceSettings Settings, string Key) Open(string name)
+    internal async Task<(IosDeviceSettings Settings, string Key)> OpenAsync(string name, CancellationToken token)
     {
-        if (!File.Exists(PathFor(name))) throw new InvalidDataException("DeviceNotRegistered");
+        if (!Directory.Exists(directory)) throw new InvalidDataException("DeviceNotRegistered");
         using var owner = Lock(name);
         var settings = Load(name);
-        var bytes = RuntimeKeychain.Read(settings.Account);
+        var bytes = await RuntimeKeychain.ReadAsync(settings.Account, token);
         try { return (settings, Encoding.ASCII.GetString(bytes)); }
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
     internal async Task RegisterAsync(string name, bool update, IosDeviceSettings settings, byte[] key,
-        Func<RuntimeNetworkProfile, ReadOnlyMemory<byte>, CancellationToken, Task> probe,
         Func<string, byte[], int, bool> store, Action<string> forget, CancellationToken token)
     {
-        var path = PathFor(name);
+        var legacy = PathFor(name);
         Directory.CreateDirectory(directory);
         using var owner = Lock(name);
-        var previous = File.Exists(path) ? Load(name) : null;
+        var registered = File.Exists(Path.Combine(Registrations, name + ".json"));
+        var previous = registered || File.Exists(legacy) ? Load(name) : null;
         if (update != (previous is not null)) throw new InvalidDataException(update ? "DeviceNotRegistered" : "DeviceAlreadyRegistered");
         if (previous is not null && previous.Device != settings.Device) throw new InvalidDataException("DeviceIdentityMismatch");
         await settings.ValidateAsync(token);
         if (!RuntimeNetworkObservation.ValidKey(key)) throw new InvalidDataException("InvalidRuntimeKey");
-        await probe(settings.Profile, key, token);
+
+        // Stage the Playtest-only settings and key under a new generation. QA's verified
+        // registry rename is the single publication point. Failed updates keep the old pair.
         var next = settings with { Generation = Guid.NewGuid() };
-        var stage = path + "." + next.Generation.ToString("N");
+        var binding = Binding(next.Generation);
         try
         {
-            await File.WriteAllBytesAsync(stage, JsonSerializer.SerializeToUtf8Bytes(next, Json), token);
+            var paths = new RunPaths(next.EnvironmentFile, next.OutputRoot, next.AllowedRoot);
+            await using (var file = new FileStream(binding, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                await JsonSerializer.SerializeAsync(file, paths, Json, token);
+                if (file.Length > 32768) throw new InvalidDataException("InvalidDevicePaths");
+                file.Flush(true);
+            }
             token.ThrowIfCancellationRequested();
             if (!store(next.Account, key, key.Length)) throw new InvalidDataException("RuntimeKeyStoreUnavailable");
             try
             {
                 token.ThrowIfCancellationRequested();
-                File.Move(stage, path, overwrite: update);
+                await RuntimeNetworkObservation.RegisterAsync(Registrations, name,
+                    next.Profile.Runtime with { RuntimeKeyReference = next.Account }, registered, key, token);
             }
             catch { forget(next.Account); throw; }
         }
-        finally { File.Delete(stage); }
-        if (previous is not null) forget(previous.Account);
+        catch { File.Delete(binding); throw; }
+        if (previous is not null)
+        {
+            forget(previous.Account);
+            // Publication is already committed. A stale path-only binding must
+            // not make a successful update appear to have rolled back.
+            if (registered)
+            {
+                try { File.Delete(Binding(previous.Generation)); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        }
     }
 }

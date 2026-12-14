@@ -2,6 +2,12 @@
   "version": 1,
   "dependencies": {
     "net10.0": {
+      "Gua.Execution": {
+        "type": "Direct",
+        "requested": "[1.0.0, 1.0.0]",
+        "resolved": "1.0.0",
+        "contentHash": "p9cD4SvHHPOaiLSpjd/t6hSDfexGqzry1aAGV12G10chN9D+rHtMBtc8qm+k2L/tl2EsJNINvgg+kOkaJuEiRg=="
+      },
       "Humanizer.Core": {
         "type": "Transitive",
         "resolved": "2.14.1",

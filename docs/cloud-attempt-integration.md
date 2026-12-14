@@ -1,10 +1,10 @@
-# Windows 手動 Job と Run の統合試験
+# Windows の QA 資格情報・手動 Job・自動 Job と Run の統合試験
 
-[scripts/cloud-attempt-integration.mjs](../scripts/cloud-attempt-integration.mjs) はローカルの Gua Cloud Worker に D1 migration を適用し、一時会員・プロジェクト・Runner を作成する。Windows の資格情報マネージャーへの登録は1回。Edge の会員画面から手動 Job を依頼し、実 CLI の終了結果、D1 の Job ID・Attempt ID・Run ID、保存済み Run の起動種別と SHA を照合する。
+[scripts/cloud-attempt-integration.mjs](../scripts/cloud-attempt-integration.mjs) はローカルの Gua Cloud Worker に D1 migration を適用し、一時会員・プロジェクト・Runner を作成する。旧版による保存を選択した場合は再登録なしで Playtest の `self` が通ることを確認する。次に `forget` 後の拒否、QA で無効な値を保存した場合の拒否、QA で正しい値を保存した後の成功を確認する。Edge の会員画面から手動 Job を依頼し、実 CLI の終了結果、D1 の Job ID・Attempt ID・Run ID、保存済み Run の起動種別と SHA を照合する。
 
 ## 準備
 
-Windows、.NET 10、Node.js、Git と Git LFS、Edge と Playwright を用意する。Gua Cloud checkout で依存をインストールして Web をビルドする。Playtest で `dotnet build -c Release` を実行する。手元のアカウントで信頼できる localhost 用 TLS 証明書と秘密鍵を PFX 形式で用意する。必要ならパスワードを試験プロセスの環境変数 `GUA_TEST_PFX_PASSWORD` に設定する。Runner は通常の OS 証明書検証を使用する。
+Windows、.NET 10、[Gua QA CLI 1.0.0](cli.md#cloud-runner-の資格情報windows)、Node.js、Git と Git LFS、Edge と Playwright を用意する。Gua Cloud checkout で依存をインストールして Web をビルドする。Playtest で `dotnet build -c Release` を実行する。手元のアカウントで信頼できる localhost 用 TLS 証明書と秘密鍵を PFX 形式で用意する。必要ならパスワードを試験プロセスの環境変数 `GUA_TEST_PFX_PASSWORD` に設定する。Runner は通常の OS 証明書検証を使用する。
 
 1. [pipeline 設定](cli.md#プレイテストパイプライン)の build-test を用意する。source.root にはリポジトリ外の短い既存パスを使う。ビルドコマンドは取得した checkout を作業ディレクトリとして使い、product と付属データを出力する。run の executable と working-directory は pipeline が補う。
 2. `pipeline --config <file> --json` でゲーム起動、GoalSatisfied、終了 0 を確認する。次の設定 JSON には、試した pipeline と端末 IDを入れる。
@@ -12,6 +12,8 @@ Windows、.NET 10、Node.js、Git と Git LFS、Edge と Playwright を用意す
 | 設定キー | 値 |
 | --- | --- |
 | cloud / cli | Cloud checkout とビルド済み Gua.Playtest.Cli.exe の絶対パス |
+| qa / legacyCli | QA CLI の実行ファイル（既定は `gua-qa`）と任意の移行前 Playtest 実行ファイル。旧版との互換試験には両方の絶対パスを指定する |
+| automaticCommits | 省略可。承認ブランチに含まれ、異なる EXE を生成する2件の完全な SHA の配列 |
 | pipeline / device | pipeline の JSON オブジェクトと公開する端末 ID。試験は profile add の返した引数で headless を起動する |
 | repository / commitSha | 会員が依頼する owner/repo と、source からビルドするコミット SHA |
 | pfx / playwright | localhost 用 PFX の絶対パスと、Playwright のモジュール名または絶対パス |
@@ -19,6 +21,12 @@ Windows、.NET 10、Node.js、Git と Git LFS、Edge と Playwright を用意す
 | interruptAfterUpload | true で Worker の初回 Run 登録 201 の直後、応答を Runner に返す前にプロセスを終了する |
 
 `node scripts/cloud-attempt-integration.mjs C:\Runner\integration.json` を実行する。出力に Job ID、Attempt ID、Run ID、終了結果とコミットが揃うことを確認する。再起動試験では同じバイト列が 200 で再受理され、D1 に Attempt と Run がそれぞれ1件だけ残ることも照合する。終了時に試験用登録資格情報を端末から削除する。私有ディレクトリにはプロファイルと再送記録が残る。運用時の復旧は [手動 Job の再送手順](cli.md#会員画面から-run-を元の-attempt-に紐付ける) を参照。
+
+## QA 移行後の確認範囲
+
+`automaticCommits` 指定時はローカルの D1 にテスト用の対応付けを作り、署名付きの PR ラベルイベントを Worker に渡す。外部の GitHub App 登録やラベル操作は行わない。Runner は実際の HTTPS Git リポジトリから各 SHA を取得する。QA のビルド記録、起動したファイルのハッシュ、ローカル Run と D1 の `automatic`、SHA、Job・Attempt・Run の紐付け、登録ファイルの不変性を検査する。出力を変えないゲームではビルド手順が異なる EXE を生成する2件を選ぶ。
+
+試験は HTTPS 上の Runner の要求先と結果 JSON の項目・サイズも検査する。ゲーム本体、ローカルパスや添付を含む要求は拒否する。送信応答喪失の試験と組み合わせた場合は、手動 Run の初回送信と再送、自動 Run 2件の合計4要求になる。
 
 ## 2026-12-01 の検証
 

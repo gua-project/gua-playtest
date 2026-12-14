@@ -1,79 +1,83 @@
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using Gua.Execution;
+using Gua.Execution.Custom;
+using Gua.Execution.Godot;
 
 namespace Gua.Playtest.Cli;
 
 internal sealed record BuildConfig(string Provider, string Executable, string ProjectDirectory,
-    string StateDirectory, int TimeoutSeconds, string[]? Arguments = null, string? Preset = null);
-
-internal interface IBuildProvider
-{
-    string[] Arguments(BuildConfig config, string outputDirectory);
-    bool HasOutput(string outputDirectory);
-}
-
-internal sealed class CustomBuildProvider : IBuildProvider
-{
-    public string[] Arguments(BuildConfig config, string outputDirectory)
-        => config.Preset is null && config.Arguments is { } args && args.All(a => a is not null)
-            ? args : throw new InvalidDataException();
-
-    // The approved command owns its success criteria.
-    public bool HasOutput(string outputDirectory) => true;
-}
-
-internal sealed class GodotWindowsBuildProvider : IBuildProvider
-{
-    public string[] Arguments(BuildConfig config, string outputDirectory)
-    {
-        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(config.Preset) || config.Arguments != null
-            || !File.Exists(Path.Combine(config.ProjectDirectory, "project.godot")))
-            throw new InvalidDataException();
-        return ["--headless", "--path", config.ProjectDirectory, "--export-release", config.Preset,
-            Path.Combine(outputDirectory, "game.exe")];
-    }
-
-    public bool HasOutput(string outputDirectory) => new FileInfo(Path.Combine(outputDirectory, "game.exe")) is { Exists: true, Length: > 0 };
-}
+    string StateDirectory, int TimeoutSeconds, string[]? Arguments = null, string? Preset = null, string? EntryPoint = null);
 
 internal static class BuildCommand
 {
-    static readonly JsonSerializerOptions Json = new()
+    private sealed record Request(string ConfigFile, string ConfigHash, string Attempt,
+        string? Product, PipelineCommand.Source? Source);
+    private sealed record Response(Product? Product, int? ProcessExit);
+
+    private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, AllowDuplicateProperties = false,
         RespectRequiredConstructorParameters = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
-    internal static async Task<(BuildConfig Config, IBuildProvider Provider, byte[] Bytes)> ReadAsync(
-        string file, string? preparedProject, bool requireProject, CancellationToken ct)
+    private static bool Relative(string value) => !string.IsNullOrWhiteSpace(value) && !Path.IsPathRooted(value)
+        && !value.Contains('\0') && (OperatingSystem.IsWindows() || !value.Contains('\\')) && value.Split('/', '\\').All(part => part is not ("" or "." or ".."));
+
+    private static string Native(string path) => path.Replace('/', Path.DirectorySeparatorChar);
+
+    private static bool Inside(string project, string candidate)
     {
+        var relative = Path.GetRelativePath(project, candidate);
+        return !Path.IsPathRooted(relative) && relative != ".."
+            && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
+    internal static async Task<(BuildConfig Config, string Hash)> ReadAsync(
+        string file, string? product, bool local, CancellationToken ct)
+    {
+        if (!Path.IsPathFullyQualified(file)) throw new ArgumentException();
         using var input = File.OpenRead(file);
         if (input.Length > CliApplication.MaxDocumentBytes) throw new ArgumentException();
         var bytes = new byte[(int)input.Length];
         await input.ReadExactlyAsync(bytes, ct);
         using var configStream = new MemoryStream(bytes, writable: false);
         var config = JsonSerializer.Deserialize<BuildConfig>(configStream, Json);
-        if (config is not null && preparedProject is not null) config = config with { ProjectDirectory = preparedProject };
-        if (config is null || !Path.IsPathFullyQualified(config.ProjectDirectory ?? "")
-            || !Path.IsPathFullyQualified(config.StateDirectory ?? "") || !Path.IsPathFullyQualified(config.Executable ?? "")
-            || !File.Exists(config.Executable) || (requireProject && !Directory.Exists(config.ProjectDirectory))
+        if (config is not { ProjectDirectory: not null, StateDirectory: not null, Executable: not null }
+            || !Path.IsPathFullyQualified(config.ProjectDirectory)
+            || !Path.IsPathFullyQualified(config.StateDirectory) || !Path.IsPathFullyQualified(config.Executable)
+            || !File.Exists(config.Executable) || (local && !Directory.Exists(config.ProjectDirectory))
             || !Directory.Exists(config.StateDirectory) || config.TimeoutSeconds is < 1 or > 86400)
             throw new ArgumentException();
 
-        IBuildProvider provider = config.Provider switch
+        // The QA registry is materialized in the attempt directory. Check the
+        // original command definition before that translation hides its location.
+        if (local && (Inside(config.ProjectDirectory, file)
+            || Inside(config.ProjectDirectory, config.StateDirectory)
+            || Inside(config.ProjectDirectory, config.Executable))) throw new ArgumentException();
+        if (product != null) product = Native(product);
+        var entry = Native(config.EntryPoint ?? product ?? "game.exe");
+        if (!Relative(entry) || product != null && (!Relative(product) ||
+            (product.EndsWith(".app", StringComparison.OrdinalIgnoreCase)
+                ? Path.GetDirectoryName(entry) != product : entry != product))) throw new ArgumentException();
+        switch (config.Provider)
         {
-            "custom" => new CustomBuildProvider(),
-            "godot-windows" => new GodotWindowsBuildProvider(),
-            _ => throw new InvalidDataException()
-        };
-        return (config, provider, bytes);
+            case "custom" when config.Preset == null && config.Arguments != null
+                && config.Arguments.All(arg => arg != null && !arg.Contains('\0')):
+                break;
+            case "godot-windows" when OperatingSystem.IsWindows() && entry == "game.exe" && config.Arguments == null
+                && !string.IsNullOrWhiteSpace(config.Preset) && !config.Preset.Contains('\0'):
+                break;
+            default: throw new ArgumentException();
+        }
+        return (config with { EntryPoint = entry }, Convert.ToHexString(SHA256.HashData(bytes)));
     }
 
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken ct,
-        string? preparedProject = null, Action<string>? built = null)
+        PipelineCommand.Source? source = null, string? product = null, Action<VerifiedProduct>? built = null)
     {
         string? attempt = null;
         Task<int> Result(int exit, string code, int? processExit = null) => CommandOutput.WriteAsync(output, diagnostics,
@@ -82,37 +86,36 @@ internal static class BuildCommand
             return await Result(2, "InvalidBuildArguments");
         try
         {
-            BuildConfig config; IBuildProvider provider; byte[] bytes;
-            try { (config, provider, bytes) = await ReadAsync(file, preparedProject, true, ct); }
+            BuildConfig config; string hash;
+            try { (config, hash) = await ReadAsync(file, product, source == null, ct); }
             catch (ArgumentException) { return await Result(2, "InvalidBuildConfig"); }
-            var id = Guid.NewGuid().ToString("N");
-            var run = Path.Combine(config.StateDirectory, id);
-            var products = Path.Combine(run, "output");
-            var argv = provider.Arguments(config, products);
-            if (argv.Any(arg => arg.Contains('\0'))) return await Result(2, "InvalidBuildConfig");
             using var owner = new FileStream(Path.Combine(config.StateDirectory, "build.lock"), FileMode.OpenOrCreate,
                 FileAccess.Write, FileShare.None);
             ct.ThrowIfCancellationRequested();
-            Directory.CreateDirectory(products);
-            attempt = id;
-            var cache = Directory.CreateDirectory(Path.Combine(config.StateDirectory, "cache", Convert.ToHexString(SHA256.HashData(bytes))));
-            var start = new ProcessStartInfo(config.Executable)
-            {
-                WorkingDirectory = config.ProjectDirectory, UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
-            };
-            foreach (var arg in argv) start.ArgumentList.Add(arg);
-            start.Environment["GUA_BUILD_CACHE"] = cache.FullName;
-            start.Environment["GUA_BUILD_OUTPUT"] = products;
+            attempt = Guid.NewGuid().ToString("N");
+            var run = Directory.CreateDirectory(Path.Combine(config.StateDirectory, attempt)).FullName;
+            var start = QaToolHost.Create("--qa-build-host");
+            start.Environment["GUA_BUILD_CACHE"] = Directory.CreateDirectory(Path.Combine(config.StateDirectory, "cache", hash)).FullName;
+            if (source != null) GitSourceCommand.ConfigureGit(start, run);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(config.TimeoutSeconds));
             try
             {
-                var exit = await RunAsync(start, run, deadline.Token);
+                using var stdout = File.Open(Path.Combine(run, "stdout.log"), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                using var stderr = File.Open(Path.Combine(run, "stderr.log"), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                var exit = await QaToolHost.RunAsync(start, new Request(file, hash, attempt, product, source), stdout, stderr, deadline.Token);
                 deadline.Token.ThrowIfCancellationRequested();
-                if (exit != 0 || !provider.HasOutput(products)) return await Result(2, "BuildFailed", exit);
-                built?.Invoke(products);
-                return await Result(0, "BuildSucceeded", exit);
+                if (exit != 0) return await Result(2, "BuildFailed");
+                using var input = File.OpenRead(Path.Combine(run, "product.json"));
+                if (input.Length > 16384) throw new InvalidDataException();
+                var response = await JsonSerializer.DeserializeAsync<Response>(input, Json, deadline.Token) ?? throw new InvalidDataException();
+                if (response.Product is not { } published) return await Result(2, "BuildFailed", response.ProcessExit);
+                if (published.CommitSha != source?.Sha || published.ProductPath != "output" ||
+                    published.EntryPoint != Path.Combine("output", config.EntryPoint!)) throw new InvalidDataException();
+                var verified = await published.VerifyAsync(run, deadline.Token);
+                deadline.Token.ThrowIfCancellationRequested();
+                built?.Invoke(verified);
+                return await Result(0, "BuildSucceeded", 0);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             { return await Result(2, "BuildTimedOut"); }
@@ -123,47 +126,53 @@ internal static class BuildCommand
         { return await Result(2, "BuildUnavailable"); }
     }
 
-    static async Task<int> RunAsync(ProcessStartInfo start, string run, CancellationToken ct)
+    internal static async Task<int> RunProviderAsync(CancellationToken token)
     {
-        using var stdout = File.Open(Path.Combine(run, "stdout.log"), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-        using var stderr = File.Open(Path.Combine(run, "stderr.log"), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-        ct.ThrowIfCancellationRequested();
-        using var process = Process.Start(start) ?? throw new IOException();
-        process.StandardInput.Close();
-        var drain = Task.WhenAll(LogAsync(process.StandardOutput.BaseStream, stdout, ct),
-            LogAsync(process.StandardError.BaseStream, stderr, ct));
         try
         {
-            await Task.WhenAll(process.WaitForExitAsync(ct), drain).WaitAsync(ct);
-            return process.ExitCode;
-        }
-        finally
-        {
-            if (!process.HasExited)
+            var request = await JsonSerializer.DeserializeAsync<Request>(Console.OpenStandardInput(), cancellationToken: token);
+            if (request is null || !Guid.TryParseExact(request.Attempt, "N", out _)) return 2;
+            var (config, hash) = await ReadAsync(request.ConfigFile, request.Product, request.Source == null, token);
+            if (hash != request.ConfigHash) return 2;
+            var run = Path.Combine(config.StateDirectory, request.Attempt);
+            var provider = Provider(config, run);
+            Response response;
+            try
             {
-                try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) when (process.HasExited) { }
-                await process.WaitForExitAsync();
+                // Local projects carry no Git provenance. QA 1.0 providers accept a missing commit
+                // for local publication; never substitute a made-up SHA or the repository HEAD.
+                var output = request.Source is { } source
+                    ? await GitSourceCommand.BuildAsync(source, provider, token)
+                    : await provider.BuildAsync(config.ProjectDirectory, null!, token);
+                var verified = await output.VerifyAsync(run, token);
+                var relative = Path.GetRelativePath(verified.Path, verified.EntryPoint);
+                if (relative != config.EntryPoint || verified.CommitSha != request.Source?.Sha) return 2;
+                Directory.Move(verified.Path, Path.Combine(run, "output"));
+                response = new(new Product("output", Path.Combine("output", relative), verified.Sha256, verified.CommitSha), 0);
             }
-            // Closing our read handles also releases pipes held by a surviving external writer.
-            process.StandardOutput.Close();
-            process.StandardError.Close();
-            try { await drain; }
-            catch (Exception e) when (ct.IsCancellationRequested && e is IOException or ObjectDisposedException or OperationCanceledException) { }
+            catch (IOException e)
+            {
+                // The pinned provider reports non-zero tool exits as an IOException. Never publish text from it.
+                var match = Regex.Match(e.Message, @" exited with (-?[0-9]+)\.\z");
+                response = new(null, match.Success && int.TryParse(match.Groups[1].Value, out var code) ? code : null);
+            }
+            await using var receipt = File.Open(Path.Combine(run, "product.json"), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            await JsonSerializer.SerializeAsync(receipt, response, Json, token);
+            return 0;
         }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException
+            or ArgumentException or NotSupportedException or Win32Exception or OperationCanceledException or InvalidOperationException)
+        { return 2; }
     }
 
-    static async Task LogAsync(Stream source, Stream destination, CancellationToken ct)
+    private static IBuildProvider Provider(BuildConfig config, string run)
     {
-        var buffer = new byte[8192];
-        int remaining = 1024 * 1024;
-        int count;
-        while ((count = await source.ReadAsync(buffer, ct)) != 0)
-        {
-            var keep = Math.Min(count, remaining);
-            if (keep == 0) continue;
-            await destination.WriteAsync(buffer.AsMemory(0, keep), ct);
-            remaining -= keep;
-        }
+        if (config.Provider == "godot-windows") return new GodotWindowsBuildProvider(config.Executable, config.Preset!, run);
+        // Translate the already-approved local command to QA's host registry, never to a shell string.
+        var registry = Path.Combine(run, "commands.json");
+        using (var stream = File.Open(registry, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            JsonSerializer.Serialize(stream, new { build = new { config.Executable, config.Arguments, config.EntryPoint } }, Json);
+        try { return new LocalCommandRegistry(registry, run).Select("build"); }
+        finally { File.Delete(registry); }
     }
 }

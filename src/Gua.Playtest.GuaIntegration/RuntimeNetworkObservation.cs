@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Gua.Execution;
 using Gua.Testing;
 
 namespace Gua.Playtest.GuaIntegration;
@@ -13,6 +14,7 @@ public sealed class RuntimeNetworkProfile
     public Uri Endpoint { get; }
     public string Build { get; }
     public string CredentialTarget { get; }
+    public RuntimeDevice Runtime { get; }
 
     public RuntimeNetworkProfile(Guid device, string endpoint, bool trustedIsolatedLan, string build)
     {
@@ -27,6 +29,7 @@ public sealed class RuntimeNetworkProfile
         Build = build;
         var binding = Encoding.UTF8.GetBytes($"{device:D}/{uri.AbsoluteUri}");
         CredentialTarget = "Gua.Playtest/RuntimeNetwork/" + Convert.ToHexString(SHA256.HashData(binding));
+        Runtime = new(device, endpoint, trustedIsolatedLan, build, CredentialTarget);
     }
 }
 
@@ -44,39 +47,52 @@ public static class RuntimeNetworkObservation
     public static async Task ObserveAsync(RuntimeNetworkProfile profile, ReadOnlyMemory<byte> key, CancellationToken token)
     {
         if (!ValidKey(key.Span)) throw new InvalidDataException("InvalidRuntimeKey");
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(10));
-        var ct = deadline.Token;
-        using var socket = new ClientWebSocket();
-        using var http = new HttpMessageInvoker(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false, UseCookies = false });
-        await socket.ConnectAsync(profile.Endpoint, http, ct);
-        try
+        var keys = new RuntimeKey(profile.CredentialTarget, key);
+        await ProbeAsync(keys, async () =>
         {
-            await socket.SendAsync(key, WebSocketMessageType.Text, true, ct);
-            using var ack = await ReceiveAsync(socket, 1024, ct);
-            if (ack.RootElement.ValueKind != JsonValueKind.Object ||
-                !ack.RootElement.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || !type.ValueEquals("authenticated"))
-                throw new InvalidDataException("RuntimeAuthenticationFailed");
-        }
-        catch (Exception e) when (e is WebSocketException or JsonException || e is InvalidDataException { Message: "InvalidRuntimeFrame" })
-        {
-            throw new InvalidDataException("RuntimeAuthenticationFailed", e);
-        }
+            using var connection = await RuntimeConnection.ConnectAsync(profile.Runtime, keys, token);
+            token.ThrowIfCancellationRequested();
+        }, registration: false);
+    }
 
-        await socket.SendAsync("""{"id":1,"type":"get_ui_tree"}"""u8.ToArray().AsMemory(), WebSocketMessageType.Text, true, ct);
-        while (true)
+    // Registration and observation use the same authenticated QA transport. The Running
+    // bridge still validates the complete Gua tree on every capture and before dispatch.
+    public static async Task RegisterAsync(string directory, string name, RuntimeDevice device, bool update,
+        ReadOnlyMemory<byte> key, CancellationToken token)
+    {
+        if (!ValidKey(key.Span)) throw new InvalidDataException("InvalidRuntimeKey");
+        var keys = new RuntimeKey(device.RuntimeKeyReference, key);
+        await ProbeAsync(keys, () => new DeviceRegistry(directory, keys).RegisterAsync(name, device, update, token), registration: true);
+    }
+
+    private sealed class RuntimeKey(string account, ReadOnlyMemory<byte> key) : IRuntimeKeyStore
+    {
+        internal bool Requested { get; private set; }
+        public Task<byte[]> ReadAsync(string reference, CancellationToken token)
         {
-            using var message = await ReceiveAsync(socket, 1024 * 1024, ct);
-            var reply = message.RootElement;
-            if (!reply.TryGetProperty("id", out var id))
-            {
-                if (reply.TryGetProperty("type", out var kind) && kind.ValueEquals("snapshot")) continue;
-                throw new InvalidDataException("UnexpectedRuntimeMessage");
-            }
-            if (id.GetInt32() != 1 || !reply.GetProperty("ok").GetBoolean())
-                throw new InvalidDataException("RuntimeObservationFailed");
-            ConfirmBuild(reply.GetProperty("result"), profile, ct);
-            return;
+            token.ThrowIfCancellationRequested();
+            if (reference != account || Requested) throw new InvalidDataException("InvalidRuntimeKey");
+            Requested = true;
+            return Task.FromResult(key.ToArray()); // Gua.Execution clears its private copy.
+        }
+    }
+
+    private static async Task ProbeAsync(RuntimeKey keys, Func<Task> probe, bool registration)
+    {
+        try { await probe(); }
+        catch (InvalidDataException e) when (e.Message == "Unexpected runtime build.")
+        { throw new InvalidDataException("RuntimeBuildMismatch", e); }
+        catch (InvalidDataException e) when (e.Message == "Runtime authentication failed.")
+        { throw new InvalidDataException("RuntimeAuthenticationFailed", e); }
+        catch (Exception e) when (keys.Requested && (e is JsonException or KeyNotFoundException or FormatException
+            or InvalidOperationException or InvalidDataException { Message: "Runtime build query failed." }))
+        { throw new InvalidDataException("RuntimeResponseInvalid", e); }
+        catch (Exception e) when (keys.Requested && e is WebSocketException or InvalidDataException { Message: "Invalid runtime frame." })
+        {
+            // The native bridge closes a bad-key connection without a reply. QA 1.0
+            // does not expose which read failed. Preserve ObserveAsync's public
+            // rejection code, but don't diagnose a key error during registration.
+            throw new InvalidDataException(registration ? "RuntimeHandshakeInterrupted" : "RuntimeAuthenticationFailed", e);
         }
     }
 
@@ -90,20 +106,5 @@ public static class RuntimeNetworkObservation
         if (markers.Length != 1 || markers[0] != "playtest-build." + profile.Build)
             throw new InvalidDataException("RuntimeBuildMismatch");
         token.ThrowIfCancellationRequested();
-    }
-
-    private static async Task<JsonDocument> ReceiveAsync(ClientWebSocket socket, int limit, CancellationToken token)
-    {
-        var buffer = new byte[Math.Min(limit, 8192)];
-        using var message = new MemoryStream();
-        ValueWebSocketReceiveResult part;
-        do
-        {
-            part = await socket.ReceiveAsync(buffer.AsMemory(), token);
-            if (part.MessageType != WebSocketMessageType.Text || message.Length + part.Count > limit)
-                throw new InvalidDataException("InvalidRuntimeFrame");
-            message.Write(buffer, 0, part.Count);
-        } while (!part.EndOfMessage);
-        return JsonDocument.Parse(message.GetBuffer().AsMemory(0, (int)message.Length), new() { AllowDuplicateProperties = false });
     }
 }

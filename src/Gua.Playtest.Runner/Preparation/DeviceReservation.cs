@@ -1,28 +1,16 @@
-using System.Threading;
-
 namespace Gua.Playtest.Runner.Preparation;
 
-/// <summary>A create-only device marker. A crashed owner leaves the device reserved until inspected.</summary>
-public sealed class DeviceReservation : IDisposable
+// Keep the shared lock location and map a QA reservation conflict to the Playtest Busy cause.
+internal static class DeviceReservation
 {
-    private string? path;
-    private DeviceReservation(string path) => this.path = path;
     internal static string DirectoryPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Gua.Playtest", "device-reservations");
 
-    public static DeviceReservation Acquire(Guid device) => Acquire(device, DirectoryPath);
-    internal static DeviceReservation Acquire(Guid device, string directory)
+    internal static Gua.Execution.DeviceReservation Acquire(Guid device, string? directory = null)
     {
-        if (device == Guid.Empty) throw new ArgumentException("InvalidDevice", nameof(device));
-        Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, device.ToString("D") + ".lock");
-        try { using var marker = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None); }
-        catch (IOException) when (File.Exists(path)) { throw new PreparationException(PreparationStage.Ownership, PreparationCode.Busy); }
-        return new(path);
-    }
-
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref path, null) is { } owned) File.Delete(owned);
+        var root = directory ?? DirectoryPath;
+        try { return Gua.Execution.DeviceReservation.Acquire(root, device); }
+        catch (IOException) when (File.Exists(Path.Combine(root, device.ToString("D") + ".lock")))
+        { throw new PreparationException(PreparationStage.Ownership, PreparationCode.Busy); }
     }
 }

@@ -29,10 +29,45 @@
         "resolved": "3.1.4",
         "contentHash": "5mj99LvCqrq3CNi06xYdyIAXOEh+5b33F2nErCzI5zWiDdLHXiPXEWFSUAF8zlIv0ZWqjZNCwHTQeAPYbF3pCg=="
       },
+      "Gua.Cloud.Client": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "GQYushmh2eKBqjAWxdMeDcD5P64M0LpdAdu7gVucy/OniT3nMtXPccqPAbhQXmPgm6e1roBEC1Pp4dYoQemCUg=="
+      },
       "Gua.Core": {
         "type": "Transitive",
         "resolved": "1.4.1",
         "contentHash": "YKPb3mhPX69Wn9YCWVdwhwABel5DeMKUNB31qL0wdbdRB+NKyiPb25YaBxWIhHSjAedS7wMloa1j7XU+PlfN4Q=="
+      },
+      "Gua.Execution": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "p9cD4SvHHPOaiLSpjd/t6hSDfexGqzry1aAGV12G10chN9D+rHtMBtc8qm+k2L/tl2EsJNINvgg+kOkaJuEiRg=="
+      },
+      "Gua.Execution.Cloud": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "kNqtNEqrdvdbN5FuIRNqnUoqMl5lEZ27uW0ryu5pRRGxP6kzU2SM0vOwUvdGJVtNc9OX8Tic/xTg1DqUofzppg==",
+        "dependencies": {
+          "Gua.Cloud.Client": "1.0.0",
+          "Gua.Execution": "1.0.0"
+        }
+      },
+      "Gua.Execution.Custom": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "I/c6Bir1nM35ZiPCZzewsMMKco/5nG+yzjU+ekR8Vi2GXUT2xxrcMNN7SuWpygyhs/B4mvEFbwLelGIctd1NpQ==",
+        "dependencies": {
+          "Gua.Execution": "1.0.0"
+        }
+      },
+      "Gua.Execution.Godot": {
+        "type": "Transitive",
+        "resolved": "1.0.0",
+        "contentHash": "o0svt2LNkPibcfNiSKyK00b5nKkwV8G+6IWOCm9hXjIpL2Ql+GtnIE1EQy1dbK5pg2bxcFBHKyf+XVlIBVpSHg==",
+        "dependencies": {
+          "Gua.Execution": "1.0.0"
+        }
       },
       "Gua.Runtime": {
         "type": "Transitive",
@@ -159,6 +194,11 @@
       "gua.playtest.cli": {
         "type": "Project",
         "dependencies": {
+          "Gua.Cloud.Client": "[1.0.0, 1.0.0]",
+          "Gua.Execution": "[1.0.0, 1.0.0]",
+          "Gua.Execution.Cloud": "[1.0.0, 1.0.0]",
+          "Gua.Execution.Custom": "[1.0.0, 1.0.0]",
+          "Gua.Execution.Godot": "[1.0.0, 1.0.0]",
           "Gua.Playtest.GuaIntegration": "[0.1.0-dev, )",
           "Gua.Playtest.Planners.Codex": "[0.1.0-dev, )",
           "Gua.Playtest.Runner": "[0.1.0-dev, )"
@@ -174,6 +214,7 @@
       "gua.playtest.guaintegration": {
         "type": "Project",
         "dependencies": {
+          "Gua.Execution": "[1.0.0, 1.0.0]",
           "Gua.Playtest.Core": "[0.1.0-dev, )",
           "Gua.Runtime": "[1.4.1, 1.4.1]",
           "Gua.Testing": "[1.4.1, 1.4.1]",
@@ -189,6 +230,7 @@
       "gua.playtest.runner": {
         "type": "Project",
         "dependencies": {
+          "Gua.Execution": "[1.0.0, 1.0.0]",
           "Gua.Playtest.Core": "[0.1.0-dev, )"
         }
       }

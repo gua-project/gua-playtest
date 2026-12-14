@@ -28,6 +28,22 @@ public sealed class ArtifactTests : IDisposable
         [new(ObservationBoundary.PrimaryDecision, "at-result")], [new("decision-1", "observation-1", "action-1", "Approved")],
         [new("OriginalType", Secret)]).Saved);
 
+    [Fact]
+    public void AttemptRunIdIsCanonicalAndNeverOverwritesExistingEvidence()
+    {
+        RunArtifactStore Open(string runId) => RunArtifactStore.CreateForAttempt(root, Limits, new([], []), runId);
+        const string id = "abcde1234567498a8385832901565235";
+        foreach (var invalid in new[] { id.ToUpperInvariant(), new string('0', 32), "../run", Guid.NewGuid().ToString("D") })
+            Assert.Throws<InvalidDataException>(() => Open(invalid));
+        var run = Open(id);
+        Assert.Equal(id, run.RunId);
+        Assert.Equal(Path.Combine(root, id), run.DirectoryPath);
+        Confirm(run);
+        var files = Directory.GetFiles(run.DirectoryPath).ToDictionary(path => path, File.ReadAllBytes);
+        Assert.Throws<IOException>(() => Open(id));
+        Assert.All(files, pair => Assert.Equal(pair.Value, File.ReadAllBytes(pair.Key)));
+    }
+
     [Theory]
     [InlineData(PostProcessingReason.PrimarySnapshotFailed)] [InlineData(PostProcessingReason.DiagnosticsFailed)]
     [InlineData(PostProcessingReason.ArtifactFailed)] [InlineData(PostProcessingReason.InputReleaseUnconfirmed)]

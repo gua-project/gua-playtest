@@ -138,7 +138,7 @@ public sealed class ObservationRuntimeTests : IDisposable
                     run.RemoveRange(run.IndexOf(option), 2);
                 File.WriteAllText(Path.Combine(root, "export.cmd"),
                     $"""@xcopy "{probe}\*" "%GUA_BUILD_OUTPUT%" /e /i /q /y >nul""" + "\r\n@exit /b %errorlevel%");
-                buildConfig = Path.Combine(root, "build.json");
+                buildConfig = Path.Combine(buildState.FullName, "build.json");
                 File.WriteAllText(buildConfig, JsonSerializer.Serialize(new { provider = "custom",
                     executable = Path.Combine(Environment.SystemDirectory, "cmd.exe"), projectDirectory = root,
                     stateDirectory = buildState.FullName, timeoutSeconds = 30, arguments = new[] { "/d", "/c", "export.cmd" } }));
@@ -187,8 +187,9 @@ public sealed class ObservationRuntimeTests : IDisposable
         var runs = Directory.CreateDirectory(Path.Combine(root, "runs"));
         args[args.IndexOf("--output-root") + 1] = runs.FullName;
         using var output = new StringWriter();
-        var deployment = new PipelineIosTarget(wrongDevice ? Guid.NewGuid() : device,
-            Directory.CreateDirectory(Path.Combine(root, "game.app")).FullName, wrongDevice ? "example.game" : "invalid bundle");
+        var app = Directory.CreateDirectory(Path.Combine(root, "game.app")).FullName;
+        var deployment = new PipelineIosTarget(wrongDevice ? Guid.NewGuid() : device, app,
+            wrongDevice ? "example.game" : "invalid bundle", new(root, Path.Combine(app, "game"), new string('a', 64), null));
         Assert.Equal(2, await ObservationRunCommand.ExecuteAsync(args.ToArray(), output, TextWriter.Null, true, default, deployment: deployment));
         Assert.Contains("InvalidRuntimeProfile", output.ToString());
         Assert.Empty(runs.GetFileSystemInfos());
