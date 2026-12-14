@@ -41,6 +41,19 @@ Launch creation returns an async task promptly; a delayed OS acquisition is eith
 registered or shut down under the independent bounded cleanup ceiling.
 No engine install, package publication, authentication or credential change occurs.
 
+The [QA migration](qa-migration.md) uses Gua.Execution 1.0.0 `ExecutionHost`
+with an existing verified product and a Playtest `ILaunchedProcessSession`.
+QA reserves the desktop endpoint under the user's
+`Gua.Playtest/device-reservations/desktop` directory, checks the executable
+again before starting, and disposes the session on release. The CLI derives
+the reservation UUID from the first 16 SHA-256 bytes of the absolute endpoint URI.
+Only the process started with the approved working directory, argument array
+and child environment is owned. Its streams are drained locally. The Run
+continues to own preparation deadlines, the continuous exit watch and the
+order of input, process and endpoint release. An interrupted owner may leave
+a marker. Verify the owning Runner, game and input state before clearing that
+endpoint's stale marker. Attach never enters the desktop launcher.
+
 `IPreparationConnector.ConnectAsync` performs only connection establishment. A
 `ConnectionNotReadyException` certifies that no connection or side effect was
 dispatched/acquired and is the only retryable outcome. All other exceptions,

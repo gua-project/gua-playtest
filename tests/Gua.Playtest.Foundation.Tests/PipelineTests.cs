@@ -30,7 +30,7 @@ public sealed class PipelineTests : IDisposable
     }
     [Theory]
     [InlineData(17, "PipelineBuildFailed")]
-    [InlineData(0, "PipelineProductInvalid")]
+    [InlineData(0, "PipelineBuildFailed")]
     public async Task FailedOrEmptyBuildNeverUsesAnOlderProduct(int buildExit, string expected)
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -38,7 +38,7 @@ public sealed class PipelineTests : IDisposable
         File.WriteAllText(Path.Combine(stale.FullName, "game.exe"), "older");
         var config = Path.Combine(root, "build.json");
         File.WriteAllText(config, JsonSerializer.Serialize(new { provider = "custom",
-            executable = Path.Combine(Environment.SystemDirectory, "cmd.exe"), projectDirectory = root,
+            executable = Path.Combine(Environment.SystemDirectory, "cmd.exe"), projectDirectory = Directory.CreateDirectory(Path.Combine(root, "checkout")).FullName,
             stateDirectory = root, timeoutSeconds = 10, arguments = new[] { "/d", "/c", $"exit /b {buildExit}" } }));
         var file = Path.Combine(root, "pipeline.json");
         File.WriteAllText(file, JsonSerializer.Serialize(new { mode = "build-deploy-test", buildConfig = config,

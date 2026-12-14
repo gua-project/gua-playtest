@@ -4,7 +4,7 @@ using Gua.Playtest.Runner.Artifacts;
 
 namespace Gua.Playtest.Cli;
 
-internal sealed record PipelineIosTarget(Guid Device, string App, string Bundle);
+internal sealed record PipelineIosTarget(Guid Device, string App, string Bundle, Gua.Execution.VerifiedProduct Product);
 
 internal static class PipelineCommand
 {
@@ -62,20 +62,21 @@ internal static class PipelineCommand
                 return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "CloudCredentialStoreUnavailable", 2);
             if (attempt is not null && cloud?.Enabled == true && (!attempt.Matches(cloud) || profile.Source is null))
                 return await Invalid();
+            if (attempt?.Source is { } assigned)
+            {
+                if (overlay is null || cloud?.Enabled != true || profile.Source is not { } local
+                    || !Matches(local, assigned)) return await Invalid();
+                profile = profile with { Source = local with { Sha = assigned.CommitSha } };
+            }
+            string? productBuildId = null;
             RunStartIdentity? start = null;
             Func<RunStartIdentity, CancellationToken, bool>? admit = cloud?.Enabled == true ? (identity, _) => { start = identity; return true; } : null;
             token.ThrowIfCancellationRequested();
 
-            string? project = null;
-            if (profile.Source is { } source)
+            if (profile.Source is { } source && !GitSourceCommand.ValidSource(source.Repository, source.TrustedRef, source.Sha, source.Root))
             {
                 stage = "Source";
-                var name = Guid.NewGuid().ToString("N");
-                var exit = await GitSourceCommand.ExecuteAsync(["source-prepare", "--repository", source.Repository,
-                    "--trusted-ref", source.TrustedRef, "--sha", source.Sha, "--root", source.Root, "--checkout", name],
-                    TextWriter.Null, diagnostics, json, token);
-                if (exit != 0) return await StageResult(exit);
-                project = Path.Combine(source.Root, "checkout-" + name);
+                return await StageResult(2);
             }
 
             var run = profile.Run.ToList();
@@ -83,23 +84,24 @@ internal static class PipelineCommand
             if (profile.BuildConfig is { } config)
             {
                 stage = "Build";
-                string? products = null;
+                Gua.Execution.VerifiedProduct? products = null;
                 var exit = await BuildCommand.ExecuteAsync(["build", "--config", config], TextWriter.Null,
-                    diagnostics, json, token, project, path => products = path);
+                    diagnostics, json, token, profile.Source, profile.Product, product => products = product);
                 if (exit != 0) return await StageResult(exit);
                 token.ThrowIfCancellationRequested();
 
                 stage = "Product";
-                var root = products ?? throw new InvalidDataException();
-                var relative = profile.Product!;
+                var root = products?.Path ?? throw new InvalidDataException();
+                var relative = profile.Product!.Replace('/', Path.DirectorySeparatorChar);
                 if (profile.Ios is { } device)
                 {
                     var app = ArtifactPathAuthority.AuthorizeDirectory(Path.Combine(root, relative), [root], "InvalidBuildProduct");
-                    ios = new(device.Device, app, device.Bundle);
+                    ios = new(device.Device, app, device.Bundle, products);
                 }
                 else
                 {
                     var executable = ArtifactPathAuthority.AuthorizeFile(Path.Combine(root, relative), [root], "InvalidBuildProduct");
+                    if (executable != products.EntryPoint) throw new InvalidDataException();
                     if (profile.Mode == "build-deploy-test")
                     {
                         stage = "Deploy";
@@ -110,6 +112,8 @@ internal static class PipelineCommand
                         executable = Path.Combine(deployed, Path.GetRelativePath(root, executable));
                         root = deployed;
                     }
+                    if (attempt?.Source is not null)
+                        productBuildId = await BindProductAsync(run, executable, root, token, products.Sha256);
                     run.AddRange(["--allow-root", root, "--executable", executable, "--working-directory", Path.GetDirectoryName(executable)!]);
                 }
             }
@@ -119,20 +123,21 @@ internal static class PipelineCommand
             // Preparation inside the Run owns deployment/launch, readiness and cleanup through terminal settlement.
             async Task<int> Play(TextWriter writer, bool asJson)
             {
-                if (ios is null && admit is not null)
-                    return await CliApplication.ExecuteWithRunAdmissionAsync([.. argv, "--json"], writer, diagnostics, admit, token);
-                if (ios is null) return await CliApplication.ExecuteAsync(asJson ? [.. argv, "--json"] : argv, writer, diagnostics, token);
+                if (ios is null && admit is null && attempt is null)
+                    return await CliApplication.ExecuteAsync(asJson ? [.. argv, "--json"] : argv, writer, diagnostics, token);
                 return argv[0] == "replay-run"
-                    ? await ReplayRunCommand.ExecuteAsync(argv, writer, diagnostics, asJson, token, admission: admit, deployment: ios)
+                    ? await ReplayRunCommand.ExecuteAsync(argv, writer, diagnostics, asJson, token, admission: admit,
+                        deployment: ios, attemptRunId: attempt?.RunId)
                     : await ObservationRunCommand.ExecuteAsync(argv, writer, diagnostics, asJson, token,
-                        singleClick: argv[0] == "click-run", admission: admit, deployment: ios);
+                        singleClick: argv[0] == "click-run", scriptedExplore: argv[0] == "scripted-explore-run",
+                        sequence: argv[0] == "fixed-click-run", admission: admit, deployment: ios, attemptRunId: attempt?.RunId);
             }
             if (!upload || cloud?.Enabled == false) return await Play(output, json);
             using var captured = new StringWriter();
             int playExit = await Play(captured, true);
             if (attempt is not null && cloud is not null)
                 return await PipelineUpload.PrepareAttemptAsync(attempt, cloud, profile.CloudPolicy!, profile.Source!.Sha,
-                    start, captured.ToString(), playExit);
+                    start, captured.ToString(), playExit, productBuildId);
             if (cloud is not null)
                 return await PipelineUpload.CloudAsync(cloud, profile.CloudPolicy!, start, captured.ToString(), playExit, output, diagnostics, json, token);
             return await PipelineUpload.CompleteAsync(profile.UploadProvider!, captured.ToString(), playExit,
@@ -144,6 +149,45 @@ internal static class PipelineCommand
 
         Task<int> StageResult(int exit) => CommandOutput.WriteAsync(output, diagnostics, json,
             exit == 4 ? "Interrupted" : "Invalid", "Pipeline" + stage + (exit == 4 ? "Interrupted" : "Failed"), exit);
+    }
+
+    internal static bool Matches(Source local, Gua.Execution.Cloud.AssignedSource assigned)
+    {
+        if (assigned.CommitSha is null || !GitSourceCommand.ValidSource(local.Repository, local.TrustedRef, assigned.CommitSha, local.Root))
+            return false;
+        var repository = local.Repository["https://github.com/".Length..];
+        if (repository.EndsWith(".git", StringComparison.Ordinal)) repository = repository[..^4];
+        return string.Equals(repository, assigned.Repository, StringComparison.OrdinalIgnoreCase) && local.TrustedRef == assigned.Ref;
+    }
+
+    internal static async Task<string> BindProductAsync(List<string> run, string executable, string root, CancellationToken token, string? verifiedHash = null)
+    {
+        var options = run[0] == "replay-run" ? ReplayRunCommand.Parse([.. run])
+            : ObservationRunCommand.Parse([.. run], run[0] != "observe-run", run[0] == "fixed-click-run");
+        var roots = options["--allow-root"];
+        var template = StaticPathAuthority.File(options["--environment"].Single(), roots, "InvalidEnvironmentTemplate");
+        var report = await StaticPathAuthority.Validator(roots).ValidateFileAsync(template, token);
+        if (!report.IsValid || report.Document is not Gua.Playtest.Core.Contracts.EnvironmentDocument environment)
+            throw new InvalidDataException();
+        RuntimeRunTarget.ValidateHash(options["--executable-sha256"].Single(), environment);
+        using var image = File.OpenRead(executable);
+        var hash = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(image, token));
+        if (verifiedHash != null && !hash.Equals(verifiedHash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
+        var buildId = "sha256-" + hash;
+        var copy = report.Files.Values.Single().CopyJson();
+        copy["buildId"] = buildId;
+        var path = Path.Combine(root, "environment-" + Guid.NewGuid().ToString("N") + ".json");
+        using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await JsonSerializer.SerializeAsync(file, copy, cancellationToken: token);
+        for (int i = 1; i < run.Count; i++)
+        {
+            var option = run[i];
+            if (option == "--allow-candidate") continue;
+            i++;
+            if (option == "--environment") run[i] = path;
+            if (option == "--executable-sha256") run[i] = hash;
+        }
+        return buildId;
     }
 
     private static bool Valid(Profile profile)

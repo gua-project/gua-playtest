@@ -187,8 +187,9 @@ public sealed class ObservationRuntimeTests : IDisposable
         var runs = Directory.CreateDirectory(Path.Combine(root, "runs"));
         args[args.IndexOf("--output-root") + 1] = runs.FullName;
         using var output = new StringWriter();
-        var deployment = new PipelineIosTarget(wrongDevice ? Guid.NewGuid() : device,
-            Directory.CreateDirectory(Path.Combine(root, "game.app")).FullName, wrongDevice ? "example.game" : "invalid bundle");
+        var app = Directory.CreateDirectory(Path.Combine(root, "game.app")).FullName;
+        var deployment = new PipelineIosTarget(wrongDevice ? Guid.NewGuid() : device, app,
+            wrongDevice ? "example.game" : "invalid bundle", new(root, Path.Combine(app, "game"), new string('a', 64), null));
         Assert.Equal(2, await ObservationRunCommand.ExecuteAsync(args.ToArray(), output, TextWriter.Null, true, default, deployment: deployment));
         Assert.Contains("InvalidRuntimeProfile", output.ToString());
         Assert.Empty(runs.GetFileSystemInfos());

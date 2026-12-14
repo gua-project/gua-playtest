@@ -26,17 +26,6 @@ internal static class ReplayRunCommand
         public TimeSpan Elapsed => timer.Elapsed;
         public ValueTask DelayAsync(TimeSpan duration, CancellationToken token) => new(Task.Delay(duration, token));
     }
-    private sealed class Launcher : IProcessLauncher
-    {
-        internal IOwnedProcessIdentity? Process;
-        public async ValueTask<IOwnedProcess> LaunchAsync(LaunchCommand command, CancellationToken token)
-        {
-            var acquired = await new SystemProcessLauncher().LaunchAsync(command, token);
-            if (acquired is not IOwnedProcessIdentity identity)
-            { await acquired.ShutdownAsync(CancellationToken.None); throw new InvalidOperationException("ProcessIdentityUnavailable"); }
-            Process = identity; return identity;
-        }
-    }
     // Lower a Debug-capable child's public runtime profile only when explicitly
     // requested by the already-validated Environment. This cannot enable remote
     // access or raise a compiled profile ceiling; actual host identity is checked.
@@ -50,7 +39,7 @@ internal static class ReplayRunCommand
     }
 
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken token,
-        Func<RunStartIdentity, CancellationToken, bool>? admission = null, bool includeTimingDiagnostics = true, PipelineIosTarget? deployment = null)
+        Func<RunStartIdentity, CancellationToken, bool>? admission = null, bool includeTimingDiagnostics = true, PipelineIosTarget? deployment = null, string? attemptRunId = null)
     {
         try
         {
@@ -111,7 +100,8 @@ internal static class ReplayRunCommand
             // Reduce, never raise the Environment's aggregate ceiling.
             int fileBytes = checked((int)Math.Min(16 * 1024 * 1024, (limits.TraceMaxBytes - 65536) / 2));
             var artifactLimits = new ArtifactLimits(fileBytes, limits.TraceMaxBytes, checked((int)Math.Min(100000, limits.TraceMaxEvents)), Math.Min(65536, fileBytes));
-            var store = RunArtifactStore.Create(destination, artifactLimits, redactor);
+            var store = attemptRunId is null ? RunArtifactStore.Create(destination, artifactLimits, redactor)
+                : RunArtifactStore.CreateForAttempt(destination, artifactLimits, redactor, attemptRunId);
             var environmentFile = environmentReport.Files.Values.Single();
             // Grouping describes actual explicit launch conditions, not just the source file.
             // Inherited host environment is deliberately not read/persisted (and is not sandboxed).
@@ -170,7 +160,7 @@ internal static class ReplayRunCommand
                     }, artifacts.MarkCaptureFailure);
                 }
             }
-            var launcher = new Launcher();
+            var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value);
             var connector = new RuntimeRunConnector(address =>
             {
                 target.Verify(launcher.Process);

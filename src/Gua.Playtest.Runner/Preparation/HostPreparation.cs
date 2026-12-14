@@ -43,7 +43,7 @@ public sealed class HostPreparation
     private Func<RunFailureException?>? initialLifecycleFailure;
     private readonly IDeviceDeployment? device;
     private IReservedDevice? reservation;
-    private DeviceReservation? attachedDevice;
+    private Gua.Execution.DeviceReservation? attachedDevice;
     public HostPreparation(PreparationPolicy policy, IClock clock, IProcessLauncher launcher,
         IPreparationConnector connector, IPreparationTrace trace)
         : this(policy, clock, launcher, connector, trace, null) { }

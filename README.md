@@ -9,7 +9,7 @@
 [AGENTS.md](AGENTS.md) を参照する。独立調査には
 [$playtest-bug-hunt](.agents/skills/playtest-bug-hunt/SKILL.md) を使う。
 
-C#/.NET 10 のゲーム外 Playtest 基盤。現在は五つの project、抽象窓口、静的検証の共通 Runner、CLI 骨格、CI と配布 smoke を実装する。
+C#/.NET 10 のゲーム外 Playtest 基盤。五つのプロジェクトで文書検証、ゲームの起動・接続、シナリオ実行と結果保存を扱う。
 
 Windowsの明示的な固定1クリックと公式Recording保存は [click-run](docs/single-ui-runtime.md)、読取専用実行は [observe-run](docs/observation-runtime.md) を参照する。
 保存済み固定1クリック Plan の Windows 試行は [replay-run](docs/replay-runtime.md) を参照する。探索・歩行・一般 Replay の受入とは区別する。
@@ -23,6 +23,23 @@ dotnet test --no-build --no-restore -c Release
 ./scripts/check-boundaries.ps1
 ./scripts/package-smoke.ps1 -Rid win-x64
 ```
+
+### Gua QA への移行
+
+実行基盤と Cloud クライアントは [Gua QA 1.0.0](https://github.com/gua-project/gua-qa/releases/tag/gua-qa-v1.0.0) の公開 NuGet に固定している。ローカルのビルド・プレイテストには QA CLI のインストールも Cloud 登録も不要だ。
+
+Windows の Runner 資格情報は **同じユーザー、HTTPS origin、project なら保存し直さずに使える**。初回登録と資格情報の更新には PowerShell 7 を使う。`$origin` と `$project` を登録先に合わせ、登録資格情報はプロンプトに入力する。QA CLI を導入済みならインストール行を省く。
+
+```powershell
+dotnet tool install --global Gua.QA.Cli --version 1.0.0
+$origin = 'https://cloud.example'
+$project = 'sample'
+Read-Host -MaskInput 'Runner credential' | gua-qa cloud-auth store --origin $origin --project $project
+```
+
+Playtest から削除した認証操作は保存用の `store` だけだ。`gua-playtest cloud-auth forget` は QA と共有するローカル項目を削除する。[既存の Job・端末・ビルド設定の移行](docs/qa-migration.md) と [プロファイル登録](docs/cli.md#会員画面から-run-を元の-attempt-に紐付ける) を参照する。
+
+### 開発環境
 
 `global.json` は SDK 10.0.301 以降の同一 major/minor feature band を許可する。Gua は公開 NuGet **1.4.1** を固定し、依存 lock の content hash を保存する。Gua checkout、`../gua`、Node、engine、Codex 認証は build と offline validate に不要。
 

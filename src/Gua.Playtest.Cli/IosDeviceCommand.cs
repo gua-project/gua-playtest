@@ -105,7 +105,7 @@ internal static class IosDeviceCommand
                 ReadKey(key, ct);
                 using var reservation = DeviceReservation.Acquire(choice.Id);
                 await IosDeviceRegistry.Local.RegisterAsync(name, action == "update", settings, key,
-                    RuntimeNetworkObservation.ObserveAsync, RuntimeKeychain.Store, RuntimeKeychain.Forget, ct);
+                    RuntimeKeychain.Store, RuntimeKeychain.Forget, ct);
             }
             finally { CryptographicOperations.ZeroMemory(key); }
             return await Result("DeviceRegistered", 0);

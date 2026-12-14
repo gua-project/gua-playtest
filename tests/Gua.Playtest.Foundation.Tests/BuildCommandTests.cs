@@ -12,13 +12,14 @@ public sealed class BuildCommandTests : IDisposable
     string Config(string windows, string unix, int seconds = 20)
     {
         var win = OperatingSystem.IsWindows();
-        if (win) File.WriteAllText(Path.Combine(root, "probe.cmd"), "@echo off\r\n" + windows);
+        var project = Directory.CreateDirectory(Path.Combine(root, "checkout")).FullName;
+        if (win) File.WriteAllText(Path.Combine(project, "probe.cmd"), "@echo off\r\n" + windows);
         var config = new
         {
             provider = "custom",
             executable = win ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : "/bin/sh",
             arguments = win ? new[] { "/d", "/c", "probe.cmd" } : ["-c", unix],
-            projectDirectory = root, stateDirectory = root, timeoutSeconds = seconds
+            projectDirectory = project, stateDirectory = root, timeoutSeconds = seconds
         };
         var file = Path.Combine(root, "config.json");
         File.WriteAllText(file, JsonSerializer.Serialize(config));
@@ -36,8 +37,8 @@ public sealed class BuildCommandTests : IDisposable
     [Fact]
     public async Task CustomBuildReusesIntermediateAndKeepsSeparateAttempts()
     {
-        var file = Config("if exist \"%GUA_BUILD_CACHE%\\item\" (echo warm) else (echo cold & echo data > \"%GUA_BUILD_CACHE%\\item\")",
-            "if test -f \"$GUA_BUILD_CACHE/item\"; then echo warm; else echo cold; touch \"$GUA_BUILD_CACHE/item\"; fi");
+        var file = Config("echo game > \"%GUA_BUILD_OUTPUT%\\game.exe\"\r\nif exist \"%GUA_BUILD_CACHE%\\item\" (echo warm) else (echo cold & echo data > \"%GUA_BUILD_CACHE%\\item\")",
+            "echo game > \"$GUA_BUILD_OUTPUT/game.exe\"; if test -f \"$GUA_BUILD_CACHE/item\"; then echo warm; else echo cold; touch \"$GUA_BUILD_CACHE/item\"; fi");
         foreach (var expected in new[] { "cold", "warm" })
         {
             var result = await Build(file);
@@ -48,9 +49,29 @@ public sealed class BuildCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task CustomEntryPointIsVerifiedAcrossPortableRelativePaths()
+    {
+        var file = Config("mkdir \"%GUA_BUILD_OUTPUT%\\bin\"\r\necho data > \"%GUA_BUILD_OUTPUT%\\bin\\app\"",
+            "mkdir \"$GUA_BUILD_OUTPUT/bin\"; echo data > \"$GUA_BUILD_OUTPUT/bin/app\"");
+        var config = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+        config["entryPoint"] = "bin/app";
+        File.WriteAllText(file, config.ToJsonString());
+        var result = await Build(file);
+        Assert.Equal((0, "BuildSucceeded"), (result.Exit, result.Code));
+        Assert.True(File.Exists(Path.Combine(root, result.Details.GetProperty("attempt").GetString()!, "output", "bin", "app")));
+        config["entryPoint"] = "bin/../app";
+        File.WriteAllText(file, config.ToJsonString());
+        Assert.Equal("InvalidBuildConfig", (await Build(file)).Code);
+        config["entryPoint"] = "bin/app";
+        config["stateDirectory"] = Path.Combine(root, "checkout");
+        File.WriteAllText(file, config.ToJsonString());
+        Assert.Equal("InvalidBuildConfig", (await Build(file)).Code);
+    }
+
+    [Fact]
     public async Task ReadsWindowsUtf8Bom()
     {
-        var file = Config("exit /b 0", "exit 0");
+        var file = Config("echo game > \"%GUA_BUILD_OUTPUT%\\game.exe\"", "echo game > \"$GUA_BUILD_OUTPUT/game.exe\"");
         File.WriteAllText(file, File.ReadAllText(file), new System.Text.UTF8Encoding(true));
         Assert.Equal("BuildSucceeded", (await Build(file)).Code);
     }
@@ -67,7 +88,7 @@ public sealed class BuildCommandTests : IDisposable
         if (provider == "custom") config["arguments"]!.AsArray().Add("before\0after");
         else
         {
-            File.WriteAllText(Path.Combine(root, "project.godot"), "");
+            File.WriteAllText(Path.Combine(root, "checkout", "project.godot"), "");
             config.Remove("arguments");
             config["preset"] = "before\0after";
         }
@@ -141,15 +162,37 @@ public sealed class BuildCommandTests : IDisposable
     }
 
     [Fact]
-    public void GodotSelectsFixedExportInsteadOfCustomArguments()
+    public async Task GodotRejectsCustomArgumentsAndMissingOutput()
     {
         if (!OperatingSystem.IsWindows()) return;
-        File.WriteAllText(Path.Combine(root, "project.godot"), "");
-        var config = new BuildConfig("godot-windows", "editor", root, root, 10, Preset: "Desktop");
-        var provider = new GodotWindowsBuildProvider();
-        Assert.Equal(new[] { "--headless", "--path", root, "--export-release", "Desktop", Path.Combine(root, "game.exe") },
-            provider.Arguments(config, root));
-        Assert.Throws<InvalidDataException>(() => provider.Arguments(config with { Arguments = ["override"] }, root));
-        Assert.False(provider.HasOutput(root));
+        var file = Config("exit /b 0", "exit 0");
+        File.WriteAllText(Path.Combine(root, "checkout", "project.godot"), "");
+        var config = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+        config["provider"] = "godot-windows";
+        config["preset"] = "Desktop";
+        File.WriteAllText(file, config.ToJsonString());
+        Assert.Equal("InvalidBuildConfig", (await Build(file)).Code);
+        config.Remove("arguments");
+        File.WriteAllText(file, config.ToJsonString());
+        Assert.Equal("BuildFailed", (await Build(file)).Code);
+        Assert.Empty(Directory.EnumerateFiles(root, "game.exe", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task CustomBuildRequiresTheDeclaredEntryAndPublishesTheVerifiedDigest()
+    {
+        var file = Config("echo new > \"%GUA_BUILD_OUTPUT%\\run.bin\"", "echo new > \"$GUA_BUILD_OUTPUT/run.bin\"");
+        Assert.Equal("BuildFailed", (await Build(file)).Code);
+        var config = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+        config["entryPoint"] = "run.bin";
+        File.WriteAllText(file, config.ToJsonString());
+        var result = await Build(file);
+        Assert.Equal("BuildSucceeded", result.Code);
+        var run = Path.Combine(root, result.Details.GetProperty("attempt").GetString()!);
+        using var receipt = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(run, "product.json")));
+        var product = receipt.RootElement.GetProperty("product");
+        Assert.Equal(JsonValueKind.Null, product.GetProperty("commitSha").ValueKind);
+        var bytes = File.ReadAllBytes(Path.Combine(run, "output", "run.bin"));
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), product.GetProperty("sha256").GetString());
     }
 }

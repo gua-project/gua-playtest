@@ -31,7 +31,7 @@ internal static class RuntimeNetworkCommand
                 var buffer = new byte[67];
                 try
                 {
-                    int count = OperatingSystem.IsMacOS() ? await RuntimeKeychain.ReadInputAsync(buffer, ct) : await CloudCredentialCommand.ReadStandardInputAsync(buffer, ct);
+                    int count = OperatingSystem.IsMacOS() ? await RuntimeKeychain.ReadInputAsync(buffer, ct) : await WindowsRuntimeKeys.ReadStandardInputAsync(buffer, ct);
                     if (count < 0) return await Result(2, "RedirectedKeyPipeRequired");
                     if (count > 0 && buffer[count - 1] == 10)
                     {
@@ -40,7 +40,7 @@ internal static class RuntimeNetworkCommand
                     }
                     if (!RuntimeNetworkObservation.ValidKey(buffer.AsSpan(0, count))) return await Result(2, "InvalidRuntimeKey");
                     ct.ThrowIfCancellationRequested();
-                    return (OperatingSystem.IsMacOS() ? RuntimeKeychain.Store(profile.CredentialTarget, buffer, count) : CloudCredentialCommand.Store(profile.CredentialTarget, buffer, count))
+                    return (OperatingSystem.IsMacOS() ? RuntimeKeychain.Store(profile.CredentialTarget, buffer, count) : WindowsRuntimeKeys.Store(profile, buffer, count))
                         ? await Result(0, "RuntimeKeyStored") : await Result(2, "RuntimeKeyStoreUnavailable");
                 }
                 finally { CryptographicOperations.ZeroMemory(buffer); }
@@ -48,7 +48,7 @@ internal static class RuntimeNetworkCommand
 
             using var lease = DeviceReservation.Acquire(profile.Device);
 
-            var key = OperatingSystem.IsMacOS() ? RuntimeKeychain.Read(profile.CredentialTarget) : CloudCredentialCommand.ReadSecretBytes(profile.CredentialTarget);
+            var key = OperatingSystem.IsMacOS() ? await RuntimeKeychain.ReadAsync(profile.CredentialTarget, ct) : WindowsRuntimeKeys.Read(profile);
             try { await RuntimeNetworkObservation.ObserveAsync(profile, key, ct); }
             finally { CryptographicOperations.ZeroMemory(key); }
             return await Result(0, "RuntimeBuildObserved");

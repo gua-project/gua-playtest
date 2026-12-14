@@ -14,6 +14,9 @@ function Assert-Cli([string]$Command, [string[]]$Arguments, [int]$Expected, [str
     $actual = $LASTEXITCODE
     if ($actual -ne $Expected) { throw "CLI exit $actual, expected $Expected : $lines" }
     $result = ($lines -join "`n") | ConvertFrom-Json
+    if ($Code -eq 'HelpShown' -and ($result.help -match 'cloud-auth store' -or $result.help -notmatch 'cloud-auth forget')) {
+        throw 'Only cloud-auth forget belongs to the Playtest CLI'
+    }
     if ($result.code -ne $Code) { throw "Unexpected CLI result: $lines" }
     $script:records += [pscustomobject]@{ command = [IO.Path]::GetFileName($Command); arguments = $Arguments; exit = $actual; code = $result.code }
 }
@@ -90,7 +93,39 @@ function Assert-PackagedDashboard([string]$Command, [string]$Label) {
     }
 }
 
+function Assert-QaBuild([string]$Command, [string]$Label) {
+    $workspace = (New-Item -ItemType Directory -Path (Join-Path $stage ('build-' + $Label))).FullName
+    $projectPath = (New-Item -ItemType Directory -Path (Join-Path $workspace 'project')).FullName
+    $scriptFile = Join-Path $workspace 'sample.ps1'
+    $config = Join-Path $workspace 'config.json'
+    @'
+$ErrorActionPreference = 'Stop'
+Write-Output 'build tool diagnostic'
+[IO.File]::WriteAllText((Join-Path $env:GUA_BUILD_OUTPUT 'sample.bin'), 'local sample')
+'@ | Set-Content -LiteralPath $scriptFile -Encoding utf8NoBOM
+    @{
+        provider = 'custom'
+        projectDirectory = $projectPath
+        stateDirectory = $workspace
+        executable = (Get-Process -Id $PID).Path
+        arguments = @('-NoProfile', '-NonInteractive', '-File', $scriptFile)
+        entryPoint = 'sample.bin'
+        timeoutSeconds = 45
+    } | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8NoBOM
+    Assert-Cli $Command @('build', '--config', $config) 0 'BuildSucceeded'
+    $receipts = @(Get-ChildItem -LiteralPath $workspace -Recurse -Filter product.json -File)
+    if ($receipts.Count -ne 1) { throw 'Missing or ambiguous QA product' }
+    $receipt = Get-Content -LiteralPath $receipts[0].FullName -Raw | ConvertFrom-Json
+    $output = Join-Path $receipts[0].DirectoryName 'output/sample.bin'
+    if ($receipt.product.sha256 -ne (Get-FileHash -LiteralPath $output).Hash -or
+        (Get-Content -LiteralPath $output -Raw) -cne 'local sample' -or
+        (Get-Content -LiteralPath (Join-Path $receipts[0].DirectoryName 'stdout.log') -Raw).Trim() -cne 'build tool diagnostic') {
+        throw 'QA product or output isolation mismatch'
+    }
+}
 function Assert-OfflineCommands([string]$Command, [string]$Label) {
+    Assert-Cli $Command @('cloud-auth', 'store') 2 'CloudAuthArgumentsInvalid'
+    Assert-QaBuild $Command $Label
     Assert-Cli $Command @('source-prepare') 2 'InvalidSourceArguments'
     Assert-Cli $Command @('--help') 0 'HelpShown'
     Assert-Cli $Command @('--version') 0 'VersionShown'

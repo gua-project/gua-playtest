@@ -27,19 +27,8 @@ internal static class ObservationRunCommand
     }
     private sealed class ObserverAvailable : IPreparationPlannerCheck
     { public ValueTask<bool> CheckAsync(CancellationToken token) { token.ThrowIfCancellationRequested(); return ValueTask.FromResult(true); } }
-    private sealed class Launcher : IProcessLauncher
-    {
-        internal IOwnedProcessIdentity? Process;
-        public async ValueTask<IOwnedProcess> LaunchAsync(LaunchCommand command, CancellationToken token)
-        {
-            var acquired = await new SystemProcessLauncher().LaunchAsync(command, token);
-            if (acquired is not IOwnedProcessIdentity identity)
-            { await acquired.ShutdownAsync(CancellationToken.None); throw new InvalidOperationException("ProcessIdentityUnavailable"); }
-            Process = identity; return identity;
-        }
-    }
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken token, bool singleClick = false, bool scriptedExplore = false,
-        Func<RunStartIdentity, CancellationToken, bool>? admission = null, bool includeTimingDiagnostics = true, bool sequence = false, PipelineIosTarget? deployment = null)
+        Func<RunStartIdentity, CancellationToken, bool>? admission = null, bool includeTimingDiagnostics = true, bool sequence = false, PipelineIosTarget? deployment = null, string? attemptRunId = null)
     {
         try
         {
@@ -56,7 +45,7 @@ internal static class ObservationRunCommand
                     _ => throw new InvalidDataException("RuntimeArgumentsInvalid")
                 };
                 if (deployment is not null || singleClick) throw new InvalidDataException("RuntimeArgumentsInvalid");
-                named = IosDeviceRegistry.Local.Open(name);
+                named = await IosDeviceRegistry.Local.OpenAsync(name, token);
                 var settings = named.Value.Settings;
                 args = ["observe-run", "--scenario", scenarioName, "--environment", settings.EnvironmentFile,
                     "--output-root", settings.OutputRoot, "--allow-root", settings.AllowedRoot];
@@ -99,7 +88,8 @@ internal static class ObservationRunCommand
             int fileBytes = checked((int)Math.Min(16 * 1024 * 1024, (limits.TraceMaxBytes - 65536) / 2));
             var artifactLimits = new ArtifactLimits(fileBytes, limits.TraceMaxBytes, checked((int)Math.Min(100000, limits.TraceMaxEvents)), Math.Min(65536, fileBytes));
             var redactor = target.CreateRedactor();
-            var store = RunArtifactStore.Create(destination, artifactLimits, redactor);
+            var store = attemptRunId is null ? RunArtifactStore.Create(destination, artifactLimits, redactor)
+                : RunArtifactStore.CreateForAttempt(destination, artifactLimits, redactor, attemptRunId);
             var scenarioFile = scenarioReport.Files.Values.Single(); var environmentFile = environmentReport.Files.Values.Single();
             // Grouping describes actual explicit launch conditions, not just the source file.
             // Inherited host environment is deliberately not read/persisted (and is not sandboxed).
@@ -171,7 +161,7 @@ internal static class ObservationRunCommand
                     }, artifacts.MarkCaptureFailure);
                 }
             }
-            var launcher = new Launcher();
+            var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value);
             var connector = new RuntimeRunConnector(address =>
             {
                 target.Verify(launcher.Process);

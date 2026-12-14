@@ -1,6 +1,6 @@
 # Gua Playtest の CLI
 
-`gua-playtest --help` でコマンドを確認できます。CLI は対話入力を求めません。`--json` はどの位置でも一度指定でき、指定時は標準出力に最終結果の JSON を一件出します。通常は短いテキストを出します。診断は標準エラー出力へ送り、例外、入力文書の本文、認証情報、環境変数の一覧は出しません。
+`gua-playtest --help` でコマンドを確認できます。iOS 端末の登録・更新には対話端末を使います。`--json` はどの位置でも一度指定でき、指定時は標準出力に最終結果の JSON を一件出します。通常は短いテキストを出します。診断は標準エラー出力へ送り、例外、入力文書の本文、認証情報、環境変数の一覧は出しません。
 
 ## コマンドを選ぶ
 
@@ -9,6 +9,10 @@
 | `validate` | なし | 文書やスキーマを検証します。終了 0 は検証の成功です。 |
 | `doctor --native` | なし | インストール済みの Gua SDK のネイティブ配布物を検査します。 |
 | `report` | なし | 保存済み Trace を読み、必要に応じて HTML を出力します。終了 0 はレポート処理の成功です。Run の合否は保存した結果で確認します。 |
+| [`cloud-auth forget`](#cloud-runner-の資格情報windows) | なし | Windows の共有登録資格情報を削除します。保存には `gua-qa cloud-auth store` を使います。 |
+| `profile add` / `headless --connect` | 登録時に Cloud を照合し、待ち受け時に許可済みの Job を実行 | [Job と Run の対応](#会員画面から-run-を元の-attempt-に紐付ける)を確認します。 |
+| `source-prepare` / `build` / [`pipeline`](#プレイテストパイプライン) | パイプラインでは指定されたゲームを実行 | ソース・ビルド失敗時には実行を開始しません。 |
+| `device add` / `device update` / `deploy-ios` / `runtime-network` | [端末登録と LAN 接続](#開発用-runtime-の-lan-観測) | 登録には認証済みゲームのビルド照合が必要です。 |
 | `dashboard` | なし | 保存済み Run の一覧をローカルで表示します。 |
 | `plan create` / `plan accept` | なし | Plan 候補を作り、保存された試行の証拠に基づいて明示採用します。 |
 | `explore` / `replay` | なし。入力の検証と上限の解決まで | 有効な入力でも終了 2 の `ProductionRuntimeUnavailable` を返します。 |
@@ -87,11 +91,19 @@ Gua.Testing 1.4.1 の API を使う経路でも、ホスト側で状態確認と
 
 ## Cloud Runner の資格情報（Windows）
 
-`gua-playtest cloud-auth store --origin https://cloud.example --project <id>` は、標準入力のパイプから Cloud が発行した登録資格情報を受け取る。信頼できる発行元の出力をパイプで渡す。トークンをコマンド行や履歴に書かない。入力は空白を含まない印字可能 ASCII 1〜2560 バイトで、末尾の改行は省略できる。プロジェクト ID は英数字、ハイフン、アンダースコアの1〜128文字。
+保存は [Gua QA CLI 1.0.0](https://www.nuget.org/packages/Gua.QA.Cli/1.0.0) に移った。従来の Playtest の `store` 呼び出しを次の PowerShell 7 の手順に置き換える。保存済みで Windows ユーザー、HTTPS origin、project が同じなら再登録は不要。既存のプロファイルで `headless --connect` を起動するか、同じ引数の `profile add` で `self` を照合する。
 
-明示した HTTPS オリジンとプロジェクトごとに、現在のユーザーの Windows 資格情報マネージャーに保存する。同じ組み合わせで再度 store すると置き換える。`gua-playtest cloud-auth forget --origin https://cloud.example --project <id>` はその端末の保存項目を削除する。いずれも通信は行わず、既存のローカル Run はこの資格情報を読まない。ゲームの Environment や LAN 共有キーには設定しない。
+```powershell
+# 初回のみ。すでに QA CLI がある場合はインストール済みの版を確認する。
+dotnet tool install --global Gua.QA.Cli --version 1.0.0
+$origin = 'https://cloud.example'
+$project = 'sample'
+Read-Host -MaskInput 'Runner credential' | gua-qa cloud-auth store --origin $origin --project $project
+```
 
-終了 0 はローカル保存・削除の成功を表す。入力不正、OS 非対応、ストア利用不可は終了 2。Cloud での登録、トークン発行・有効期限の検証、サーバー側での失効は Cloud の Runner API との統合時に検証する。
+資格情報は空白を含まない印字可能 ASCII 1〜2560 バイト。QA は標準入力のパイプから読み、現在の Windows ユーザーの資格情報マネージャーへ保存する。保存し直すと同じ登録先の項目を置き換える。プロジェクト ID は英数字・ハイフン・アンダースコアで1〜128文字。秘密を引数、履歴、JSON、ゲームや LAN 端末に渡さない。
+
+`gua-playtest cloud-auth forget --origin $origin --project $project` は **QA と共有しているローカル項目** を削除する。どちらの操作も Cloud との通信は行わない。サーバー側で失効させるときは Cloud の管理画面で操作する。ユーザー変更、失効、旧 Job の処理は [移行手順](qa-migration.md) を参照。
 
 ## ヘッドレス Runner（Windows）
 
@@ -103,23 +115,23 @@ gua-playtest headless --connect --origin https://cloud.example --project sample 
 
 profiles.json はプロファイル ID から既存 CLI の引数配列への JSON オブジェクト。例えば `{"observe":["observe-run", ...]}` の `...` に、手元で動作確認した observe-run の全引数を JSON 文字列として指定する。observe-run、click-run、fixed-click-run、scripted-explore-run、replay-run、source-prepare、build、pipeline を受け付ける。絶対パスを使い、プロファイル、参照先、状態ディレクトリは信頼するローカル管理者と実行ユーザーだけが変更できる場所に置く。変更の反映には再起動が必要。同じ Runner は再起動後も同じ状態ディレクトリを使用する。
 
-### 手動ジョブの取得と完了
+### ジョブの取得と完了
 
-初回の claim 前に登録資格情報を `jobs:work` に交換する。ジョブ操作の 401 は再交換して一度再試行する。登録自体が失効していれば停止する。同じ Windows ユーザーの同じ登録に対する交換と送信はプロセス間で直列化する。以下はいずれも HTTPS POST。OS の証明書検証を使用し、リダイレクトを追跡しない。接続先、LAN キー、TLS 設定、実行引数はジョブに含められない。
+接続時に `runner:self` で登録を照合し、QA のクライアントが操作ごとに `jobs:work` または `runs:write` を取得して Runner ID と期限を検査する。認証拒否時は停止する。同じ Windows ユーザーの同じ登録に対する交換と送信はプロセス間で直列化する。以下はいずれも HTTPS POST。OS の証明書検証を使用し、リダイレクトを追跡しない。接続先、LAN キー、TLS 設定、実行引数はジョブに含められない。
 
 | /api/v1/projects/{project}/runner/ 以下 | 要求と応答 |
 | --- | --- |
-| claim | `{"profileIds":["observe"]}`。204 は空、200 は jobId・attemptId・profileId のみを持つ JSON。ID は ASCII 英数字・ハイフン・アンダースコアで1〜128文字。 |
+| claim | `{"profileIds":["observe"]}`。204 は空、手動 Job の 200 は jobId・attemptId・profileId を持つ JSON。自動 Job 用の登録がある Runner は全プロファイル ID に加えて `supportsGitHubSource: true` を加え、自動割当では trigger と source も受け取る。ID は ASCII 英数字・ハイフン・アンダースコアで1〜128文字。 |
 | jobs/{jobId}/attempts/{attemptId}/heartbeat | 空オブジェクト。204 が当該 attempt のリースを30秒更新する。409 は取消・失効を表す。 |
 | jobs/{jobId}/attempts/{attemptId}/complete | outcome に CliExit と既存 CLI 終了コードを連結した文字列、ProfileRejected、または AlreadyClaimed を渡す。実行したコミットを確認でき、Cloud が Run を受理した場合は runId も渡す。サーバーは現行 attempt を照合し、同一通知を冪等に扱い、失効後は409を返す。 |
 
-初回 heartbeat 成功後に最大1件を実行する。実行中は5秒間隔で更新し、HTTP 期限は5秒。更新失敗・取消・Ctrl+C は実行に中断を伝え、終了処理を待つ。通信エラー、429、5xx は2秒後に再取得する。資格情報欠落、認証拒否、未知の応答形式は終了2。Ctrl+C は終了4。結果の本体は従来の CLI がローカルに保存する。完了通知はキュー用であり、Run や Artifact のアップロードは別工程となる。
+QA の `CloudJobWorker` は heartbeat 成功後に最大1件を実行する。HTTP の各要求は10秒、更新間隔は5秒。更新が一時的に失敗しても最後の更新要求開始から20秒以内に確認できなければ中断する。取消・Ctrl+C でも実行に中断を伝え、終了処理を待つ。待ち受け中の通信エラー、408、429、5xx は2秒後に再試行する。資格情報欠落・認証拒否・識別不能な割当は終了2。識別可能な未対応の割当には `ProfileRejected` を返す。Ctrl+C は終了4。結果の本体は従来の CLI がローカルに保存する。完了通知はキュー用であり、Run や Artifact のアップロードは別工程となる。
 
-状態はオリジンとプロジェクト単位で排他する。起動前にジョブ ID をディスクに予約し、終了後に当該 attempt の終了コードを保存する。応答喪失後の同一 attempt 再配信には保存値を返す。停止時に結果が未確定のジョブや別 attempt には AlreadyClaimed を返し、同じジョブの操作を再実行しない。手動復旧時は保存済み Run を調べてから新規ジョブの要否を判断する。状態の削除、複数端末にまたがる一意性、Cloud の再配信・リース裁定はローカル排他の保証外。
+状態はオリジンとプロジェクト単位で排他する。起動前にジョブ ID をディスクに予約し、終了後に当該 attempt の終了コードを保存する。応答喪失後の同一 attempt 再配信には保存値を返す。停止時に結果が未確定のジョブや別 attempt には通常 `AlreadyClaimed` を返す。QA が Visual 用の再試行を許可する自動 Job でも、Playtest は同じゲーム操作を繰り返さず `ProfileRejected` を返す。手動復旧時は保存済み Run を調べてから新規ジョブの要否を判断する。状態の削除、複数端末にまたがる一意性、Cloud の再配信・リース裁定はローカル排他の保証外。
 
 ### 会員画面から Run を元の Attempt に紐付ける
 
-1. `cloud-auth store` で登録資格情報を一度保存する。ビルドに使用するリポジトリ、承認 ref、固定 SHA を pipeline の `source` に設定する。`build-test` または `build-deploy-test` を選び、ビルドがその checkout から作った product を起動する。カスタムビルドでは設定したコマンドとその入力を管理者が管理する。
+1. [登録資格情報](#cloud-runner-の資格情報windows) を確認し、未登録なら `gua-qa cloud-auth store` で一度保存する。ビルドに使用するリポジトリ、承認 ref、固定 SHA を pipeline の `source` に設定する。`build-test` または `build-deploy-test` を選び、ビルドがその checkout から作った product を起動する。カスタムビルドでは設定したコマンドとその入力を管理者が管理する。
 2. 動作確認済みの Windows EXE 用 pipeline に公開名を付ける。次の例ではプロジェクトの登録資格情報から Runner ID を取得し、Scenario と Environment から公開用 ID を読み込む。
 
    ~~~powershell
@@ -133,11 +145,23 @@ profiles.json はプロファイル ID から既存 CLI の引数配列への JS
    Cloud 設定、公開名一覧、状態は Windows ユーザーの `%LOCALAPPDATA%\Gua.Playtest\profiles` 配下に登録先別に保存する。同じ設定で再実行でき、別名の追加では既存項目を保持する。1つの登録先で公開できる名前は32件まで。元の pipeline のバイト列、公開 ID または端末が変わったときは新しい名前で登録する。古い名前で変更済み pipeline を実行するとビルド前に停止する。`ProfileNameConflict` は名前の競合、`ProfileCloudRegistrationInvalid` は登録先・資格情報を確認して再登録する必要があることを表す。
 3. オンライン表示を確認して、会員画面で同じプロファイル、リポジトリ、コミットを選んで依頼する。手動割当には要求 SHA が含まれない。Runner は取得時に HEAD を検証した checkout からビルドして実行し、その SHA、起動種別 `manual`、保存済み Run と照合した CLI 終了コードを送る。Cloud は完了時に依頼の SHA、起動種別、Runner、終了コードを照合する。受付済み Run と Attempt の runId が一致したことを確認する。
 
-再起動時は同じユーザー・登録・プロファイル・`--state` で headless を起動する。Job と Attempt ごとの記録に送信先・送信内容を保存し、同じ割当の heartbeat が通ったときだけ再送する。応答喪失時は同じ Run ID とバイト列を再利用する。Run 受理後は完了通知だけを再試行する。ゲームの起動前に失敗した場合は CLI 終了コードだけを通知する。SHA 等の照合が拒否された場合は関連付けを行わず、成功 Run の送信失敗を CliExit12 とする。Cloud に単独の Run が残る場合がある。
+再起動時は同じユーザー・登録・プロファイル・`--state` で headless を起動する。送信中の Job と Attempt の記録に送信先・送信内容を保存し、同じ割当の heartbeat が通ったときだけ再送する。応答喪失時は同じ Run ID とバイト列を再利用する。Run 受理後は完了通知だけを再試行する。完了通知の応答が不明な場合にも備え、受理記録は次回の heartbeat で完了・失効が確認できるまで保持する。ゲームの起動前に失敗した場合は CLI 終了コードだけを通知する。SHA 等の照合が拒否された場合は関連付けを行わず、成功 Run の送信失敗を CliExit12 とする。Cloud に単独の Run が残る場合がある。
 
-期限切れ・取消後の Attempt には送信を開始しない。送信中にリースが切れた場合は Cloud 側の完了条件で関連付けを拒否する。別 Attempt は同じゲームを起動せず AlreadyClaimed で終了する。状態ファイルを削除せず、元の Run と Job 履歴を確認する。プロファイル修正後に再実行する場合は新しい Job を明示的に依頼する。手動 Job の再送は headless が担当する。単独実行のキューには cloud-flush を使用する。同じ登録で Job を処理中は単独送信をキューに保持し、次の flush で再試行する。
+期限切れ・取消後の Attempt には送信を開始しない。送信中にリースが切れた場合は Cloud 側の完了条件で関連付けを拒否する。別 Attempt では同じゲームを起動しない。状態ファイルを削除せず、元の Run と Job 履歴を確認する。プロファイル修正後に再実行する場合は新しい Job を明示的に依頼する。手動 Job の再送は headless が担当する。単独実行のキューには cloud-flush を使用する。同じ登録で Job を処理中は単独送信をキューに保持し、次の flush で再試行する。
 
 ローカル Worker/D1 での再現手順は [Cloud Attempt 統合試験](cloud-attempt-integration.md) を参照。
+
+### PR ラベルから Windows の自動 Job を実行する
+
+固定 SHA で動作確認した Windows EXE 用 pipeline を用意する。上記の資格情報を保存し、自動 Job を許可する名前を一度登録する。
+
+~~~powershell
+gua-playtest profile add pr-smoke --pipeline C:\Runner\pipeline.json --origin $origin --project $project --device lab-a --github-source
+~~~
+
+表示された headless コマンドを起動する。Gua Cloud の GitHub トリガーに同じプロファイル名、リポジトリ、PR の head ブランチ（例 `refs/heads/playtest`）、イベント `label` とラベル名を設定する。Cloud の能力申告は Runner 単位なので、同じプロジェクト内で同名の自動プロファイルを公開する各 Runner に同じ許可を設定する。手動専用の名前への自動割当は ProfileRejected で終了する。そのブランチを pipeline の `source.trustedRef` に指定しておく。開発者が PR にラベルを付けると、Runner はイベント時の head SHA が現在の承認 ref から到達可能であることを確認し、その SHA を checkout する。force-push 等で到達不能になった場合はビルド前に終了する。[Cloud のトリガー設定](https://github.com/gua-project/gua-cloud/blob/main/docs/github-triggers.md)
+
+自動 Job では生成した EXE の SHA-256 を起動前に照合し、試行専用の Environment に `sha256-<hash>` を記録する。元の Environment と pipeline は次の Job でも再利用する。会員画面で元の Job の Attempt と Run ID、対象 SHA、起動種別 `automatic` を確認できる。手動 Job は同じプロファイルでも登録済みの固定 SHA と EXE ハッシュを使う。
 
 ## GitHub ソースの準備
 
@@ -178,21 +202,21 @@ Godot の Windows 用設定例。プロジェクトには同名の Windows Deskt
 }
 ```
 
-`custom` は `preset` を省き、`arguments` にローカルで承認した文字列配列を指定する。引数は一つずつそのまま渡す。作業ディレクトリは `projectDirectory`、標準入力は閉じる。コマンドは `GUA_BUILD_OUTPUT` に成果物を書き、必要な成果物の検証まで成功した場合に終了 0 を返すこと。バックグラウンドに子を残すコマンドは対象外。Godot 用 Provider は引数を固定し、終了 0 と新規出力の空でない `game.exe` を確認する。
+`custom` の `entryPoint` は出力先からの相対パス。単独実行の既定値は `game.exe`、パイプラインの既定値は `product`。ファイルが存在し、空でなく、リンクを経由せず SHA-256 を確認できることが必要。`custom` は `preset` を省き、`arguments` にローカルで承認した文字列配列を指定する。引数は一つずつそのまま渡す。作業ディレクトリは `projectDirectory`、標準入力は閉じる。コマンドは `GUA_BUILD_OUTPUT` に成果物を書き、必要な成果物の検証まで成功した場合に終了 0 を返すこと。バックグラウンドに子を残すコマンドは対象外。Godot 用 Provider は引数を固定し、終了 0 と新規出力の空でない `game.exe` を確認する。
 
-プロジェクトと状態ディレクトリは事前に作り、実行ファイルを含む3パスには絶対パスを使う。プロジェクトごとに専用の状態ディレクトリを共用し、ビルドを排他する。設定は毎回読み直すため、設定と実行ファイルは checkout 外のローカル管理者が承認した場所に置く。ビルドは実行ユーザーの環境と権限でプロジェクトのスクリプトも実行できる。信頼するソースを使用する。
+プロジェクトと、その外にある状態ディレクトリを事前に作り、実行ファイルを含む3パスには絶対パスを使う。プロジェクトごとに専用の状態ディレクトリを共用し、ビルドを排他する。設定は毎回読み直すため、設定と実行ファイルは checkout 外のローカル管理者が承認した場所に置く。ビルドは実行ユーザーの環境と権限でプロジェクトのスクリプトも実行できる。信頼するソースを使用する。
 
-各試行は状態ディレクトリ直下の別々の `<attempt>/output` に出力する。`custom` は設定ファイルの SHA-256 ごとに保持する `GUA_BUILD_CACHE` に中間生成物を置ける。再利用できるかはコマンドがソースやツールチェーンを照合して決める。Godot は checkout 内のエディタのインポートキャッシュを使う。どちらも毎回プロセスを起動する。
+QA が試行ごとに一時出力先を用意し、検証に成功すると `<attempt>/output` に確定する。`product.json` に出力先、起動対象、SHA-256、取得した場合は固定コミットを残す。`custom` は設定ファイルの SHA-256 ごとに保持する `GUA_BUILD_CACHE` に中間生成物を置ける。再利用できるかはコマンドがソースやツールチェーンを照合して決める。Godot は checkout 内のエディタのインポートキャッシュを使う。どちらも毎回プロセスを起動する。
 
 | 結果 | CLI 終了コード | 内容 |
 | --- | --- | --- |
 | BuildSucceeded | 0 | 出力を後続処理に渡せる |
-| BuildFailed | 2 | 子が非ゼロ終了、または Godot の出力が欠落 |
+| BuildFailed | 2 | 子が非ゼロ終了、出力欠落、成果物の検証失敗など |
 | BuildTimedOut | 2 | 設定した実行期限（1〜86400秒）に到達 |
 | BuildInterrupted | 4 | 取消・Ctrl+C |
 | InvalidBuildArguments / InvalidBuildConfig / BuildUnavailable | 2 | 不正な引数・設定、排他取得失敗、起動・入出力失敗など |
 
-JSON の `details.attempt` でログの場所を特定できる。子の終了を通常観測した場合は `details.processExit` に元の終了コードを残す。標準出力と標準エラーは各試行の `stdout.log`・`stderr.log` に先頭各1 MiBまで保存する。秘密値を含み得るため状態ディレクトリは実行ユーザー専用とする。失敗・中断時の出力は不完全な状態で調査用に残る。期限・取消時は実行中のプロセスツリーを停止する。ヘッドレス完了通知には既存の CliExit を使い、ログや出力はローカルに保持する。
+JSON の `details.attempt` でログの場所を特定できる。QA が通知したツール終了コードを取得できた場合は `details.processExit` に残す。標準出力と標準エラーは各試行の `stdout.log`・`stderr.log` に先頭各1 MiBまで保存する。秘密値を含み得るため状態ディレクトリは実行ユーザー専用とする。通常の失敗時に QA は一時出力を削除する。強制停止後に残った作業中のファイルは次回の入力にしない。期限・取消時は実行中のプロセスツリーを停止する。ヘッドレス完了通知には既存の CliExit を使い、ログや出力はローカルに保持する。
 
 初期対応は Windows x64 の Godot 4.7 stable（最小プロジェクトの release export と生成 EXE のヘッドレス起動）と Windows のカスタムコマンド。Unity Editor、他 OS での実ビルド、Cloud の実ジョブキューは未検証。
 
@@ -215,7 +239,7 @@ Windows または macOS から、起動済みの開発用ゲームの UI ツリ�
 端末ごとに固有の共有キーを発行し、CoreDevice UUID と接続先 URL の組に登録する。
 
 1. ゲームの Network モードを設定し、同じキーを Runner の `gua-playtest runtime-network store-key --profile <絶対パス>` に標準入力で渡す。キーは小文字の16進数64桁。Windows はパイプ入力を要求する。保存先は Windows 資格情報マネージャーまたは macOS キーチェーン。
-2. `gua-playtest runtime-network observe --profile <絶対パス> --json` を実行する。`RuntimeBuildObserved` は認証済み接続で取得した UI ツリーのビルド照合成功を表す。キーやツリーの内容は出力しない。
+2. `gua-playtest runtime-network observe --profile <絶対パス> --json` を実行する。`RuntimeBuildObserved` は QA が認証済み接続で UI ツリーの識別ノードを照合できたことを表す。UI ツリー全体の Gua スキーマ検証は Scenario 実行時に行う。キーやツリーの内容は出力しない。
 3. 再接続時は同じコマンドを実行する。新しい接続ごとにキーを照合する。タイムアウトは10秒。コマンドは端末予約を取得してから接続し、終了時に解放する。
 
 WSS は OS の証明書信頼とホスト名照合を使う。リダイレクトは拒否する。
@@ -239,7 +263,7 @@ gua-playtest deploy-ios --device qa-iphone --app /absolute/Game.app --bundle com
 
 Run の判定と保存状態はコマンドの最終 JSON と指定済みの結果ディレクトリの `result.json` で確認する。配置は署名を検証し、登録時に選んだ CoreDevice UUID にインストールして起動する。端末名は小文字英数字から始まる48文字以内で、以降は小文字英数字・ハイフン・アンダースコアが使える。
 
-IP、共有キー、ビルド、保存先を変更したら、同じ実機を選んで `gua-playtest device update qa-iphone --ios` を実行する。URL やビルドを変えるときは現在の Environment を残し、変更したコピーを別ファイルに保存して更新時に選ぶ。認証済み UI ツリーのビルドを照合した後に新しいキーをキーチェーンに保存し、端末名を新しい設定へ切り替える。登録・更新に失敗すると以前の設定とキーを保持する。Environment は実行ごとに読み直すので、以前のファイルもそのまま使える状態にしておく。
+IP、共有キー、ビルド、保存先を変更したら、同じ実機を選んで `gua-playtest device update qa-iphone --ios` を実行する。URL やビルドを変えるときは現在の Environment を残し、変更したコピーを別ファイルに保存して更新時に選ぶ。別の鍵参照と保存先設定を用意し、QA が認証済み UI ツリーのビルドを照合した後に、端末名を新しい設定へ切り替える。登録・更新に失敗すると以前の設定とキーを保持する。Environment は実行ごとに読み直すので、以前のファイルもそのまま使える状態にしておく。
 
 | 診断 | 確認する箇所 |
 | --- | --- |
@@ -298,9 +322,9 @@ Windows の build-test プロファイル例。パスと期待ハッシュは自
 
 `buildConfig` は [build の設定](#ゲームのビルド)。`product` はその試行の GUA_BUILD_OUTPUT 配下の相対パス。Windows の実行ファイル・作業ディレクトリはパイプラインが供給し、既存の Run が Environment と EXE のハッシュを照合する。テスト対象は observe-run、click-run、fixed-click-run、scripted-explore-run、replay-run。利用できる OS と必要な引数は各コマンドに従う。
 
-ビルド前に GitHub のソースを取得するには `source` に `repository`、`trustedRef`、`sha`、`root` を指定する。[source-prepare](#github-ソースの準備) と同じ検証を使い、一意な checkout をビルドの作業ディレクトリに渡す。既存のローカルプロジェクトを使う場合は source を省略する。checkout、ビルドログ、出力は調査用に保持する。これらのディレクトリと設定は実行ユーザーだけが変更できる場所に置く。
+ビルド前に GitHub のソースを取得するには `source` に `repository`、`trustedRef`、`sha`、`root` を指定する。QA の `GitBuild` が承認 ref からの到達性を確認し、その SHA の一時 checkout をビルドに渡す。通常終了時に checkout は削除し、ビルドログと確定した出力は保持する。checkout 自体を保管する用途には [source-prepare](#github-ソースの準備) を使う。既存のローカルプロジェクトを使う場合は source を省略する。これらのディレクトリと設定は実行ユーザーだけが変更できる場所に置く。
 
-iOS は macOS 上の custom ビルドで `product` に署名済み .app を指定し、`ios` に `device`（CoreDevice UUID）と `bundle`（Bundle ID）を指定する。run は observe-run、click-run または replay-run に [--network-profile](#起動済みゲームの-scenario-と-replay) を渡す。接続プロファイルと配置先の UUID を照合し、同じ準備処理が端末予約・インストール・起動・認証・ビルド照合・解放を所有する。端末のアプリは起動したままにする。Android は対象外。
+iOS は macOS 上の custom ビルドで `product` に署名済み .app、ビルド設定の `entryPoint` にその直下の署名対象実行ファイル（例 `Game.app/Game`）を指定し、`ios` に `device`（CoreDevice UUID）と `bundle`（Bundle ID）を指定する。run は observe-run、click-run または replay-run に [--network-profile](#起動済みゲームの-scenario-と-replay) を渡す。接続プロファイルと配置先の UUID を照合し、同じ準備処理が端末予約・インストール・起動・認証・ビルド照合・解放を所有する。端末のアプリは起動したままにする。Android は対象外。
 
 Source、Build、生成物確認、配置で失敗したら後続の工程を停止する。Ctrl+C またはリース失効を実行中の工程に伝え、所有したプロセスと接続の終了処理を待つ。付属ツールの期限・不確実な端末解放・Run 結果の優先順位は各 Provider の契約に従う。Run 開始後は既存 CLI と同じ合否・終了コード・保存場所を返す。
 
@@ -308,7 +332,7 @@ Source、Build、生成物確認、配置で失敗したら後続の工程を停
 
 ### Cloud への結果送信と再送（Windows）
 
-パイプライン設定の `cloudPolicy` に次のローカル JSON ファイルの絶対パスを指定する。`uploadProvider` との併用はできない。送信先プロジェクトの登録資格情報を、同じ Windows ユーザーの `cloud-auth store` に保存する。token 交換で返る Runner ID を `runnerId` と照合する。
+パイプライン設定の `cloudPolicy` に次のローカル JSON ファイルの絶対パスを指定する。`uploadProvider` との併用はできない。送信先プロジェクトの登録資格情報は、同じ Windows ユーザーで `gua-qa cloud-auth store` を使って保存する。token 交換で返る Runner ID を `runnerId` と照合する。
 
 ~~~json
 {
@@ -326,14 +350,14 @@ Source、Build、生成物確認、配置で失敗したら後続の工程を停
 }
 ~~~
 
-実行に使う公開可能な build・Scenario・版の識別子を明示する。Windows EXE の buildId は `sha256-<固定した実行ファイルのハッシュ>`。単独送信では設定の trigger、会員画面の手動 Job では manual を使用する。設定・保存先は実行ユーザーが管理する私有ディレクトリに置き、同じ登録には同じ stateDirectory を使う。
+実行に使う公開可能な build・Scenario・版の識別子を明示する。Windows EXE の buildId は `sha256-<固定した実行ファイルのハッシュ>`。単独送信では設定の trigger、手動 Job では manual、自動 Job では automatic を使用する。設定・保存先は実行ユーザーが管理する私有ディレクトリに置き、同じ登録には同じ stateDirectory を使う。
 
 ~~~powershell
 gua-playtest pipeline --config C:\Runner\pipeline.json --upload --json
 gua-playtest cloud-flush --config C:\Runner\cloud.json --watch
 ~~~
 
-`--upload` と `enabled: true` の両方で送信を有効にする。Run 開始時の identity、Dashboard の保存済み Run と result、CLI の終了コード・結果が一致した場合だけ結果サマリーを送る。送信対象は Run ID、許可した識別子・端末・起動理由、Scenario／環境の SHA-256、接続状態、一次結果と後処理完了状態。単独送信の commitSha と report は null。Cloud の Run API に生ログ・画像・Trace・Recording・HTML・接続 URL・証明書・LAN キーを渡さない。API の契約は [外部 Run 登録](https://github.com/gua-project/gua-cloud/blob/main/docs/external-runs.md) を参照。
+`--upload` と `enabled: true` の両方で送信を有効にする。Run 開始時の identity、Dashboard の保存済み Run と result、CLI の終了コード・結果が一致した場合だけ結果サマリーを送る。送信対象は Run ID、許可した識別子・端末・起動理由、Scenario／環境の SHA-256、接続状態、一次結果と後処理完了状態。単独送信の commitSha と report は null。Cloud の Run API にゲーム本体・ソース・生ログ・画像・Trace・Recording・HTML・接続 URL・証明書・LAN キーを渡さない。API の契約は [外部 Run 登録](https://github.com/gua-project/gua-cloud/blob/main/docs/external-runs.md) を参照。
 
 各 Run を送信前にディスクへ書き、SHA-256 を検査してから、OS の証明書検証を使う HTTPS で送る。応答喪失後も同じ宛先・Run ID・同一バイトを送り、Cloud が同じ ID を 200／201 で確認した後にキューから消す。`--watch` は2秒ごとに設定を読み直し、再送期限に達した項目を処理する。サービス再起動後も同じ設定で再開できる。単発で処理するには `--watch` を省く。最初の失敗から2秒、4秒と待ち時間を延ばし、上限は5分。停止中のキューを再開するには watcher を起動する。`enabled: false` は保存済みキューを保持して watcher を終了する。設定の送信先・Runner・公開範囲を変更すると別キューになり、以前の結果は元の設定でのみ再送する。
 

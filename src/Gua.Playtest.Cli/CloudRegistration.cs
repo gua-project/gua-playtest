@@ -1,10 +1,7 @@
-using System.Net;
-using System.Net.Http.Headers;
-using System.Text.Json;
-
 namespace Gua.Playtest.Cli;
 
-// Cloud keeps one live grant per registration. Hold the cross-process lock through the response.
+// These locks coordinate local profile publication and standalone outbox delivery.
+// RunnerCloudClient owns the separate token exchange lock.
 internal static class CloudRegistration
 {
     static FileStream OpenLock(string target, string purpose)
@@ -18,10 +15,10 @@ internal static class CloudRegistration
     internal static FileStream? TryLock(string target, string purpose)
     {
         try { return OpenLock(target, purpose); }
-        catch (IOException e) when ((e.HResult & 0xffff) is 32 or 33) { return null; }
+        catch (IOException e) when ((e.HResult & 0xffff) is 32 or 33 || !OperatingSystem.IsWindows() && (e.HResult & 0xffff) is 11 or 35) { return null; }
     }
 
-    internal static async Task<FileStream> LockAsync(string target, CancellationToken ct, string purpose = ".token")
+    internal static async Task<FileStream> LockAsync(string target, CancellationToken ct, string purpose)
     {
         while (true)
         {
@@ -29,21 +26,5 @@ internal static class CloudRegistration
             if (TryLock(target, purpose) is { } owner) return owner;
             await Task.Delay(50, ct);
         }
-    }
-
-    internal static async Task<(string Runner, string Access)> ExchangeAsync(HttpClient client, Uri root,
-        string scope, Func<string> credential, CancellationToken ct)
-    {
-        using var exchange = new HttpRequestMessage(HttpMethod.Post, new Uri(root, "token?scope=" + scope));
-        exchange.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential());
-        using var response = await client.SendAsync(exchange, ct);
-        response.EnsureSuccessStatusCode();
-        if (response.StatusCode != HttpStatusCode.OK) throw new InvalidDataException();
-        using var grant = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
-        var runner = grant.RootElement.GetProperty("id").GetString();
-        var access = grant.RootElement.GetProperty("accessToken").GetString();
-        if (string.IsNullOrWhiteSpace(runner) || string.IsNullOrWhiteSpace(access)
-            || grant.RootElement.GetProperty("scope").GetString() != scope) throw new InvalidDataException();
-        return (runner, access);
     }
 }

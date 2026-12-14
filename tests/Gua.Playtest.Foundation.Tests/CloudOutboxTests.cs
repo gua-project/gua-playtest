@@ -1,3 +1,4 @@
+using Gua.Cloud.Client;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -12,7 +13,7 @@ public sealed class CloudOutboxTests : IDisposable
 {
     private readonly string root = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N"))).FullName;
     private readonly string id = Guid.NewGuid().ToString("N");
-    private CloudDeliveryPolicy Policy => new(true, "https://cloud.example", "project", "runner", root,
+    private CloudDeliveryPolicy Policy => new(true, "https://cloud.example", "outbox", "runner", root,
         "lab", "Windows", "manual", "build", "shop", "v1");
     private string PolicyPath => Path.Combine(root, "policy.json");
     private void Configure(CloudDeliveryPolicy policy) =>
@@ -38,13 +39,13 @@ public sealed class CloudOutboxTests : IDisposable
             Assert.Equal("https", request.RequestUri!.Scheme);
             if (Offline) throw new HttpRequestException();
             await Task.Delay(Latency, token);
-            if (request.RequestUri.PathAndQuery == "/api/v1/projects/project/runner/token?scope=runs:write")
+            if (request.RequestUri.PathAndQuery == "/api/v1/projects/outbox/runner/token?scope=runs:write")
             {
                 Assert.Equal("credential", request.Headers.Authorization?.Parameter);
                 OnExchange?.Invoke();
-                return Reply(HttpStatusCode.OK, new { id = "runner", scope = "runs:write", accessToken = "short-lived" });
+                return CloudClientFixture.Grant("runs:write");
             }
-            Assert.Equal("/api/v1/projects/project/runner/runs", request.RequestUri.AbsolutePath);
+            Assert.Equal("/api/v1/projects/outbox/runner/runs", request.RequestUri.AbsolutePath);
             Assert.Equal("short-lived", request.Headers.Authorization?.Parameter);
             Requests.Add(await request.Content!.ReadAsByteArrayAsync(token));
             if (LoseReply) { LoseReply = false; throw new HttpRequestException(); }
@@ -58,11 +59,11 @@ public sealed class CloudOutboxTests : IDisposable
     public async Task StandaloneDeliveryWaitsForActiveAttemptAndRetainsPerRequestTimeouts()
     {
         Configure(Policy);
-        CloudCredentialCommand.TryTarget(Policy.Origin, Policy.Project, out var target);
+        var target = new RunnerEndpoint(Policy.Origin, Policy.Project).CredentialTarget;
         using var service = new Service(id) { Offline = false, LoseReply = false, Latency = TimeSpan.FromSeconds(4.2) };
-        using var client = new HttpClient(service) { Timeout = TimeSpan.FromSeconds(10) };
-        var box = new CloudOutbox(Policy, PolicyPath, client, () => "credential", TimeProvider.System);
-        box.Enqueue(id, JsonSerializer.SerializeToUtf8Bytes(new { runId = id }));
+        using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
+        var box = new CloudOutbox(Policy, PolicyPath, client, TimeProvider.System);
+        box.Enqueue(id, CloudClientFixture.Summary(id, Policy));
         using (await CloudRegistration.LockAsync(target, default, ".attempt"))
         {
             Assert.False(await box.FlushAsync(default));
@@ -78,7 +79,7 @@ public sealed class CloudOutboxTests : IDisposable
     [InlineData(11, 11)]
     public async Task AttemptProjectionFailurePreservesGameExit(int runExit, int expectedExit)
     {
-        var attempt = new HeadlessRunner.Attempt("registration", Policy.RunnerId);
+        var attempt = new HeadlessRunner.Attempt("registration", Policy.RunnerId, new(new("job", "attempt", "profile"), id));
         var start = new RunStartIdentity(id, new("different-scenario", "v1", new string('a', 64), Policy.BuildId,
             new string('b', 64)), new string('c', 64));
         var run = JsonSerializer.Serialize(new { details = new { runId = id, connection = "ready" } });
@@ -95,7 +96,7 @@ public sealed class CloudOutboxTests : IDisposable
         using var expected = new StringWriter();
         var expectedExit = await CliApplication.ExecuteAsync(["observe-run", "--json"], expected, TextWriter.Null, default);
         using var output = new StringWriter();
-        var attempt = new HeadlessRunner.Attempt("unused", Policy.RunnerId);
+        var attempt = new HeadlessRunner.Attempt("unused", Policy.RunnerId, new(new("job", "attempt", "profile"), id));
         Assert.Equal(expectedExit, await PipelineCommand.ExecuteAsync(["pipeline", "--config", pipeline, "--upload"], output,
             TextWriter.Null, true, default, attempt));
         Assert.Equal(expected.ToString(), output.ToString());
@@ -107,10 +108,10 @@ public sealed class CloudOutboxTests : IDisposable
     {
         var clock = new Clock();
         using var service = new Service(id);
-        using var client = new HttpClient(service);
+        using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
         Configure(Policy);
-        CloudOutbox Open() => new(Policy, PolicyPath, client, () => "credential", clock);
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { runId = id });
+        CloudOutbox Open() => new(Policy, PolicyPath, client, clock);
+        var bytes = CloudClientFixture.Summary(id, Policy);
         Open().Enqueue(id, bytes);
         Assert.False(await Open().FlushAsync(default));
         service.Offline = false;
@@ -127,14 +128,40 @@ public sealed class CloudOutboxTests : IDisposable
         Assert.Empty(Directory.GetFiles(Policy.DirectoryPath, "*.pending"));
     }
 
+    [Theory]
+    [InlineData("game")]
+    [InlineData("connection")]
+    [InlineData("device")]
+    [InlineData("result")]
+    [InlineData("report")]
+    [InlineData("exit")]
+    [InlineData("version")]
+    public async Task EvenChecksumValidOutboxDataCannotUploadLocalFilesOrDifferentIdentities(string field)
+    {
+        Configure(Policy);
+        using var service = new Service(id) { Offline = false };
+        using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
+        var box = new CloudOutbox(Policy, PolicyPath, client, TimeProvider.System);
+        var body = System.Text.Json.Nodes.JsonNode.Parse(CloudClientFixture.Summary(id, Policy))!;
+        if (field == "device") body[field]!["os"] = "iOS";
+        else if (field == "result") body[field]!["runId"] = Guid.NewGuid().ToString("N");
+        else if (field == "exit") body["cli"]!["exitCode"] = 10;
+        else if (field == "version") body["schemaVersion"] = "1";
+        else body[field] = "C:/Private/game.exe";
+        box.Enqueue(id, JsonSerializer.SerializeToUtf8Bytes(body));
+        Assert.False(await box.FlushAsync(default));
+        Assert.Equal(0, service.Calls);
+        Assert.Empty(service.Requests);
+    }
+
     [Fact]
     public async Task Disabled_and_corrupt_receipts_issue_no_requests()
     {
         using var service = new Service(id);
-        using var client = new HttpClient(service);
+        using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
         Configure(Policy);
-        var box = new CloudOutbox(Policy, PolicyPath, client, () => "credential", TimeProvider.System);
-        box.Enqueue(id, JsonSerializer.SerializeToUtf8Bytes(new { runId = id }));
+        var box = new CloudOutbox(Policy, PolicyPath, client, TimeProvider.System);
+        box.Enqueue(id, CloudClientFixture.Summary(id, Policy));
         var file = Assert.Single(Directory.GetFiles(Policy.DirectoryPath, "*.pending"));
         var disabled = Policy with { Enabled = false };
         var config = Path.Combine(root, "disabled.json");
@@ -156,18 +183,24 @@ public sealed class CloudOutboxTests : IDisposable
     [InlineData(true)]
     public async Task Permission_is_rechecked_before_each_request(bool duringExchange)
     {
+        // Windows is the only platform on which the product enables Cloud delivery.
+        if (duringExchange && !OperatingSystem.IsWindows()) return;
         Configure(Policy);
         using var service = new Service(id) { Offline = false };
-        using var client = new HttpClient(service);
-        var box = new CloudOutbox(Policy, PolicyPath, client, () => "credential", TimeProvider.System);
+        using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
+        var box = new CloudOutbox(Policy, PolicyPath, client, TimeProvider.System);
         foreach (var runId in new[] { id, Guid.NewGuid().ToString("N") })
-            box.Enqueue(runId, JsonSerializer.SerializeToUtf8Bytes(new { runId }));
+            box.Enqueue(runId, CloudClientFixture.Summary(runId, Policy));
         void Disable() => Configure(Policy with { Enabled = false });
-        if (duringExchange) service.OnExchange = Disable;
+        if (duringExchange) service.OnExchange = () =>
+        {
+            Assert.Throws<IOException>(Disable);
+            throw new HttpRequestException();
+        };
         else Disable();
         Assert.False(await box.FlushAsync(default));
         Assert.Empty(service.Requests);
-        Assert.Equal(duringExchange ? 1 : 0, service.Calls);
+        Assert.Equal(duringExchange ? 2 : 0, service.Calls);
         Assert.Equal(2, Directory.GetFiles(Policy.DirectoryPath, "*.pending").Length);
     }
 

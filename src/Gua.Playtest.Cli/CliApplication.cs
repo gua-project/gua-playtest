@@ -40,6 +40,9 @@ public static class CliApplication
         return ExecuteCoreAsync(args, output, diagnostics, admission, cancellationToken, includeTimingDiagnostics);
     }
 
+    internal static Task<int> ExecuteForAttemptAsync(string[] args, string runId, CancellationToken token)
+        => ExecuteCoreAsync(args, TextWriter.Null, TextWriter.Null, null, token, attemptRunId: runId);
+
     private static async Task<int> DeployIosAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken token)
     {
         string code;
@@ -54,8 +57,10 @@ public static class CliApplication
             timeout.CancelAfter(TimeSpan.FromMinutes(5));
             try
             {
-                if (!Guid.TryParseExact(id, "D", out device)) device = IosDeviceRegistry.Local.Load(id).Device;
-                await new Runner.Preparation.IosDeviceDeployment(device, app, bundle).DeployAsync(timeout.Token);
+                var deployment = Guid.TryParseExact(id, "D", out device)
+                    ? new Runner.Preparation.IosDeviceDeployment(device, app, bundle)
+                    : IosProductInstaller.Create(IosDeviceRegistry.Local.Load(id).Profile.Runtime, app, bundle);
+                await deployment.DeployAsync(timeout.Token);
                 return await CommandOutput.WriteAsync(output, diagnostics, json, "CommandSucceeded", "DeviceAppLaunched", 0);
             }
             catch (OperationCanceledException) { code = token.IsCancellationRequested ? "Cancelled" : "DeploymentTimeout"; exit = token.IsCancellationRequested ? 4 : 2; }
@@ -70,7 +75,8 @@ public static class CliApplication
     }
 
     static async Task<int> ExecuteCoreAsync(string[] args, TextWriter output, TextWriter diagnostics,
-        Func<RunStartIdentity, CancellationToken, bool>? admission, CancellationToken cancellationToken, bool includeTimingDiagnostics = true)
+        Func<RunStartIdentity, CancellationToken, bool>? admission, CancellationToken cancellationToken, bool includeTimingDiagnostics = true,
+        string? attemptRunId = null)
     {
         var json = args.Contains("--json", StringComparer.Ordinal);
         if (args.Count(x => x == "--json") > 1) return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "DuplicateJsonOption", 2);
@@ -88,9 +94,9 @@ public static class CliApplication
             help += "\ngua-playtest cloud-flush --config <absolute-cloud-policy> [--watch]";
             help += "\ngua-playtest build --config <local-json>";
             help += "\ngua-playtest source-prepare --repository <github-https-url.git> --trusted-ref <full-ref> --sha <commit> --root <private-directory> --checkout <name>";
-            help += "\ngua-playtest profile add <name> --pipeline <absolute-local-json> --origin <https-origin> --project <id> --device <id>";
+            help += "\ngua-playtest profile add <name> --pipeline <absolute-local-json> --origin <https-origin> --project <id> --device <id> [--github-source]";
             help += "\ngua-playtest headless [--connect --origin <https-origin> --project <id> --profiles <json> --state <private-directory>]";
-            help += "\ngua-playtest cloud-auth store|forget --origin <https-origin> --project <id> (Windows; store reads a stdin pipe)";
+            help += "\ngua-playtest cloud-auth forget --origin <https-origin> --project <id> (Windows)";
             help += "\ngua-playtest observe-run --scenario <file> --environment <file> --executable <game.exe> --executable-sha256 <hash> --working-directory <dir> --output-root <private-dir> --allow-root <root> (Windows, observation-only; see docs/observation-runtime.md)";
             help += "\ngua-playtest click-run (same launch options as observe-run) --target-id <explicit-ui-id> (one guarded UI click; see docs/single-ui-runtime.md)";
             help += "\ngua-playtest fixed-click-run (Windows Player launch options) --target-id <id> ... (ordered guarded clicks; see docs/guild-herb.md)";
@@ -119,8 +125,7 @@ public static class CliApplication
         if (args.FirstOrDefault() == "headless")
             return await HeadlessRunner.CommandAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "cloud-auth")
-            return await CloudCredentialCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken,
-                CloudCredentialCommand.ReadStandardInputAsync);
+            return await CloudCredentialCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args is ["--version"])
         {
             await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "VersionShown", version = "0.1.0-dev", guaVersion = PackageCompatibility.PackageVersion }) : $"0.1.0-dev (Gua packages {PackageCompatibility.PackageVersion})");
@@ -129,15 +134,15 @@ public static class CliApplication
         if (args.FirstOrDefault() == "dashboard")
             return await DashboardCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "observe-run")
-            return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics);
+            return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics, attemptRunId: attemptRunId);
         if (args.FirstOrDefault() == "fixed-click-run")
-            return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics, sequence: true);
+            return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics, sequence: true, attemptRunId: attemptRunId);
         if (args.FirstOrDefault() == "click-run")
-            return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, singleClick: true, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics);
+            return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, singleClick: true, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics, attemptRunId: attemptRunId);
         if (args.FirstOrDefault() == "scripted-explore-run")
-            return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, scriptedExplore: true, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics);
-          if (args.FirstOrDefault() == "replay-run")
-              return await ReplayRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, admission, includeTimingDiagnostics);
+            return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, scriptedExplore: true, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics, attemptRunId: attemptRunId);
+        if (args.FirstOrDefault() == "replay-run")
+            return await ReplayRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, admission, includeTimingDiagnostics, attemptRunId: attemptRunId);
         if (args.FirstOrDefault() is "plan" or "report" or "explore" or "replay")
             return await OfflineCommands.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         ValidationResult result;

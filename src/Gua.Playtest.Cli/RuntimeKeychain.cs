@@ -1,4 +1,7 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using Gua.Execution;
+using Gua.Playtest.GuaIntegration;
 
 namespace Gua.Playtest.Cli;
 
@@ -9,18 +12,14 @@ internal static class RuntimeKeychain
     private const int DuplicateItem = -25299;
 
     // Both service and derived account contain ASCII only.
-    internal static byte[] Read(string account)
+    internal static async Task<byte[]> ReadAsync(string account, CancellationToken token)
     {
-        if (SecKeychainFindGenericPassword(IntPtr.Zero, Service.Length, Service, account.Length, account,
-            out var size, out var data, IntPtr.Zero) != 0) throw new InvalidDataException("RuntimeKeyUnavailable");
-        try
-        {
-            if (size != 64) throw new InvalidDataException("InvalidRuntimeKey");
-            var key = new byte[size];
-            Marshal.Copy(data, key, 0, size);
-            return key;
-        }
-        finally { SecKeychainItemFreeContent(IntPtr.Zero, data); }
+        byte[] key;
+        try { key = await new MacRuntimeKeyStore().ReadAsync(account, token); }
+        catch (InvalidDataException error) { throw new InvalidDataException("InvalidRuntimeKey", error); }
+        if (RuntimeNetworkObservation.ValidKey(key)) return key;
+        CryptographicOperations.ZeroMemory(key);
+        throw new InvalidDataException("InvalidRuntimeKey");
     }
 
     internal static bool Store(string account, byte[] key, int size)
@@ -58,14 +57,9 @@ internal static class RuntimeKeychain
         return total;
     }
 
-    [DllImport(Security)]
-    private static extern int SecKeychainFindGenericPassword(IntPtr keychain, int serviceLength, string service,
-        int accountLength, string account, out int size, out IntPtr data, IntPtr item);
     [DllImport(Security, EntryPoint = "SecKeychainFindGenericPassword")]
     private static extern int FindItem(IntPtr keychain, int serviceLength, string service,
         int accountLength, string account, IntPtr size, IntPtr data, out IntPtr item);
-    [DllImport(Security)]
-    private static extern int SecKeychainItemFreeContent(IntPtr attributes, IntPtr data);
     [DllImport(Security)]
     private static extern int SecKeychainAddGenericPassword(IntPtr keychain, int serviceLength, string service,
         int accountLength, string account, int size, byte[] key, IntPtr item);

@@ -8,6 +8,11 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Gua.Cloud.Client" Version="[1.0.0]" />
+    <PackageReference Include="Gua.Execution" Version="[1.0.0]" />
+    <PackageReference Include="Gua.Execution.Cloud" Version="[1.0.0]" />
+    <PackageReference Include="Gua.Execution.Custom" Version="[1.0.0]" />
+    <PackageReference Include="Gua.Execution.Godot" Version="[1.0.0]" />
     <EmbeddedResource Include="DashboardAssets/*" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../Gua.Playtest.Runner/Gua.Playtest.Runner.csproj" />
