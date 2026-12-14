@@ -32,15 +32,29 @@
 
 QA のワーカーはアダプターが戻った時点で終了結果を保存する。Playtest は送信直前に `playtest-upload.json` を確定し、結果を送信中にプロセスが終了した場合に備える。再起動時には同じ Runner、Job、Attempt、Run、終了コード、内容を照合する。元のリースを確認できた場合にだけ送信を再開する。送信済みなら完了通知を再試行する。自動 Job に Visual の基準情報が同封されても、Playtest の操作を再実行する権限には使わない。QA が Visual 比較の再試行を認める Job には `.playtest` ファイルを残し、別 Attempt での起動を拒否する。
 
-単独実行の outbox と v1 のサマリーは [#92](https://github.com/gua-project/gua-playtest/issues/92) の範囲で扱う。Cloud にゲーム本体、ソース、Trace、Recording、生ログを送らない。
+## Playtest の結果を QA から参照する
+
+[#92](https://github.com/gua-project/gua-playtest/issues/92) では [QA #11](https://github.com/gua-project/gua-qa/issues/11) のアダプター形式に合わせ、[保存済みの4文書を参照する一覧](artifacts.md#qa-用の成果物一覧) を出力する。Goal、Scenario、Game State の観測、Action、判定、Replay は Playtest が扱い、Trace と Recording の形式は Gua が所有する。QA は参照の検証、共通 Envelope と転送状態の保存を担う。
+
+| 既存計画 | Playtest に残す処理 |
+| --- | --- |
+| [#9](https://github.com/gua-project/gua-playtest/issues/9) | Preparing からの記録、設定と入力のハッシュ、一次結果、後処理、Trace・Recording の保存状態を保持する。共通一覧から元の文書を辿れるようにする |
+| [#15](https://github.com/gua-project/gua-playtest/issues/15) | CLI の終了コード、Replay の試行保存、Gua Viewer への導線、送信同意と v1 サマリーの検証を維持する |
+| [#26](https://github.com/gua-project/gua-playtest/issues/26) | 登録 Scenario、定義版、ビルドごとの履歴と未実行を引き続き Dashboard で判定する。旧 Run に一覧がなくても読める |
+
+QA 1.0.0 の [公開パッケージ一覧](https://github.com/gua-project/gua-qa/blob/gua-qa-v1.0.0/scripts/phase1-packages.txt) に独立した Gua.Reporting はない。QA CLI 同梱の [LocalReport](https://github.com/gua-project/gua-qa/blob/gua-qa-v1.0.0/src/Gua.Reporting/LocalReport.cs) で一覧を読み取れる。QA CLI の ProfileTest も独自の result.json を作るため、同じディレクトリに両製品の結果を書かせない。
+
+[QA #16](https://github.com/gua-project/gua-qa/issues/16) の正式な起動・Cloud 連携は別途扱う。初回 UI/Visual 公開の前提にはしない。現行の ArtifactOutbox は明示承認した添付用で、QaRunOutbox は QA CLI 内部用。Playtest の v1 を同じ登録・同意・再送条件で扱える共通 API が公開された段階で、旧キューの再起動・重複送信試験とともに切り替える。それまでは単独実行の未送信データを CloudOutbox が保持し、送信は既存の Gua.Cloud.Client に委ねる。成果物一覧、ゲーム本体、ソース、Trace、Recording、生ログは Cloud に送らない。
 
 ## 回帰確認
 
 - [Windows のローカル Worker 試験](cloud-attempt-integration.md) では旧版と QA からの保存、手動 Job、応答喪失後の再起動、署名付きテストイベントによる自動 Job を確認する。
 - [qa-sample-replay.ps1](../scripts/qa-sample-replay.ps1) は既存の [Godot サンプル](https://github.com/link1345/gua-sample-godot) を新しいディレクトリへコピーし、Gua 1.4.1 の Windows プラグインと組み合わせる。`PluginDirectory` は配布 zip を展開して `addons` があるディレクトリを指定する。開始ボタンを押した後の読み込み表示を Goal とし、公式 Recording から別 Run で候補を試行する。両方の終了とプロセス解放を確認する。Plan は採用しない。
 
+`-QaReportingDll` に信頼する QA CLI 1.0.0 同梱の DLL を指定すると、PowerShell 7.6 以降で両 Run のコピーを読み、1 バイト改変時の拒否、復元後の Envelope と LocalOnly の保存も検証する。端末 UUID は試験用。Godot はコンソールラッパーを避け、本体を指定する。
+
 ```powershell
-./scripts/qa-sample-replay.ps1 -Cli (Get-Command gua-playtest).Source -Godot C:\Tools\Godot\Godot.exe -Sample C:\src\gua-sample-godot -PluginDirectory C:\Tools\gua-godot-1.4.1
+./scripts/qa-sample-replay.ps1 -Cli (Get-Command gua-playtest).Source -Godot C:\Tools\Godot\Godot.exe -Sample C:\src\gua-sample-godot -PluginDirectory C:\Tools\gua-godot-1.4.1 -QaReportingDll C:\Tools\qa\Gua.Reporting.dll
 ```
 
 Windows の検証から Mac の署名検証、キーチェーンや iPhone 実機の配置成功は判定できない。[端末の実行手順](cli.md#ios-実機を名前で登録するmac) で別途確認する。

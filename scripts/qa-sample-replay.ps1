@@ -5,13 +5,15 @@ param(
     [Parameter(Mandatory)][string]$Godot,
     [Parameter(Mandatory)][string]$Sample,
     [Parameter(Mandatory)][string]$PluginDirectory,
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [string]$QaReportingDll
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Windows required' }
 $repo = Split-Path $PSScriptRoot -Parent
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $repo ('artifacts/qa-sample-' + [guid]::NewGuid().ToString('N')) }
 $root = [IO.Path]::GetFullPath($OutputDirectory)
+if ($QaReportingDll) { Add-Type -LiteralPath $QaReportingDll }
 if (Test-Path -LiteralPath $root) { throw 'Use a new output directory' }
 $game = (New-Item -ItemType Directory -Path (Join-Path $root 'game')).FullName
 $Cli = (Resolve-Path -LiteralPath $Cli).Path
@@ -61,6 +63,43 @@ function Invoke-SampleCommand([string]$Name, [string[]]$Command) {
     if ($exit) { throw "$Name failed with exit $exit, $($response.code). See $root" }
     return $response
 }
+function Test-SampleReport($Info, [string]$Name) {
+    if ($Info.qaManifest -ne 'Saved') { throw "$Name missing QA manifest" }
+    $path = $Info.artifactDirectory
+    $run = Get-Content -Raw -LiteralPath (Join-Path $path 'run.json') | ConvertFrom-Json
+    $scenarioCopy = $run.inputs | Where-Object name -eq 'scenario'
+    if ($scenarioCopy.document.scenarioId -ne 'sample.godot.start' -or !$scenarioCopy.document.goal) {
+        throw "$Name lost Scenario or Goal"
+    }
+    if ($Name -eq 'trial' -and ('plan' -notin $run.inputs.name -or 'recording-input' -notin $run.inputs.name)) {
+        throw 'Replay lost its inputs'
+    }
+    if (!$QaReportingDll) { return }
+    # Exercise the shipped QA reader in a disposable copy, including a same-size mutation.
+    $report = [Gua.Reporting.LocalReport]::new((Join-Path $root 'qa-check'), $Info.runId)
+    foreach ($file in 'artifacts.json','run.json','primary.json','completion.json','result.json') {
+        Copy-Item -LiteralPath (Join-Path $path $file) -Destination $report.DirectoryPath
+    }
+    $refs = $report.ReadAdapterArtifactsAsync().GetAwaiter().GetResult()
+    if (($refs.Path -join ',') -cne 'run.json,primary.json,completion.json,result.json') { throw 'Incomplete references' }
+    $envInfo = [Gua.Reporting.ReportEnvironment]::new('sample', [guid]::NewGuid(), 'Windows', $hash)
+    $result = Get-Content -Raw -LiteralPath (Join-Path $path 'result.json') | ConvertFrom-Json
+    $envelope = [Gua.Reporting.ReportEnvelope]::new($Info.runId, 'playtest', $envInfo, $null,
+        $run.startedAt, $result.finishedAt, 'passed', 0, $refs, $null, $null, $null, $null)
+    $primary = Join-Path $report.DirectoryPath 'primary.json'
+    $bytes = [IO.File]::ReadAllBytes($primary)
+    $bytes[0] = $bytes[0] -bxor 1
+    [IO.File]::WriteAllBytes($primary, $bytes)
+    try {
+        $null = $report.SaveAsync($envelope).GetAwaiter().GetResult()
+        throw 'QA accepted changed evidence'
+    } catch {
+        if ($_.Exception.GetBaseException().Message -ne 'Artifact content does not match its reference.') { throw }
+    }
+    Copy-Item -LiteralPath (Join-Path $path 'primary.json') -Destination $primary -Force
+    $null = $report.SaveAsync($envelope).GetAwaiter().GetResult()
+    $null = $report.SaveTransferAsync([Gua.Reporting.TransferStatus]::LocalOnly).GetAwaiter().GetResult()
+}
 function Invoke-SampleRun([string]$Name, [string[]]$Command) {
     $save = (New-Item -ItemType Directory -Path (Join-Path $root "$Name-save")).FullName
     $runs = (New-Item -ItemType Directory -Path (Join-Path $root "$Name-runs")).FullName
@@ -72,6 +111,7 @@ function Invoke-SampleRun([string]$Name, [string[]]$Command) {
         throw "$Name did not confirm the Goal and cleanup"
     }
     if (Get-Process -Id $info.ownedProcessId -ErrorAction SilentlyContinue) { throw "$Name left the game running" }
+    Test-SampleReport $info $Name
     return $info
 }
 $click = Invoke-SampleRun 'click' @('click-run', '--scenario', $scenarioPath, '--target-id', 'start')

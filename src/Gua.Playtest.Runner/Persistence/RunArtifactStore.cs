@@ -26,9 +26,35 @@ public sealed class RunArtifactStore
     private bool completedSuccessfully;
     private Gua.Playtest.Runner.Replay.ReplayOutcome? certifiedReplay;
     private bool replayBound;
-    private readonly Dictionary<string, string> publishedHashes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (int Bytes, string Sha256)> published = new(StringComparer.Ordinal);
     internal bool MatchesPublishedSummary(string name, byte[] bytes)
-        => publishedHashes.TryGetValue(name, out var expected) && expected == Hash(bytes);
+        => published.TryGetValue(name, out var expected) && expected == (bytes.Length, Hash(bytes));
+
+    // Gua.Reporting.LocalReport.ReadAdapterArtifactsAsync consumes this manifest.
+    // Only describe bytes we published. QA independently verifies them on SaveAsync.
+    // This optional index is never evidence for a verdict or a Plan trial.
+    internal string PublishQaManifest()
+    {
+        string[] summaries = ["run", "primary", "completion", "result"];
+        if (summaries.Any(name => !published.ContainsKey(name + ".json"))) return "Unavailable";
+        if (published.ContainsKey("artifacts.json")) return "SaveFailed";
+        try
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(summaries.Select(name =>
+            {
+                var path = name + ".json";
+                var file = published[path];
+                return new { runId = RunId, kind = "playtest-" + name, path, bytes = file.Bytes, sha256 = file.Sha256 };
+            }));
+            if (bytes.Length > limits.MaxFileBytes) return "SaveFailed";
+            Publish("artifacts.json", bytes, CancellationToken.None);
+            return "Saved";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or ArtifactLimitException)
+        {
+            return "SaveFailed";
+        }
+    }
     internal RunIdentity? ReplayIdentity { get; private set; }
     internal int SummaryMaxBytes => limits.MaxFileBytes;
     internal void BindReplay(Gua.Playtest.Runner.Replay.ResolvedReplay replay)
@@ -533,7 +559,7 @@ public sealed class RunArtifactStore
             MarkPrimaryPublish("primary.move.start", timingOperation);
             File.Move(temporary, Path.Combine(DirectoryPath, name), overwrite: false);
             MarkPrimaryPublish("primary.move.returned", timingOperation);
-            publishedHashes.Add(name, Hash(bytes));
+            published.Add(name, (bytes.Length, Hash(bytes)));
             usedBytes += bytes.Length;
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
