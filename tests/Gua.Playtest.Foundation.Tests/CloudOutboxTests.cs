@@ -31,6 +31,7 @@ public sealed class CloudOutboxTests : IDisposable
         internal int Calls;
         internal bool Offline = true;
         internal bool LoseReply = true;
+        internal bool ExpiredGrant;
         internal Action? OnExchange;
         internal TimeSpan Latency;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -43,7 +44,7 @@ public sealed class CloudOutboxTests : IDisposable
             {
                 Assert.Equal("credential", request.Headers.Authorization?.Parameter);
                 OnExchange?.Invoke();
-                return CloudClientFixture.Grant("runs:write");
+                return CloudClientFixture.Grant("runs:write", expired: ExpiredGrant);
             }
             Assert.Equal("/api/v1/projects/outbox/runner/runs", request.RequestUri.AbsolutePath);
             Assert.Equal("short-lived", request.Headers.Authorization?.Parameter);
@@ -101,6 +102,29 @@ public sealed class CloudOutboxTests : IDisposable
             TextWriter.Null, true, default, attempt));
         Assert.Equal(expected.ToString(), output.ToString());
         Assert.Null(attempt.Pending);
+    }
+
+    [Fact]
+    public async Task ExpiredGrantKeepsStandaloneRunQueuedUntilTheNextExchange()
+    {
+        Configure(Policy);
+        var clock = new Clock();
+        using var service = new Service(id) { Offline = false, LoseReply = false, ExpiredGrant = true };
+        using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
+        var box = new CloudOutbox(Policy, PolicyPath, client, clock);
+        var bytes = CloudClientFixture.Summary(id, Policy);
+        box.Enqueue(id, bytes);
+        Assert.False(await box.FlushAsync(default));
+        Assert.Equal(1, service.Calls);
+        Assert.Empty(service.Requests);
+        Assert.Single(Directory.GetFiles(Policy.DirectoryPath, "*.pending"));
+
+        service.ExpiredGrant = false;
+        clock.Now += TimeSpan.FromSeconds(2);
+        Assert.True(await box.FlushAsync(default));
+        Assert.Equal(3, service.Calls);
+        Assert.Equal(bytes, Assert.Single(service.Requests));
+        Assert.Empty(Directory.GetFiles(Policy.DirectoryPath, "*.pending"));
     }
 
     [Fact]

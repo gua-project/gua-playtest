@@ -23,6 +23,8 @@ public sealed class HeadlessRunnerTests : IDisposable
     };
     private sealed class Service(Func<string, HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {
+        internal bool ExpiredGrant;
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             var path = request.RequestUri!.PathAndQuery;
@@ -35,7 +37,7 @@ public sealed class HeadlessRunnerTests : IDisposable
                 var scope = path.Split('=')[1];
                 Assert.True(scope is "jobs:work" or "runs:write" or "runner:self");
                 return Task.FromResult(CloudClientFixture.Grant(scope, scope switch
-                { "jobs:work" => "job-token", "runner:self" => "self-token", _ => "run-token" }));
+                { "jobs:work" => "job-token", "runner:self" => "self-token", _ => "run-token" }, expired: ExpiredGrant));
             }
             Assert.Equal(path switch { "runs" => "run-token", "self" => "self-token", _ => "job-token" },
                 request.Headers.Authorization!.Parameter);
@@ -158,6 +160,57 @@ public sealed class HeadlessRunnerTests : IDisposable
             if (disposition == "mismatch") Assert.Contains("CliExit12", completions[1]);
             else Assert.Single(completions);
         }
+    }
+
+    [Theory]
+    [InlineData("jobs:work")]
+    [InlineData("runs:write")]
+    public async Task ExpiredGrantKeepsRunForTheOriginalAttemptWithoutSending(string scope)
+    {
+        var policy = new CloudDeliveryPolicy(true, "https://cloud.example", "project", "runner", state,
+            "device", "Windows", "manual", "build", "scenario", "v1");
+        var file = Path.Combine(state, "policy.json");
+        File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(policy, CloudDeliveryPolicy.Json));
+        var id = Guid.NewGuid().ToString("N");
+        var payload = CloudClientFixture.Summary(id, policy, new string('a', 40));
+        int heartbeats = 0;
+        var completed = new List<JsonElement>();
+        var sent = new List<byte[]>();
+        var work = new Service(async (path, request, ct) =>
+        {
+            if (path == "jobs/J/attempts/A/heartbeat") heartbeats++;
+            else
+            {
+                Assert.Equal("jobs/J/attempts/A/complete", path);
+                completed.Add(await request.Content!.ReadFromJsonAsync<JsonElement>(ct));
+            }
+            return new(HttpStatusCode.NoContent);
+        }) { ExpiredGrant = scope == "jobs:work" };
+        var submit = new Service(async (path, request, ct) =>
+        {
+            Assert.Equal("runs", path);
+            sent.Add(await request.Content!.ReadAsByteArrayAsync(ct));
+            return new(HttpStatusCode.Created) { Content = JsonContent.Create(new { runId = id }) };
+        }) { ExpiredGrant = scope == "runs:write" };
+        using var jobs = CloudClientFixture.Open(work, state, RunnerPermissions.WorkJobs);
+        using var submissions = CloudClientFixture.Open(submit, state);
+        var pending = Path.Combine(Directory.CreateDirectory(Path.Combine(state, jobs.RegistrationKey)).FullName, "playtest-upload.json");
+        var delivery = new AttemptDelivery(jobs, submissions, Endpoint, "runner", state);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            delivery.SubmitAsync(new(Assignment, id), new(policy, file, payload), 0, default));
+        Assert.Equal(scope == "jobs:work" ? 0 : 1, heartbeats);
+        Assert.Empty(sent);
+        Assert.Empty(completed);
+        Assert.True(File.Exists(pending));
+
+        work.ExpiredGrant = submit.ExpiredGrant = false;
+        await Runner(jobs, (_, _) => throw new InvalidOperationException("game ran twice"), submissions: submissions)
+            .PollAsync(default);
+        Assert.Equal(payload, Assert.Single(sent));
+        var completion = Assert.Single(completed);
+        Assert.Equal(id, completion.GetProperty("runId").GetString());
+        Assert.Equal("CliExit0", completion.GetProperty("outcome").GetString());
+        Assert.False(File.Exists(pending));
     }
 
     [Fact]

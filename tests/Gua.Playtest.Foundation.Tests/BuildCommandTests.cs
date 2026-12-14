@@ -77,6 +77,47 @@ public sealed class BuildCommandTests : IDisposable
     }
 
     [Theory]
+    [InlineData("custom", false)]
+    [InlineData("custom", true)]
+    [InlineData("godot-windows", false)]
+    public async Task LocalBuildRejectsCheckoutConfigurationBeforeStarting(string provider, bool pipeline)
+    {
+        if ((pipeline || provider == "godot-windows") && !OperatingSystem.IsWindows()) return;
+        var file = Config("echo game > \"%GUA_BUILD_OUTPUT%\\game.exe\"", "echo game > \"$GUA_BUILD_OUTPUT/game.exe\"");
+        var checkout = Path.Combine(root, "checkout");
+        if (provider == "godot-windows")
+        {
+            var config = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+            config["provider"] = provider;
+            config["preset"] = "Windows Desktop";
+            config.Remove("arguments");
+            File.WriteAllText(Path.Combine(checkout, "project.godot"), "");
+            File.WriteAllText(file, config.ToJsonString());
+        }
+        var untrusted = Path.Combine(checkout, "config.json");
+        File.Copy(file, untrusted);
+        if (pipeline)
+        {
+            var profile = Path.Combine(root, "pipeline.json");
+            File.WriteAllText(profile, JsonSerializer.Serialize(new { mode = "build-test", buildConfig = untrusted,
+                product = "game.exe", run = new[] { "observe-run" } }));
+            using var output = new StringWriter();
+            Assert.Equal(2, await CliApplication.ExecuteAsync(["pipeline", "--config", profile, "--json"], output));
+            using var doc = JsonDocument.Parse(output.ToString());
+            Assert.Equal("PipelineBuildFailed", doc.RootElement.GetProperty("code").GetString());
+        }
+        else
+        {
+            var result = await Build(untrusted);
+            Assert.Equal((2, "InvalidBuildConfig"), (result.Exit, result.Code));
+            Assert.Equal(JsonValueKind.Null, result.Details.GetProperty("attempt").ValueKind);
+        }
+        Assert.False(File.Exists(Path.Combine(root, "build.lock")));
+        Assert.Empty(Directory.GetFiles(root, "product.json", SearchOption.AllDirectories));
+        Assert.Equal(provider, (await BuildCommand.ReadAsync(file, null, true, default)).Config.Provider);
+    }
+
+    [Theory]
     [InlineData("custom")]
     [InlineData("godot-windows")]
     public async Task RejectsTruncatedNativeArgumentsBeforeLaunch(string provider)

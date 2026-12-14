@@ -53,7 +53,10 @@ internal static class BuildCommand
             || !Directory.Exists(config.StateDirectory) || config.TimeoutSeconds is < 1 or > 86400)
             throw new ArgumentException();
 
-        if (local && (Inside(config.ProjectDirectory, config.StateDirectory)
+        // The QA registry is materialized in the attempt directory. Check the
+        // original command definition before that translation hides its location.
+        if (local && (Inside(config.ProjectDirectory, file)
+            || Inside(config.ProjectDirectory, config.StateDirectory)
             || Inside(config.ProjectDirectory, config.Executable))) throw new ArgumentException();
         if (product != null) product = Native(product);
         var entry = Native(config.EntryPoint ?? product ?? "game.exe");

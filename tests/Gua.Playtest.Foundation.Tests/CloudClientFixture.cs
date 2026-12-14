@@ -34,9 +34,11 @@ internal static class CloudClientFixture
             report = (object?)null
         });
 
-    internal static HttpResponseMessage Grant(string scope, string accessToken = "short-lived", string id = "runner") =>
+    internal static HttpResponseMessage Grant(string scope, string accessToken = "short-lived", string id = "runner",
+        bool expired = false) =>
         new(HttpStatusCode.OK)
         {
-            Content = JsonContent.Create(new { id, scope, accessToken, expiresAt = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds() })
+            Content = JsonContent.Create(new { id, scope, accessToken,
+                expiresAt = DateTimeOffset.UtcNow.AddMinutes(expired ? -5 : 5).ToUnixTimeSeconds() })
         };
 }

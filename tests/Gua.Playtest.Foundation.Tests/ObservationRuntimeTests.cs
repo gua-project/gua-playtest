@@ -138,7 +138,7 @@ public sealed class ObservationRuntimeTests : IDisposable
                     run.RemoveRange(run.IndexOf(option), 2);
                 File.WriteAllText(Path.Combine(root, "export.cmd"),
                     $"""@xcopy "{probe}\*" "%GUA_BUILD_OUTPUT%" /e /i /q /y >nul""" + "\r\n@exit /b %errorlevel%");
-                buildConfig = Path.Combine(root, "build.json");
+                buildConfig = Path.Combine(buildState.FullName, "build.json");
                 File.WriteAllText(buildConfig, JsonSerializer.Serialize(new { provider = "custom",
                     executable = Path.Combine(Environment.SystemDirectory, "cmd.exe"), projectDirectory = root,
                     stateDirectory = buildState.FullName, timeoutSeconds = 30, arguments = new[] { "/d", "/c", "export.cmd" } }));
