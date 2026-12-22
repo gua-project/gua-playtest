@@ -3,6 +3,8 @@ using Gua.Playtest.Core.Contracts;
 
 namespace Gua.Playtest.Cli;
 
+internal enum RuntimeReadLane { Observe, SingleClick, FixedClicks, ScriptedExplore, Replay }
+
 /// <summary>Bind each leaf to an exact Environment read before acquiring a host. The same
 /// binding is used to issue the prepared leaf requests. No implicit query permission.</summary>
 internal static class RuntimeConditionReads
@@ -20,17 +22,27 @@ internal static class RuntimeConditionReads
         read["target"]?["source"]?.GetValue<string>() == "world" && read["region"]?.GetValue<string>() == "property";
 
     // No approved enum catalog input exists on these commands.
-    internal static bool Supported(JsonObject read) =>
-        read["valueType"]?["type"]?.GetValue<string>() is "bool" or "integer" or "number" or "string" ||
+    private static bool Scalar(JsonObject read) =>
+        read["valueType"]?["type"]?.GetValue<string>() is "bool" or "integer" or "number" or "string";
+
+    internal static bool Supported(JsonObject read) => Scalar(read) ||
         read["valueType"]?["type"]?.GetValue<string>() is "list" or "set" &&
         read["valueType"]?["elementType"]?.GetValue<string>() is "bool" or "integer" or "number" or "string";
 
-    internal static bool Permitted(ScenarioDocument scenario, EnvironmentDocument environment, bool sequence, bool scripted)
+    internal static bool Permitted(ScenarioDocument scenario, EnvironmentDocument environment, RuntimeReadLane lane)
     {
+        bool sequence = lane == RuntimeReadLane.FixedClicks;
+        bool scripted = lane == RuntimeReadLane.ScriptedExplore;
+        bool fixedInput = sequence || lane == RuntimeReadLane.SingleClick;
+        if (fixedInput && scenario.Goal.Failure is not null) return false;
         var reads = new List<JsonObject>();
         bool Bind(JsonObject condition, bool setup, bool requiresHistory = false)
         {
-            switch (condition["kind"]!.GetValue<string>())
+            var kind = condition["kind"]!.GetValue<string>();
+            if (sequence && kind is not ("all" or "assertion")) return false;
+            if (lane == RuntimeReadLane.SingleClick &&
+                (setup ? kind is not ("all" or "any" or "assertion") : kind != "assertion")) return false;
+            switch (kind)
             {
                 case "all" or "any":
                     return condition["conditions"]!.AsArray().All(child => Bind(child!.AsObject(), setup, requiresHistory));
@@ -39,6 +51,7 @@ internal static class RuntimeConditionReads
                     return Bind(condition["condition"]!.AsObject(), false, requiresHistory || positiveHold);
                 case "assertion" or "targets":
                     var read = Read(condition);
+                    if (lane == RuntimeReadLane.SingleClick && !setup && !Scalar(read)) return false;
                     if (condition["target"] is not null && read["target"]!["source"]!.GetValue<string>() is not ("ui" or "object"))
                         return false;
                     // Only World properties carry a registration and a complete

@@ -48,4 +48,34 @@ public class GuildHerbTests
         if (variant == "player-sequence") Validate();
         else Assert.Throws<InvalidDataException>(Validate);
     }
+
+    [Theory]
+    [InlineData("setup-any", true)]
+    [InlineData("goal-any", true)]
+    [InlineData("failure", true)]
+    [InlineData("failure", false)]
+    [InlineData("time", true)]
+    [InlineData("time", false)]
+    public void FixedClickCommandsRejectConditionsOutsideTheirLane(string variant, bool sequence)
+    {
+        var scenario = Load<ScenarioDocument>("scenario.json");
+        var environment = Load<EnvironmentDocument>("environment.json");
+        var goal = scenario.Goal;
+        var leaf = goal.Success!["conditions"]![0]!.DeepClone().AsObject();
+        if (!sequence) goal = goal with { Success = leaf };
+        ObservationRunCommand.ValidateLane(scenario with { Goal = goal }, environment, true, sequence);
+
+        switch (variant)
+        {
+            case "setup-any": scenario.Setup!["kind"] = "any"; break;
+            case "goal-any": goal.Success!["kind"] = "any"; break;
+            case "failure": goal = goal with { Failure = scenario.Goal.Success!["conditions"]![1]!.DeepClone().AsObject() }; break;
+            case "time":
+                goal = goal with { Success = new() { ["kind"] = "time", ["withinMilliseconds"] = 1000, ["condition"] = leaf } };
+                break;
+        }
+        Assert.Throws<InvalidDataException>(() =>
+            ObservationRunCommand.ValidateLane(scenario with { Goal = goal }, environment, true, sequence));
+        ObservationRunCommand.ValidateLane(scenario with { Goal = goal }, environment, RuntimeReadLane.Replay);
+    }
 }

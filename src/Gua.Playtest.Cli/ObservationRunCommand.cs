@@ -371,12 +371,17 @@ internal static class ObservationRunCommand
             environment.Permissions.ActionIds.Length == 0 && environment.Permissions.Reads.Any(RuntimeConditionReads.Supported));
 
     internal static void ValidateLane(ScenarioDocument scenario, EnvironmentDocument environment, bool singleClick = false,
-        bool sequence = false, bool scriptedExplore = false)
+        bool sequence = false, bool scriptedExplore = false) =>
+        ValidateLane(scenario, environment, sequence ? RuntimeReadLane.FixedClicks :
+            scriptedExplore ? RuntimeReadLane.ScriptedExplore : singleClick ? RuntimeReadLane.SingleClick : RuntimeReadLane.Observe);
+
+    internal static void ValidateLane(ScenarioDocument scenario, EnvironmentDocument environment, RuntimeReadLane lane)
     {
-        if (!SupportsEnvironment(environment, singleClick) || scenario.Setup is not null && !singleClick ||
-            sequence && environment.Profile != "Player" ||
-            singleClick && scenario.Constraints.AllowedActionIds is { } actions && !actions.Contains("click", StringComparer.Ordinal) ||
-            !RuntimeConditionReads.Permitted(scenario, environment, sequence, scriptedExplore))
+        bool needsClick = lane != RuntimeReadLane.Observe;
+        if (!SupportsEnvironment(environment, needsClick) || scenario.Setup is not null && !needsClick ||
+            lane == RuntimeReadLane.FixedClicks && environment.Profile != "Player" ||
+            needsClick && scenario.Constraints.AllowedActionIds is { } actions && !actions.Contains("click", StringComparer.Ordinal) ||
+            !RuntimeConditionReads.Permitted(scenario, environment, lane))
             throw new InvalidDataException("ObservationOnlyCapabilityUnavailable");
     }
 

@@ -64,7 +64,7 @@ internal static class ReplayRunCommand
             var scenarioFile = planReport.Files.Values.Single(f => f.Sha256 == plan.Scenario.Sha256);
             var recordingFile = planReport.Files.Values.Single(f => f.Sha256 == plan.Recording.Sha256);
             var scenario = scenarioFile.CopyJson().Deserialize<ScenarioDocument>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
-            ObservationRunCommand.ValidateLane(scenario, environment, singleClick: true);
+            ObservationRunCommand.ValidateLane(scenario, environment, RuntimeReadLane.Replay);
             if (plan.Timing != "conditionSynchronized" || plan.Completion != "afterPlan" || plan.Initial is not null || plan.Checkpoints.Length != 0)
                 throw new InvalidDataException("ReplayLaneUnsupported");
             // Windows share locks bind acceptance checks, retained playback and trial publication

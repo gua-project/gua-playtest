@@ -13,3 +13,7 @@ Start.ps1 が Playtest CLI を1回起動し、正式な Scenario と Environment
 出力先の command.json に Run ID と結果、runs 配下に RunResult と Trace、report.html に公式 Trace reader から生成したレポートが保存されます。-Case CancelPurchase は購入を取り消し、-Case PartialDelivery は2個だけ納品して報酬受領を押します。どちらも Run が Failed となり、対応する未達状態と残高が保存されたときに対照試験が成功します。
 
 fixed-click-run は click-run と同じ Windows 起動引数に、順序付きの --target-id を1〜64個指定するローカル CLI です。Environment に許可された標準UIの点観測と click を使い、各操作を個別に予約します。送信結果が未確認なら再送せず、残りの手順を停止します。最後の操作後も Goal・期限・取消の判定は Runner が行います。この経路の成果物は RunResult と Trace です。
+
+このコマンドは Player 専用で、Setup と成功条件には標準 UI の assertion とその `all` を指定できます。
+`any`、時間条件、失敗条件は起動前に拒否します。単発の [click-run](single-ui-runtime.md) では
+成功条件がスカラーの assertion 1個に限られるので、この依頼の複合 Goal は受け付けません。
