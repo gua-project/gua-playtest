@@ -208,14 +208,64 @@ export function checkObservationLinks(primary, events, snapshots, click, goalVer
   // One UI tree supplies the success (checked) and failure (disabled) reads.
   // The first purchase starts unchecked and the transaction can occur only once.
   let purchased = false;
+  let previous;
   for (let i = 0; i < reads.length; i += 2) {
     const checked = reads[i], enabled = reads[i + 1];
     requireFact(checked.Identity.Revision === enabled.Identity.Revision &&
       checked.Identity.FrameSequence === enabled.Identity.FrameSequence &&
       enabled.Value.value && (i > 0 || !checked.Value.value) && (!purchased || checked.Value.value), 'observation-pair');
+    // The shop publishes a tree on startup and once when Buy commits.
+    // A rejected click only repeats the initial tree.
+    const { Revision: revision, FrameSequence: frame } = checked.Identity;
+    if (!previous) requireFact(revision === click.revision, 'observation-click');
+    else if (purchased === checked.Value.value)
+      requireFact(revision === previous.Revision && frame === previous.FrameSequence, 'observation-repeat');
+    else requireFact(revision > previous.Revision && frame > previous.FrameSequence, 'observation-transition');
+    previous = checked.Identity;
     purchased = checked.Value.value;
   }
   requireFact(purchased === goalVerified, 'observation-goal');
+}
+
+export function checkStoredCopies(bytes, inputs) {
+  // Hash the actual object bytes in the Runner's fixed copies. Re-encoding a
+  // parsed number or an escaped string in JS could change those bytes.
+  const text = bytes.toString('utf8');
+  const field = /"document"\s*:\s*(?=\{)/g;
+  const token = /"(?:\\.|[^"\\])*"|[{}]/g;
+  for (const input of inputs) {
+    requireFact(field.exec(text), 'input-copy');
+    const start = field.lastIndex;
+    token.lastIndex = start;
+    let depth = 0;
+    do {
+      const part = token.exec(text);
+      requireFact(part, 'input-copy');
+      if (part[0] === '{') depth++;
+      if (part[0] === '}') depth--;
+    } while (depth > 0);
+    const raw = text.slice(start, token.lastIndex);
+    requireFact(equal(JSON.parse(raw), input.document) && sha256(Buffer.from(raw)) === input.sha256, 'input-copy');
+    field.lastIndex = token.lastIndex;
+  }
+  requireFact(!field.exec(text), 'input-copy');
+}
+
+export function checkRunInputs(run, config, details, scenario, environment, effective) {
+  const setting = name => single(run.settings.filter(item => item.name === name)).value;
+  requireFact(run.identity.scenarioId === scenario.scenarioId &&
+    run.identity.definitionVersion === scenario.definitionVersion &&
+    run.identity.scenarioSha256 === details.scenarioSha256, 'scenario-identity');
+  requireFact(effective.planSha256 === details.planSha256 && effective.recordingSha256 === details.recordingSha256 &&
+    effective.driver === 'guarded-ui-replay' && effective.driver === details.driver &&
+    effective.clock === 'real' && environment.buildId === config.buildId &&
+    'sha256-' + effective.executableSha256 === config.buildId, 'effective-inputs');
+  requireFact(setting('gameExecutableSha256') === effective.executableSha256 &&
+    setting('effectiveEnvironmentSha256') === details.effectiveEnvironmentSha256 &&
+    setting('driver') === effective.driver && setting('clock') === effective.clock &&
+    setting('maxDurationMilliseconds') === String(effective.limits.MaxDurationMilliseconds) &&
+    effective.limits.MaxDurationMilliseconds === Math.min(scenario.constraints.maxDurationMilliseconds,
+      environment.limits.maxDurationMilliseconds), 'run-settings');
 }
 
 export function verifyOriginals(directory, catalogHash, configHash, ownershipHash) {
@@ -252,7 +302,10 @@ export function verifyOriginals(directory, catalogHash, configHash, ownershipHas
   }
   const ownership = checkOwnership(control, json('../owner-isolation/ownership.json'), guards);
   const command = json('command.json');
-  const run = json(runId + '/run.json');
+  const runBytes = read(runId + '/run.json');
+  const run = JSON.parse(runBytes);
+  requireFact(run.kind === 'playtestRunStorage' && run.storageVersion === 1 && run.executionState === 'Preparing', 'run-storage');
+  checkStoredCopies(runBytes, run.inputs);
   const saved = json(runId + '/result.json');
   const primary = json(runId + '/primary.json');
   const completion = json(runId + '/completion.json');
@@ -272,6 +325,7 @@ export function verifyOriginals(directory, catalogHash, configHash, ownershipHas
   const originalPlan = json(source + 'plan.json', details.planSha256);
   const recording = json(source + 'recording.json', details.recordingSha256);
   const scenario = json(source + 'scenario.json', details.scenarioSha256);
+  checkRunInputs(run, config, details, scenario, originalEnvironment, effective);
   for (const [branch, field, expected] of [['success','state.checked',true],['failure','enabled',false]]) {
     const condition = scenario.goal[branch];
     requireFact(condition.kind === 'assertion' && condition.quantifier === 'one' && condition.operator === 'equals' &&
@@ -281,7 +335,7 @@ export function verifyOriginals(directory, catalogHash, configHash, ownershipHas
   }
   requireFact(run.runId === runId && completion.runId === runId && completion.postProcessing.length === 0 &&
     run.profile === 'player' && run.identity.buildId === config.buildId && input('plan').sha256 === details.planSha256 &&
-    input('scenario').sourceSha256 === details.scenarioSha256 && run.identity.scenarioSha256 === details.scenarioSha256 &&
+    input('scenario').sourceSha256 === details.scenarioSha256 &&
     input('effective-runtime').sha256 === run.identity.environmentSha256 &&
     run.identity.environmentSha256 === details.effectiveEnvironmentSha256 && equal(plan, originalPlan) &&
     equal(input('recording-input').document, recording) && equal(input('scenario').document, scenario) &&

@@ -64,11 +64,15 @@ public static class NavigationPreparationCheck
         if (!e.LoadedRegionConfirmed || e.LoadedSurvey != p.Survey) return "NavigationRegionUnconfirmed";
         if (NavigationProfileValidation.ValidateHostDefinitions(e.ActionDefinitions, e.SpatialProvider) != "Valid")
             return "NavigationCapabilityUnavailable";
-        // Gua action-map epoch is numeric; never reinterpret an unrelated clock/epoch.
-        if (e.ActionDefinitions["sessionEpoch"]!.ToJsonString() != identity.Epoch) return "NavigationIdentityMismatch";
+        // Host epochs are canonical decimal identifiers. Compare the checked
+        // JSON integers numerically, retaining their original exponent spelling.
+        // A finite JSON number accepted by the decoder has at most 309 integer digits.
+        if (identity.Epoch is not { Length: > 0 and <= 309 } epoch || epoch[0] == '0' || !epoch.All(char.IsAsciiDigit) ||
+            !JsonNode.DeepEquals(e.ActionDefinitions["sessionEpoch"], JsonNode.Parse(epoch)))
+            return "NavigationIdentityMismatch";
         if (e.ActionMapIdentity is null || !Fresh(e.ActionMapIdentity.Sample) ||
             e.ActionMapIdentity.Sample.SampleId != e.Sample.SampleId || e.ActionMapIdentity.Sample.CapturedAt != e.Sample.CapturedAt ||
-            e.ActionMapIdentity.Revision != e.ActionDefinitions["revision"]!.GetValue<long>() ||
+            !JsonNode.DeepEquals(e.ActionDefinitions["revision"], JsonValue.Create(e.ActionMapIdentity.Revision)) ||
             e.ActionMapIdentity.Context != e.ActionDefinitions["context"]!.GetValue<string>()) return "NavigationActionMapStale";
         var actions = e.ActionDefinitions["actions"]!.AsArray().Where(a => a!["id"]!.GetValue<string>() == p.Movement.ActionId).ToArray();
         if (actions.Length != 1) return "NavigationActionUnavailable";
@@ -82,7 +86,7 @@ public static class NavigationPreparationCheck
             max < p.Movement.AxisX.Maximum || max < p.Movement.AxisY.Maximum) return "NavigationInputRangeUnavailable";
         var provider = e.SpatialProvider;
         bool Has(string field, string value) => provider[field]!.AsArray().Any(n => n!.GetValue<string>() == value);
-        if (provider["spaceId"]!.GetValue<string>() != p.SpaceId || provider["spaceEpoch"]!.GetValue<long>() != p.SpaceEpoch ||
+        if (provider["spaceId"]!.GetValue<string>() != p.SpaceId || !JsonNode.DeepEquals(provider["spaceEpoch"], JsonValue.Create(p.SpaceEpoch)) ||
             !Has("operations", "raycast") || !Has("operations", "overlap") || !Has("operations", "sweep") ||
             !Has("shapes", "capsule") || !Has("policies", p.QueryPolicyId) || !Has("consistencies", p.Consistency) ||
             provider["limits"]!["maxDeadlineMs"]!.GetValue<double>() < p.Budgets.QueryDeadlineMilliseconds)

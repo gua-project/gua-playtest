@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { verifyPurchase, verifyFiles, sha256 } from './fixture-oracle.mjs';
-import { checkObservationLinks, checkOwnership, checkShopLimits, checkTraceQuality, checkTraceResult, checkTraceSnapshots,
+import { checkObservationLinks, checkOwnership, checkRunInputs, checkShopLimits, checkStoredCopies,
+  checkTraceQuality, checkTraceResult, checkTraceSnapshots,
   extractPurchase } from './verify-fixture-run.mjs';
 
 const catalogPath = new URL('../tests/fixtures/playtest/cases.json', import.meta.url);
@@ -81,7 +82,7 @@ test('every referenced snapshot must match its content address and descriptor', 
   assert.throws(() => check({ ...file, fileName: '../another.json' }, bytes), /ambiguous-or-missing/);
 });
 test('shop observations bind ordered Before references, host, UI tree and purchase state', () => {
-  const click = { sourceId: 'shop', sessionEpoch: 3, nodeId: 'purchase' };
+  const click = { sourceId: 'shop', sessionEpoch: 3, nodeId: 'purchase', revision: 1 };
   const observations = ['a','b','c','d'].map(c => ({ boundary: 'Before', observationId: c.repeat(32) }));
   const events = observations.map(({ observationId }, i) => ({ type: 'observation', data: {
     observationId, host: { sourceId: 'shop', sessionEpoch: '3' }, availability: 'Available',
@@ -93,6 +94,20 @@ test('shop observations bind ordered Before references, host, UI tree and purcha
         Revision: i < 2 ? 1 : 2, FrameSequence: i < 2 ? 10 : 11 } }] }]));
   const sample = [{ observations }, events, snapshots, click, true];
   checkObservationLinks(...sample);
+  const repeated = structuredClone(sample);
+  for (const i of [1, 0]) {
+    const observationId = String(i).repeat(32);
+    repeated[0].observations.unshift({ boundary: 'Before', observationId });
+    repeated[1].unshift({ type: 'observation', data: { ...events[i].data, observationId } });
+  }
+  checkObservationLinks(...repeated);
+  for (const event of repeated[1].slice(0, 2)) {
+    const newer = structuredClone(snapshots.get(event.data.blob));
+    newer.Reads[0].Identity.FrameSequence++;
+    event.data.blob += '-new';
+    repeated[2].set(event.data.blob, newer);
+  }
+  assert.throws(() => checkObservationLinks(...repeated), /observation-repeat/);
   for (const [change, code] of [
     [([p]) => p.observations.pop(), /observation-count/],
     [([p]) => p.observations[0].boundary = 'After', /observation-link/],
@@ -105,12 +120,58 @@ test('shop observations bind ordered Before references, host, UI tree and purcha
     [([,,s]) => s.get('checked').Reads[0].Identity.Profile = 'debug', /observation-snapshot/],
     [([,,s]) => s.get('enabled').Reads[0].Identity.Revision++, /observation-pair/],
     [([,,s]) => s.get('enabled').Reads[0].Value.value = false, /observation-pair/],
+    [([,,,c]) => c.revision++, /observation-click/],
+    [([,,s]) => s.get('checked').Reads[0].Identity.Revision = 1, /observation-transition/],
+    [([,,s]) => s.get('checked').Reads[0].Identity.FrameSequence = 10, /observation-transition/],
+    [([,,s]) => Object.assign(s.get('checked').Reads[0].Identity, { Revision: 1, FrameSequence: 10 }), /observation-transition/],
     [data => data[4] = false, /observation-goal/]
   ]) {
     const changed = structuredClone(sample);
     change(changed);
     assert.throws(() => checkObservationLinks(...changed), code);
   }
+});
+test('stored input digests preserve escaped strings and numeric lexemes independently of source bytes', () => {
+  const documents = ['{"value":"\\u002B}","nested":{"document":{"a":1.0}}}', '{"count":1e0}'];
+  const bytes = Buffer.from('{"inputs":[' + documents.map(raw =>
+    '{"sha256":"' + sha256(Buffer.from(raw)) + '","document":' + raw + '}').join(',') + ']}');
+  const { inputs } = JSON.parse(bytes);
+  checkStoredCopies(bytes, inputs);
+  const changed = Buffer.from(bytes.toString().replace('1e0', '1.0'));
+  assert.deepEqual(JSON.parse(changed).inputs, inputs);
+  assert.throws(() => checkStoredCopies(changed, inputs), /input-copy/);
+  assert.throws(() => checkStoredCopies(bytes, inputs.slice(1)), /input-copy/);
+});
+test('effective settings agree with the original scenario, plan, recording and executable', () => {
+  const settings = Object.entries({ driver: 'guarded-ui-replay', clock: 'real',
+    gameExecutableSha256: 'binary', effectiveEnvironmentSha256: 'runtime', maxDurationMilliseconds: '300' })
+    .map(([name, value]) => ({ name, value }));
+  const identity = { scenarioId: 'shop', definitionVersion: 'v1', scenarioSha256: 'scenario' };
+  const details = { driver: 'guarded-ui-replay', scenarioSha256: 'scenario', planSha256: 'plan',
+    recordingSha256: 'recording', effectiveEnvironmentSha256: 'runtime' };
+  const effective = { driver: details.driver, clock: 'real', executableSha256: 'binary',
+    planSha256: 'plan', recordingSha256: 'recording', limits: { MaxDurationMilliseconds: 300 } };
+  const sample = [{ identity, settings }, { buildId: 'sha256-binary' }, details,
+    { scenarioId: 'shop', definitionVersion: 'v1', constraints: { maxDurationMilliseconds: 300 } },
+    { buildId: 'sha256-binary', limits: { maxDurationMilliseconds: 500 } }, effective];
+  checkRunInputs(...sample);
+  for (const key of Object.keys(identity)) {
+    const changed = structuredClone(sample);
+    changed[0].identity[key] = 'different';
+    assert.throws(() => checkRunInputs(...changed), /scenario-identity/);
+  }
+  for (const key of ['executableSha256','planSha256','recordingSha256','clock','driver']) {
+    const changed = structuredClone(sample);
+    changed[5][key] = 'different';
+    assert.throws(() => checkRunInputs(...changed), /effective-inputs/);
+  }
+  for (let index = 0; index < settings.length; ++index) {
+    const changed = structuredClone(sample);
+    changed[0].settings[index].value = 'different';
+    assert.throws(() => checkRunInputs(...changed), /run-settings/);
+  }
+  sample[4].limits.maxDurationMilliseconds = 200;
+  assert.throws(() => checkRunInputs(...sample), /run-settings/);
 });
 function expectedRun(caseId = 'shop-response-lost', catalogHash = sha256(catalogBytes)) {
   return { schemaVersion: 1, buildId: 'synthetic-checker-test', variant: 'contractFake',

@@ -24,6 +24,40 @@ public sealed class NavigationContractsTests
     }
 
     [Theory]
+    [InlineData("schemaVersion")]
+    [InlineData("spaceEpoch")]
+    [InlineData("movement.axisX.polarity")]
+    [InlineData("movement.axisY.polarity")]
+    [InlineData("motion.maxStoppingMilliseconds")]
+    [InlineData("budgets.maxQueries")]
+    public async Task ExactNavigationControlsSurviveEnvironmentDecoding(string path)
+    {
+        var document = JsonNode.Parse(await File.ReadAllTextAsync(Fixture))!;
+        var parts = path.Split('.');
+        var target = document["navigation"]!;
+        foreach (var part in parts[..^1]) target = target[part]!;
+        var field = parts[^1];
+        var token = target[field]!.ToJsonString();
+        var dir = Directory.CreateTempSubdirectory("navigation-numbers-");
+        try
+        {
+            var file = Path.Combine(dir.FullName, "environment.json");
+            var validator = new StaticContractValidator([dir.FullName]);
+            target[field] = JsonNode.Parse(token + "e0");
+            await File.WriteAllTextAsync(file, document.ToJsonString());
+            var valid = await validator.ValidateFileAsync(file);
+            Assert.Equal("Valid", valid.Code);
+            var decoded = Assert.IsType<EnvironmentDocument>(valid.Document);
+            Assert.Equal("Valid", NavigationProfileValidation.Validate(decoded.Navigation!));
+            Assert.Contains(token + "e0", await File.ReadAllTextAsync(file));
+            target[field] = JsonNode.Parse(token + ".000000000000000000000000000001");
+            await File.WriteAllTextAsync(file, document.ToJsonString());
+            Assert.Equal("IntegerRange", (await validator.ValidateFileAsync(file)).Code);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Theory]
     [InlineData("shape", "NavigationShapeInvalid")]
     [InlineData("offset", "NavigationShapeInvalid")]
     [InlineData("basis", "NavigationBasisInvalid")]

@@ -119,6 +119,27 @@ public sealed class NavigationPreparationTests
         NavigationSample sampleForAction() => Sample with { SampleId = "old-action-sample" };
     }
     [Theory]
+    [InlineData("18446744073709551615", "184467440737095516150e-1", "Valid")]
+    [InlineData("9007199254740993", "9007199254740992.0", "NavigationIdentityMismatch")]
+    [InlineData("01", "1e0", "NavigationIdentityMismatch")]
+    [InlineData("opaque", "1", "NavigationIdentityMismatch")]
+    public async Task NumericNavigationIdentityRetainsTheExactHostEpoch(string epoch, string number, string expected)
+    {
+        var p = await Policy();
+        var evidence = Evidence(p.Profile, Sample with { Epoch = epoch });
+        evidence.ActionDefinitions["sessionEpoch"] = JsonNode.Parse(number);
+        evidence.ActionDefinitions["revision"] = JsonNode.Parse("9007199254740993.0");
+        evidence = evidence with { ActionMapIdentity = evidence.ActionMapIdentity with { Revision = 9007199254740993L } };
+        string Validate() => NavigationPreparationCheck.Validate(p, evidence, Identity with { Epoch = epoch },
+            "capture", Sample.CapturedAt, Sample.CapturedAt, "run-real");
+        Assert.Equal(expected, Validate());
+        if (expected == "Valid")
+        {
+            evidence.ActionDefinitions["revision"] = JsonNode.Parse("9007199254740992e0");
+            Assert.Equal("NavigationActionMapStale", Validate());
+        }
+    }
+    [Theory]
     [InlineData("schemaVersion")]
     [InlineData("sessionEpoch")]
     [InlineData("revision")]
@@ -137,6 +158,8 @@ public sealed class NavigationPreparationTests
         var number = target[field]!.ToJsonString();
         target[field] = JsonNode.Parse(number + "e0");
         Assert.Equal("Valid", NavigationProfileValidation.ValidateHostDefinitions(e.ActionDefinitions, e.SpatialProvider));
+        Assert.Equal("Valid", Check(p, e));
+        Assert.Equal(number + "e0", target[field]!.ToJsonString());
         target[field] = JsonNode.Parse(number + ".000000000000000000000000000001");
         Assert.Equal("NavigationCapabilityUnavailable", NavigationProfileValidation.ValidateHostDefinitions(e.ActionDefinitions, e.SpatialProvider));
         Assert.Equal("NavigationCapabilityUnavailable", Check(p, e));

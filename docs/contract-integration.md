@@ -52,6 +52,16 @@
 | AT-CLOCK-006 | ReplayAdapterTests と ReplayTests で実行中の失敗、時刻と解除確認を照合。両エンジンでの厳密な適用時刻・早期 lease 失効の実測は別途必要 |
 | AT-GOAL-001、AT-ASSERT-009、AT-TIME-004、AT-BUDGET-003、AT-FIX-007 | 上の Run、Condition、Planner、Replay の各試験に加えて [固定例](../tests/fixtures/playtest/temporal-golden.json) で再確認 |
 
+## 期限と識別子の境界
+
+- AT-RUN-003、AT-BUDGET-002〜003、AT-CLOCK-002 の
+  [手動時計による試験](../tests/Gua.Playtest.Foundation.Tests/RunDeadlineTests.cs) は、生存確認の間に
+  期限へ到達させます。Planner 要求、承認、単発操作、最後のオフセット、解除と経過時間待ちの
+  判定について、未送信の扱いと消費済み予算を検査します。
+- AT-FILE-002 の [環境ファイル](../tests/Gua.Playtest.Contracts.Tests/NavigationContractsTests.cs) と
+  準備時の照合は、整数の指数表記とごく小さい小数部を含む不正値を区別します。
+  2 の53乗を超える隣接した整数を同じ識別子にまとめないことも確認します。
+
 ## 検証を再現する
 
 ```powershell

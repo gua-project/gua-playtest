@@ -62,6 +62,8 @@ numeric input enums including `semanticValueType`. Gua action maps keep their
 own numeric ranges. The schema version, session epoch, revision and string
 length bounds must be exact integers. Navigation readiness also checks the
 provider's space epoch, query count and hit count limits before use.
+An Environment's optional navigation profile applies the same exact conversion
+to the version, space epoch, axis polarities, stopping time and budget fields.
 An invalid decision is consumed
 once and cannot authorize dispatch. Gua Recording step offsets are checked in
 standalone files, pinned references and the timed adapter. The decoded model
