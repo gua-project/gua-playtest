@@ -58,6 +58,11 @@
   [手動時計による試験](../tests/Gua.Playtest.Foundation.Tests/RunDeadlineTests.cs) は、生存確認の間に
   期限へ到達させます。Planner 要求、承認、単発操作、最後のオフセット、解除と経過時間待ちの
   判定について、未送信の扱いと消費済み予算を検査します。
+- 同じ試験で開始準備の4経路と、通常・終了時の生存確認を区別します。準備期限では
+  `Preparing` のまま、実行中の全体期限では確認済み Goal を保持して `TimedOut`、
+  時計の逆行では `Invalid` になることを検査します。
+- AT-FIX-004 の [独立検証器の試験](../tools/fixture-oracle.test.mjs) は、初回観測が終わる前の送信と、
+  元の整数へ丸められる端数を持つ観測・入力の記録を拒否します。
 - AT-FILE-002 の [環境ファイル](../tests/Gua.Playtest.Contracts.Tests/NavigationContractsTests.cs) と
   準備時の照合は、整数の指数表記とごく小さい小数部を含む不正値を区別します。
   2 の53乗を超える隣接した整数を同じ識別子にまとめないことも確認します。

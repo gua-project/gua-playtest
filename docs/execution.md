@@ -32,7 +32,9 @@ Other transition requests fail with fixed codes. `BeginRunning` uses one real Ru
 
 ## Complete candidate priority and tie-break
 
-`Evaluate` は実時間を一度読み、取消と Run 全体の期限を含めて一つの評価単位を処理します。同じ評価単位に属するコールバックはまとめて評価します。Goal が成立した後も成功・失敗の両方の条件木を評価し、エラーは終端候補に残します。同じ優先度では表の理由の順、次に phase、origin の列挙順で決めます。
+`Evaluate` は同じ評価単位に属するコールバック、取消、期限をまとめて判定します。Goal が成立した後も成功・失敗の両方の条件木を評価し、エラーは終端候補に残します。同じ優先度では表の理由の順、次に phase、origin の列挙順で決めます。
+
+同期処理中にも実時間は進みます。開始準備では条件時計の読み取りや条件の初期化を終えた後も、準備期限に達していないことを確認します。`Running` の通常評価では条件の評価と生存確認の後、終了時の生存確認を行った場合はその後にも、ロックの外で実時計を再確認します。これらの間に全体期限に達した場合、確認済みの Goal は記録し、同じ評価単位の候補に `MaxDuration` を加えます。時計が逆行した場合は `InvalidContract` が優先します。中断によって評価を打ち切る経路は、取得済みの時刻と確定済みの事実だけで判定します。
 
 | Priority | Reasons in tie-break order | Status |
 | --- | --- | --- |
@@ -68,7 +70,7 @@ primary publication samples IsCancellationRequested
 directly, so delayed cancellation callbacks cannot permit an in-flight Goal to pass.
 The same gate samples the nondecreasing validated real-time watermark: the executor
 timer's already-observed absolute deadline cannot be hidden by delayed timeout
-candidate materialization. This needs no additional provider-clock read. Late token
+candidate materialization. The gate itself never calls the clock provider. Late token
 or deadline evidence follows the ordinary terminal closure, completion recollection
 and closing lifecycle sample before primary publication; probes remain outside the
 short gate and interruption can still revoke a stalled sample.

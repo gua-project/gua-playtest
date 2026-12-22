@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual as equal } from 'node:util';
-import { sha256, verifyPurchase } from './fixture-oracle.mjs';
+import { parseFixtureJson, sha256, verifyPurchase } from './fixture-oracle.mjs';
 
 function requireFact(value, code) {
   if (!value) throw new Error(code);
@@ -16,7 +16,7 @@ function single(items) {
 function parseLines(bytes) {
   const lines = bytes.toString('utf8').split(/\r?\n/);
   requireFact(lines.pop() === '', 'incomplete-lines');
-  return lines.map(line => JSON.parse(line));
+  return lines.map(line => parseFixtureJson(line));
 }
 
 export function checkOwnership(control, evidence, rows) {
@@ -155,13 +155,24 @@ export function checkTraceResult(manifest, events, saved) {
   }
   const confirmation = step(primary, outcome);
   requireFact(confirmation.end < step(post, 'passed').begin, 'trace-order');
-  for (const event of events.filter(e => e.type === 'observation')) {
-    requireFact(step(event, 'passed').end < confirmation.begin, 'trace-order');
-  }
+  const preparation = stage => single(events.filter(e =>
+    e.type === 'runner.preparation' && e.data.stage === stage));
+  const started = preparation('Started'), ready = preparation('Ready');
+  requireFact(started.data.code === 'Started' && ready.data.code === 'Completed', 'trace-preparation');
+  const initial = step(started, 'passed'), prepared = step(ready, 'passed');
+  const observations = events.filter(e => e.type === 'observation').map(e => step(e, 'passed'));
+  // Synchronization captures both fields on the unpurchased tree before
+  // Ready. Subsequent observations may arrive while the receipt is pending.
+  requireFact(observations.length >= 2 && initial.end < observations[0].begin &&
+    observations[1].end < prepared.begin && observations.every((current, index) =>
+      current.end < confirmation.begin && (!index || observations[index - 1].end < current.begin)), 'trace-order');
+  let previous = prepared.end;
   for (const event of events.filter(e => e.type === 'runner.ui-replay')) {
     const receipt = step(event, event.data.receipt.Succeeded === false ? 'failed' : 'passed');
-    requireFact(receipt.end < confirmation.begin, 'trace-order');
+    requireFact(previous < receipt.begin && receipt.end < confirmation.begin, 'trace-order');
+    previous = receipt.end;
   }
+  requireFact(previous > prepared.end, 'trace-receipts');
 }
 
 export function checkTraceSnapshots(events, files, prefix, load) {
@@ -174,7 +185,7 @@ export function checkTraceSnapshots(events, files, prefix, load) {
     const file = single(files.filter(f => f.fileName === prefix + path));
     const bytes = load(file);
     requireFact(file.sha256 === digest && sha256(bytes) === digest, 'trace-snapshot');
-    snapshots.set(path, JSON.parse(bytes));
+    snapshots.set(path, parseFixtureJson(bytes));
   }
   return snapshots;
 }
@@ -245,7 +256,7 @@ export function checkStoredCopies(bytes, inputs) {
       if (part[0] === '}') depth--;
     } while (depth > 0);
     const raw = text.slice(start, token.lastIndex);
-    requireFact(equal(JSON.parse(raw), input.document) && sha256(Buffer.from(raw)) === input.sha256, 'input-copy');
+    requireFact(equal(parseFixtureJson(raw), input.document) && sha256(Buffer.from(raw)) === input.sha256, 'input-copy');
     field.lastIndex = token.lastIndex;
   }
   requireFact(!field.exec(text), 'input-copy');
@@ -277,7 +288,7 @@ export function verifyOriginals(directory, catalogHash, configHash, ownershipHas
     if (expected !== undefined) requireFact(hashes[name] === expected, 'changed-original');
     return bytes;
   }
-  const json = (path, hash) => JSON.parse(read(path, hash));
+  const json = (path, hash) => parseFixtureJson(read(path, hash));
   const catalog = json('cases.json', catalogHash);
   const config = json('run-config.json', configHash);
   const control = json('../owner-isolation/run-config.json', ownershipHash);
@@ -303,7 +314,7 @@ export function verifyOriginals(directory, catalogHash, configHash, ownershipHas
   const ownership = checkOwnership(control, json('../owner-isolation/ownership.json'), guards);
   const command = json('command.json');
   const runBytes = read(runId + '/run.json');
-  const run = JSON.parse(runBytes);
+  const run = parseFixtureJson(runBytes);
   requireFact(run.kind === 'playtestRunStorage' && run.storageVersion === 1 && run.executionState === 'Preparing', 'run-storage');
   checkStoredCopies(runBytes, run.inputs);
   const saved = json(runId + '/result.json');

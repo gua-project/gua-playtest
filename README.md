@@ -43,7 +43,8 @@ Playtest から削除した認証操作は保存用の `store` だけだ。`gua-
 
 `global.json` は SDK 10.0.301 以降の同一 major/minor feature band を許可する。Gua は公開 NuGet **1.4.1** を固定し、依存 lock の content hash を保存する。Gua checkout、`../gua`、Node、engine、Codex 認証は build と offline validate に不要。
 
-Windows の統合テストは外部検証器で購入回数と Trace を照合するため Node.js を使う（CI は 24）。
+Windows の統合テストは購入回数と Trace の照合に Node.js 24（CI と同じ版）を使う。
+外部検証器は `JSON.parse` の `context.source` で変換前の数値表記を検査する。
 [実行手順と証拠の読み方](docs/fixture-evidence.md) に、実 Gua 接続と Godot／Unity で
 同じ購入・移動・敵差し替えケースを実行するコマンドがある。
 [検証対応表](docs/contract-integration.md) から Issue ごとの期待値と回帰テストを参照できる。

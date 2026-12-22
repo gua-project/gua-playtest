@@ -300,16 +300,24 @@ public sealed class RunSession
         Require(ExecutionState.Created); var origin = ReadReal();
         lock (arbitrationGate) { Require(ExecutionState.Created); preparationOrigin = origin; State = ExecutionState.Preparing; }
     }
+    private TimeSpan ReadPreparationReal()
+    {
+        var now = ReadReal();
+        if (now - preparationOrigin >= Limits.PreparationTimeout)
+            throw FiniteOperation.DeadlineReached("PreparationDeadlineReached");
+        return now;
+    }
     public void BeginRunning()
     {
         Require(ExecutionState.Preparing);
         if (startCaptureArmed) throw new InvalidOperationException("RunningBoundaryCertificateRequired");
         DrainPostedExceptions(close: false);
-        if (ReadReal() - preparationOrigin >= Limits.PreparationTimeout)
-            throw FiniteOperation.DeadlineReached("PreparationDeadlineReached");
+        _ = ReadPreparationReal();
         var sharedConditionOrigin = ReadCondition();
         var preparedSuccess = StartCondition(success, sharedConditionOrigin);
         var preparedFailure = StartCondition(failure, sharedConditionOrigin);
+        // Condition-clock callbacks can consume the remaining preparation window.
+        _ = ReadReal();
         lock (arbitrationGate)
         {
             Require(ExecutionState.Preparing);
@@ -322,9 +330,9 @@ public sealed class RunSession
     {
         Require(ExecutionState.Preparing);
         if (startCaptureArmed) throw new InvalidOperationException("RunningBoundaryAlreadyArmed");
-        var real = ReadReal();
-        if (real - preparationOrigin >= Limits.PreparationTimeout) throw FiniteOperation.DeadlineReached("PreparationDeadlineReached");
+        var real = ReadPreparationReal();
         var condition = ReadCondition();
+        _ = ReadPreparationReal();
         startCaptureArmed = true;
         return new(this, real, condition);
     }
@@ -332,7 +340,7 @@ public sealed class RunSession
     {
         var now = ReadReal();
         var conditionNow = ReadCondition();
-        if (now - preparationOrigin >= Limits.PreparationTimeout) throw FiniteOperation.DeadlineReached("PreparationDeadlineReached");
+        _ = ReadPreparationReal();
         if (real < preparationOrigin || real > now || condition < TimeSpan.Zero || condition > conditionNow ||
             real - preparationOrigin >= Limits.PreparationTimeout)
             RejectStartObservation("RunningBoundaryTimeInvalid");
@@ -352,9 +360,8 @@ public sealed class RunSession
         var preparedSuccess = StartCondition(success, boundary.InitialObservation.CapturedAt);
         var preparedFailure = StartCondition(failure, boundary.InitialObservation.CapturedAt);
         DrainPostedExceptions(close: false);
-        // Sample the navigation clock before taking the publication gate.
-        // A blocked provider must not own PR49's interruption finalization.
-        if (boundary.ObservationExpiresRealAt.HasValue) _ = ReadReal();
+        // Recheck preparation and observation age after condition setup, outside the gate.
+        _ = ReadReal();
         lock (arbitrationGate)
         {
             Require(ExecutionState.Preparing);
@@ -795,22 +802,26 @@ public sealed class RunSession
         if (cycle.Any(x => x.Reason == RunReason.GoalSatisfied)) throw new ArgumentException("GoalRequiresEvidence", nameof(candidates));
         DrainPostedExceptions(close: false);
         if (!DrainPending(cycle)) return Primary;
-        TimeSpan now;
-        try { now = ReadReal(); }
-        catch (Exception exception)
+        var clockRejected = false;
+        bool SampleRealForEvaluation(out TimeSpan sample)
         {
-            if (!PublishActiveEvidence(cycle, () =>
+            sample = LastValidatedReal;
+            if (AbandonedEvaluation || State is ExecutionState.Completing or ExecutionState.Finished) return false;
+            if (!clockRejected)
             {
-                if (!cycle.Any(x => x.Reason == RunReason.InvalidContract && x.Phase == Phase && x.Origin == RunOrigin.Clock))
-                    cycle.Add(new(RunReason.InvalidContract, Phase, RunOrigin.Clock));
-            }, exception)) return Primary;
-            now = lastReal;
-            // Keep any evidence queued during the read, including the rejecting clock itself.
-            if (!DrainPending(cycle)) return Primary;
-            if (!cycle.Any(x => x.Reason == RunReason.InvalidContract && x.Phase == Phase && x.Origin == RunOrigin.Clock))
-                cycle.Add(new(RunReason.InvalidContract, Phase, RunOrigin.Clock));
+                try { sample = ReadReal(); }
+                catch (Exception exception)
+                {
+                    // ReadReal has already queued the clock rejection. Keep the diagnostic,
+                    // including during interruption, and never ask the rejected provider again.
+                    clockRejected = true;
+                    if (!PublishActiveEvidence(cycle, diagnostic: exception)) return false;
+                    sample = LastValidatedReal;
+                }
+            }
+            return DrainPending(cycle);
         }
-        if (AbandonedEvaluation || State is ExecutionState.Completing or ExecutionState.Finished) return Primary;
+        if (!SampleRealForEvaluation(out var now)) return Primary;
         if (cycle.Count > Limits.MaxEvidenceItems)
         {
             cycle = cycle.OrderBy(x => Priority(x.Reason)).ThenBy(x => x.Reason).ThenBy(x => x.Phase).ThenBy(x => x.Origin).Take(Limits.MaxEvidenceItems - 1).ToList();
@@ -886,8 +897,10 @@ public sealed class RunSession
         // Sample the exact lifecycle watch after observation/clock processing,
         // before terminal operation closure collects abandoned delivery evidence.
         SampleLifecycle();
+        // A provider can return after the deadline even without a concurrent timer.
+        // Publish its evidence before a potentially blocking real-clock recheck.
         if (!DrainPending(cycle)) return Primary;
-        if (!PublishActiveEvidence(cycle)) return Primary;
+        if (State == ExecutionState.Running && !SampleRealForEvaluation(out _)) return Primary;
         var closingSampleComplete = false;
         while (true)
         {
@@ -899,7 +912,8 @@ public sealed class RunSession
                 // before timeout candidates can stall during materialization.
                 CollectLatchedInterruptions(cycle);
                 cycle.AddRange(pendingEvents); pendingEvents.Clear();
-                if (cycle.Count != 0 && State == ExecutionState.Running)
+                if (State == ExecutionState.Running &&
+                    (cycle.Count != 0 || operations.Any(x => x.IsOpen && lastReal >= x.NextDeadline)))
                 {
                     foreach (var operation in operations.Where(x => x.IsOpen)) operation.CompleteAt(lastReal);
                     cycle.AddRange(pendingEvents); pendingEvents.Clear();
@@ -913,6 +927,7 @@ public sealed class RunSession
             // can revoke a stalled probe; only one closing sample is attempted.
             DrainPostedExceptions(close: true);
             if (!DrainPending(cycle)) return Primary;
+            if (State == ExecutionState.Running && !SampleRealForEvaluation(out _)) return Primary;
             closingSampleComplete = true;
         }
     }

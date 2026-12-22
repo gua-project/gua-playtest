@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { verifyPurchase, verifyFiles, sha256 } from './fixture-oracle.mjs';
+import { parseFixtureJson, verifyPurchase, verifyFiles, sha256 } from './fixture-oracle.mjs';
 import { checkObservationLinks, checkOwnership, checkRunInputs, checkShopLimits, checkStoredCopies,
   checkTraceQuality, checkTraceResult, checkTraceSnapshots,
   extractPurchase } from './verify-fixture-run.mjs';
@@ -13,6 +13,18 @@ import { checkObservationLinks, checkOwnership, checkRunInputs, checkShopLimits,
 const catalogPath = new URL('../tests/fixtures/playtest/cases.json', import.meta.url);
 const catalogBytes = readFileSync(catalogPath);
 const catalog = JSON.parse(catalogBytes);
+test('fixture integer evidence cannot be produced by rounding or underflow', () => {
+  const raw = '{"revision":1e0,"offset":1.400e1,"counter":0e-999,"elapsed":2.7062,"tolerance":0.05}';
+  assert.deepEqual(parseFixtureJson(Buffer.from(raw)), JSON.parse(raw));
+  for (const value of ['1.00000000000000000001', '0.99999999999999999999', '14.00000000000000000001',
+    '-1e-999', '1e999', '100000000000000001e-17', '9007199254740993']) {
+    assert.throws(() => parseFixtureJson('{"nested":[{"revision":' + value + '}]}'), /fixture-number/);
+  }
+  const copy = '{"relativeMilliseconds":14.00000000000000000001}';
+  const bytes = Buffer.from('{"document":' + copy + '}');
+  const input = { document: { relativeMilliseconds: 14 }, sha256: sha256(Buffer.from(copy)) };
+  assert.throws(() => checkStoredCopies(bytes, [input]), /fixture-number/);
+});
 test('all shop variants pin the same attempt and evidence capacity', () => {
   const pinned = { prepareTimeoutMilliseconds: 20000, cleanupTimeoutMilliseconds: 5000,
     waitTimeoutMilliseconds: 3000, maxSegmentMilliseconds: 3000, traceRecentSteps: 256 };
@@ -37,6 +49,35 @@ test('a finalized stream with recent step eviction or event loss is insufficient
     assert.throws(() => checkTraceQuality({ ...pristine, quality: { ...pristine.quality, ...change } }), /trace-quality/);
   }
 });
+const prepareShop = [
+  ['runner.preparation', { stage: 'Started', code: 'Started' }, 'passed'],
+  ['observation', {}, 'passed'], ['observation', {}, 'passed'],
+  ['runner.preparation', { stage: 'Ready', code: 'Completed' }, 'passed']
+];
+function traceEvents(steps) {
+  return steps.flatMap(([type, data, outcome], stepId) => [
+    { stepId, type: 'step.begin' }, { stepId, type, data }, { stepId, type: 'step.end', data: { outcome } }
+  ]).map((e, i) => ({ ...e, sequence: i + 1 }));
+}
+test('shop submission follows both initial observations and completed preparation', () => {
+  const result = { status: 'Passed', phase: 'Execution', origin: 'Condition', reason: 'GoalSatisfied' };
+  const postProcessing = { complete: true, reasons: [] };
+  const send = ['runner.ui-replay', { receipt: { Succeeded: null } }, 'passed'];
+  const completion = ['runner.ui-replay', { receipt: { Succeeded: true } }, 'passed'];
+  const verify = steps => checkTraceResult({ primaryOutcome: 'passed' },
+    traceEvents([...steps, ['runner.primary', result, 'passed'], ['runner.postprocessing', postProcessing, 'passed']]),
+    { ...result, postProcessing });
+  const [start, checked, enabled, ready] = prepareShop;
+  verify([...prepareShop, send, checked, enabled, completion]);
+  verify([...prepareShop, send, completion, checked, enabled]);
+  for (const steps of [
+    [send, completion, ...prepareShop], [start, send, checked, enabled, ready, completion],
+    [start, checked, send, enabled, ready, completion], [start, checked, enabled, send, ready, completion],
+    [start, checked, ready, send, enabled, completion], [checked, enabled, start, ready, send, completion]
+  ]) assert.throws(() => verify(steps), /trace-order/);
+  assert.throws(() => verify([start, checked, enabled, send, completion]), /ambiguous-or-missing/);
+  assert.throws(() => verify(prepareShop), /trace-receipts/);
+});
 test('trace verdict and postprocessing must confirm the independently saved result in order', () => {
   const result = { status: 'Failed', phase: 'Execution', origin: 'Host', reason: 'ActionUnconfirmed' };
   const postProcessing = { complete: true, reasons: [] };
@@ -47,13 +88,12 @@ test('trace verdict and postprocessing must confirm the independently saved resu
     ['runner.primary', result, 'failed'],
     ['runner.postprocessing', postProcessing, 'passed']
   ];
-  const events = steps.flatMap(([type, data, outcome], stepId) => [
-    { stepId, type: 'step.begin' }, { stepId, type, data }, { stepId, type: 'step.end', data: { outcome } }
-  ]).map((e, i) => ({ ...e, sequence: i + 1 }));
+  const events = traceEvents([...prepareShop, ...steps]);
+  const prefix = traceEvents(prepareShop);
   checkTraceResult(manifest, events, saved);
   const late = [
     { type: 'step.begin' }, { type: 'observation' }, { type: 'step.end', data: { outcome: 'passed' } }
-  ].map((e, i) => ({ ...e, stepId: 4, sequence: events.length + i + 1 }));
+  ].map((e, i) => ({ ...e, stepId: steps.length + prepareShop.length, sequence: events.length + i + 1 }));
   assert.throws(() => checkTraceResult(manifest, [...events, ...late], saved), /trace-order/);
   assert.throws(() => checkTraceResult({ primaryOutcome: 'passed' }, events, saved), /trace-result/);
   for (const mutate of [
@@ -61,11 +101,11 @@ test('trace verdict and postprocessing must confirm the independently saved resu
     e => e[4].data.origin = 'Condition', e => e[4].data.phase = 'Preparation',
     e => e[5].data.outcome = 'passed', e => e[7].data.complete = false,
     e => e[7].data.reasons.push('SaveFailed'), e => e[8].data.outcome = 'failed',
-    e => e[2].sequence = 5, e => e[3].stepId = 9, e => e.splice(4, 1), e => e.push(e[7])
+    e => e[2].sequence = e[4].sequence, e => e[3].stepId = 9, e => e.splice(4, 1), e => e.push(e[7])
   ]) {
-    const modified = structuredClone(events);
+    const modified = structuredClone(events.slice(prefix.length));
     mutate(modified);
-    assert.throws(() => checkTraceResult(manifest, modified, saved), /trace-|ambiguous-or-missing/);
+    assert.throws(() => checkTraceResult(manifest, [...prefix, ...modified], saved), /trace-|ambiguous-or-missing/);
   }
 });
 test('every referenced snapshot must match its content address and descriptor', () => {

@@ -1,4 +1,5 @@
 using Gua.Playtest.Core;
+using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Execution;
 using Xunit;
 
@@ -6,7 +7,7 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed partial class RunTests
 {
-    private static RunSession WithLifecycle(Clock clock, Action poll, IClock? condition = null)
+    private static RunSession WithLifecycle(IClock clock, Action poll, IClock? condition = null)
     {
         var run = new RunSession(Limits(), clock, condition ?? clock, Condition());
         run.BeginPreparation();
@@ -16,6 +17,103 @@ public sealed partial class RunTests
         boundary.InitialLifecycleFailure = () => { poll(); return null; };
         run.BeginRunning(boundary);
         return run;
+    }
+
+    [Theory]
+    [InlineData(1, 5000, RunReason.MaxDuration, ResultStatus.TimedOut)]
+    [InlineData(2, 5000, RunReason.MaxDuration, ResultStatus.TimedOut)]
+    [InlineData(1, 4998, RunReason.InvalidContract, ResultStatus.Invalid)]
+    [InlineData(2, 4998, RunReason.InvalidContract, ResultStatus.Invalid)]
+    [InlineData(2, 4999, RunReason.GoalSatisfied, ResultStatus.Passed)]
+    public void LifecycleClockBeforePrimaryParticipatesInTheSameUnit(
+        int probe, int time, RunReason expected, ResultStatus status)
+    {
+        var clock = new Clock();
+        int calls = 0;
+        bool armed = false;
+        var run = WithLifecycle(clock, () => { if (armed && ++calls == probe) clock.At(time); });
+        clock.At(4999);
+        armed = true;
+        var primary = run.Evaluate(Unit(), clock.Elapsed)!;
+        Assert.Equal(expected, primary.Cause.Reason);
+        Assert.Equal(status, primary.Status);
+        Assert.True(run.GoalVerified);
+        Assert.Single(run.Events, e => e.Reason == RunReason.GoalSatisfied);
+        Assert.Single(run.Events, e => e.Reason == expected);
+        if (expected == RunReason.InvalidContract)
+        {
+            Assert.Equal(RunOrigin.Clock, primary.Cause.Origin);
+            Assert.Contains(run.Exceptions, e => e.Type == "System.InvalidOperationException");
+        }
+        Assert.Equal(2, calls);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task StalledClockAfterLifecycleCannotBlockInterruptionOrPublishLateSuccess(int probe)
+    {
+        using var clock = new OwnerReadBarrierClock();
+        int calls = 0;
+        var run = WithLifecycle(clock, () => { if (++calls == probe) clock.ArmOwner(); }, new Clock());
+        var evaluating = RunBlockingFixture(() => run.Evaluate(Unit(), TimeSpan.Zero));
+        try
+        {
+            await clock.Entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            var result = await RunBlockingFixture(() => run.Evaluate(cancelled: true)).WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.Equal(RunReason.Cancelled, result!.Cause.Reason);
+            Assert.True(run.GoalVerified);
+            Assert.Single(run.Events, e => e.Reason == RunReason.GoalSatisfied);
+            Assert.False(evaluating.IsCompleted);
+            var events = run.Events.ToArray();
+            clock.Resume.Set();
+            Assert.Same(result, await evaluating.WaitAsync(TimeSpan.FromSeconds(1)));
+            Assert.Equal(events, run.Events);
+            Assert.Equal(probe, calls);
+        }
+        finally
+        {
+            clock.Resume.Set();
+            await evaluating.WaitAsync(TimeSpan.FromSeconds(1));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LifecycleClockBeforePrimaryChecksOpenDeadlinesWithoutAGoal(bool sent)
+    {
+        var clock = new Clock();
+        bool armed = false;
+        var run = WithLifecycle(clock, () => { if (armed) clock.At(sent ? 1000 : 5000); });
+        if (sent)
+        {
+            var operation = run.ApproveOperation(1, run.Limits.WaitTimeout)!;
+            operation.BeginDispatch(0);
+            operation.Actions!.ConfirmSent(0);
+        }
+        clock.At(sent ? 999 : 4999);
+        armed = true;
+        var primary = run.Evaluate();
+        Assert.NotNull(primary);
+        Assert.Equal(sent ? RunReason.ActionUnconfirmed : RunReason.MaxDuration, primary.Cause.Reason);
+        if (sent) Assert.Single(run.Events, e => e.Reason == RunReason.WaitExpired && e.Origin == RunOrigin.Host);
+        Assert.False(run.GoalVerified);
+    }
+
+    [Fact]
+    public void ConditionClockBeforePrimaryCannotCarrySuccessPastTheRealDeadline()
+    {
+        var clock = new Clock();
+        var condition = new BlockingConditionClock(clock, 5000);
+        var run = new RunSession(Limits(), clock, condition, Condition());
+        run.BeginPreparation();
+        run.BeginRunning();
+        clock.At(4999);
+        condition.Block = true;
+        var primary = run.Evaluate(Unit(), clock.Elapsed)!;
+        Assert.Equal(RunReason.MaxDuration, primary.Cause.Reason);
+        Assert.True(run.GoalVerified);
     }
 
     [Theory]
@@ -94,14 +192,45 @@ public sealed partial class RunTests
         Assert.Equal(TimeSpan.FromMilliseconds(350), wait.NextDeadline);
     }
 
-    private sealed class BlockingConditionClock(Clock real) : IClock
+    [Theory]
+    [InlineData("arm")]
+    [InlineData("certify")]
+    [InlineData("start")]
+    [InlineData("certified-start")]
+    public void ConditionClockBeforeRunningCannotOverrunPreparation(string stage)
+    {
+        var clock = new Clock();
+        var condition = new BlockingConditionClock(clock, 1000);
+        var run = new RunSession(Limits(), clock, condition, Condition());
+        run.BeginPreparation();
+        var capture = stage is "certified-start" or "certify" ? run.ArmRunningBoundary() : null;
+        RunStartBoundary CertifyBoundary() => capture!.Certify(capture.RequestId, TimeSpan.Zero,
+            new(TimeSpan.Zero, Unit("false"), Unit("false")), "deadline-probe", true);
+        var boundary = stage == "certified-start" ? CertifyBoundary() : null;
+        clock.At(999);
+        condition.Block = true;
+        var error = Assert.Throws<TimeoutException>(() =>
+        {
+            if (stage == "arm") run.ArmRunningBoundary();
+            else if (stage == "certify") CertifyBoundary();
+            else if (stage == "start") run.BeginRunning();
+            else run.BeginRunning(boundary!);
+        });
+        Assert.Equal("PreparationDeadlineReached", error.Message);
+        Assert.Equal(ExecutionState.Preparing, run.State);
+        Assert.False(run.GoalVerified);
+        Assert.Null(run.RunningOrigin);
+        Assert.Equal(RunReason.PreparationTimeout, run.Evaluate()!.Cause.Reason);
+    }
+
+    private sealed class BlockingConditionClock(Clock real, int advanceTo = 250) : IClock
     {
         public bool Block { get; set; }
         public TimeSpan Elapsed
         {
             get
             {
-                if (Block) real.At(250);
+                if (Block) real.At(advanceTo);
                 return real.Elapsed;
             }
         }
