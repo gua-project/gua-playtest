@@ -18,15 +18,18 @@ click-run --allow-root <input-output-root> --allow-root <game-root>
 ```
 
 The [launch/identity/root/argument rules](observation-runtime.md) apply. The UI ID
-contains1..128 ASCII letters/digits or `-_.:`. Environment.permissions.actionIds
-must be exactly `["click"]`, rawInput false, and the scalar success read must be
-explicitly allowed. Optional Scenario.setup is a desired initial condition only:
-immediate assertions/all/any are read in the same batched synchronization unit
-and evaluated by PreparedCondition before Running. Every read needs permission;
-false/unknown refuses before any click. No fixture or state mutation is supplied.
+contains 1..128 ASCII letters/digits or `-_.:`. Environment.permissions.actionIds
+must be exactly `["click"]`, rawInput false. The required success condition is
+one explicitly permitted scalar assertion. Optional Scenario.setup describes
+the desired initial state. Immediate assertions, all and any share the initial
+synchronization unit and are evaluated by PreparedCondition before Running.
+Every read needs permission and a supported type. A false or unknown Setup
+refuses the run before any click. No fixture or state mutation is supplied.
 Scenario.constraints.allowedActionIds, when present, must also allow click.
-Credentials, fixture, navigation, grouped/temporal Goal or failure conditions
-remain outside this lane. `observe-run` still refuses Setup and every
+Credentials, fixture, navigation, grouped or temporal Goals and failure
+conditions remain outside this lane. [Ordered fixed clicks](guild-herb.md)
+allow all groups of standard UI assertions in Setup and success under Player.
+`observe-run` still refuses Setup and every
 input permission and never accepts `--target-id`.
 
 The supplied action ceiling is not increased. If the initial Goal already holds,

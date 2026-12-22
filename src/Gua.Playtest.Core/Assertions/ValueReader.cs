@@ -56,29 +56,78 @@ internal static class ValueReader
     internal static JsonObject SchemaDocument(JsonObject document)
     {
         var result = document.DeepClone().AsObject();
-        Normalize(result);
+        // Only descend through contract-defined fields. Input arguments can be
+        // arbitrary objects, even ones with the same keys as conditions or Values.
+        switch (ContractSemantics.Text(result, "kind"))
+        {
+            case "scenario":
+                Condition(result["setup"]);
+                if (result["goal"] is JsonObject goal)
+                {
+                    Condition(goal["success"]);
+                    Condition(goal["failure"]);
+                }
+                break;
+            case "replayPlan":
+                Condition(result["initial"]);
+                if (result["checkpoints"] is JsonArray checkpoints)
+                    foreach (var point in checkpoints.OfType<JsonObject>()) Condition(point["condition"]);
+                break;
+            case "plannerDecision" when result["decision"] is JsonObject decision:
+                Condition(decision["condition"]);
+                break;
+            case "plannerInput" when result["observation"] is JsonObject observation && observation["reads"] is JsonArray reads:
+                foreach (var read in reads.OfType<JsonObject>()) NormalizeValue(read["value"]);
+                break;
+        }
         return result;
 
-        static void Normalize(JsonNode node)
+        static void Condition(JsonNode? node)
         {
-            if (node is JsonObject map)
+            if (node is not JsonObject map) return;
+            // Check original lexemes before JsonSchema.Net can round a tiny
+            // fraction to an integer. Only this structural copy is normalized.
+            switch (ContractSemantics.Text(map, "kind"))
             {
-                var type = ValueTypeIdentity.Read(map);
-                if (map.ContainsKey("value") && (type.Kind is "number" or "integer" || (type.IsCollection && type.ElementKind is "number" or "integer")))
-                {
-                    var value = Read(map, null);
-                    map["value"] = SchemaValue(map, value)["value"]!.DeepClone();
-                }
-                if (ContractSemantics.Text(map, "kind") == "assertion" && map["tolerance"] is { } tolerance)
-                {
-                    if (tolerance.GetValueKind() != JsonValueKind.Number) throw new ContractException("ToleranceInvalid");
-                    double number = double.Parse(tolerance.ToJsonString(), CultureInfo.InvariantCulture);
-                    if (!double.IsFinite(number) || number < 0) throw new ContractException("ToleranceInvalid");
-                    map["tolerance"] = 0;
-                }
-                foreach (var item in map) if (item.Value is not null) Normalize(item.Value);
+                case "all" or "any" when map["conditions"] is JsonArray children:
+                    foreach (var child in children) Condition(child);
+                    break;
+                case "time":
+                    NormalizeInteger(map, "withinMilliseconds");
+                    NormalizeInteger(map, "forMilliseconds");
+                    Condition(map["condition"]);
+                    break;
+                case "targets":
+                    NormalizeInteger(map, "count");
+                    break;
+                case "assertion":
+                    NormalizeValue(map["expected"]);
+                    if (map["tolerance"] is { } tolerance)
+                    {
+                        if (tolerance.GetValueKind() != JsonValueKind.Number) throw new ContractException("ToleranceInvalid");
+                        double number = double.Parse(tolerance.ToJsonString(), CultureInfo.InvariantCulture);
+                        if (!double.IsFinite(number) || number < 0) throw new ContractException("ToleranceInvalid");
+                        map["tolerance"] = 0;
+                    }
+                    break;
             }
-            else if (node is JsonArray array) foreach (var item in array) if (item is not null) Normalize(item);
+        }
+
+        static void NormalizeValue(JsonNode? node)
+        {
+            if (node is not JsonObject map || !map.ContainsKey("value")) return;
+            var type = ValueTypeIdentity.Read(map);
+            if (type.Kind is "number" or "integer" || (type.IsCollection && type.ElementKind is "number" or "integer"))
+            {
+                var value = Read(map, null);
+                map["value"] = SchemaValue(map, value)["value"]!.DeepClone();
+            }
+        }
+
+        static void NormalizeInteger(JsonObject map, string field)
+        {
+            if (map[field] is { } number && number.GetValueKind() == JsonValueKind.Number)
+                map[field] = ExactInteger(number.ToJsonString());
         }
     }
 
@@ -108,31 +157,7 @@ internal static class ValueReader
         }
     }
 
-    internal static long ExactInteger(string token)
-    {
-        // Decide integrality on decimal digits before binary64 rounding. Bound work by token length.
-        var negative = token.StartsWith('-');
-        var unsigned = negative ? token[1..] : token;
-        int exponentIndex = unsigned.IndexOfAny(['e', 'E']);
-        var mantissa = exponentIndex < 0 ? unsigned : unsigned[..exponentIndex];
-        var exponentText = exponentIndex < 0 ? "0" : unsigned[(exponentIndex + 1)..];
-        int dot = mantissa.IndexOf('.');
-        var digits = mantissa.Replace(".", "", StringComparison.Ordinal).TrimStart('0');
-        if (digits.Length == 0) return 0;
-        if (!int.TryParse(exponentText, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var exponent)) throw new ContractException("IntegerRange");
-        long scale = (long)exponent - (dot < 0 ? 0 : mantissa.Length - dot - 1);
-        int trailingZeros = digits.Length - digits.TrimEnd('0').Length;
-        if (scale < -trailingZeros) throw new ContractException("IntegerRange");
-        if (scale < 0) digits = digits[..(digits.Length + (int)scale)];
-        else
-        {
-            if (digits.Length + scale > 16) throw new ContractException("IntegerRange");
-            digits += new string('0', (int)scale);
-        }
-        if (digits.Length > 16 || !long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var value) || value > 9007199254740991L)
-            throw new ContractException("IntegerRange");
-        return negative ? -value : value;
-    }
+    internal static long ExactInteger(string token) => WireIntegers.Read(token);
 
     internal static void CheckUnicode(string value)
     {

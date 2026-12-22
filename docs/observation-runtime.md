@@ -21,8 +21,12 @@ only `APPDATA` and `FACTORY_SAVE_DIR`, each an existing directory within an allo
 root. Save-file arguments remain explicit game arguments. `GUA_BRIDGE_PORT` is
 set from Environment.connection.endpoint, which must be an explicit IPv4
 `ws://127.0.0.1:<port>/` endpoint without credentials, query or fragment.
-The child otherwise retains SystemProcessLauncher's existing inherited environment;
-this mechanism is not a game-process sandbox or permission grant.
+SystemProcessLauncher removes `OPENAI_API_KEY`, `OPENAI_ADMIN_KEY`,
+`OPENAI_ACCESS_TOKEN`, `AZURE_OPENAI_API_KEY`, `CODEX_API_KEY`, `CODEX_AUTH_TOKEN`
+and `CHATGPT_AUTH_TOKEN` from the child's inherited environment and explicit
+overrides, ignoring name case. Other environment variables remain inherited.
+Run trusted games in an environment free of other secrets. The launcher
+does not isolate files, accounts, or network access.
 Arguments must be non-secret; credential-bearing arguments are outside this lane.
 Arguments containing password/token/authorization/secret markers are refused.
 Do not pass credentials through game arguments or the inherited process environment.
@@ -36,18 +40,40 @@ BuildId is never used as the game build identity. An external provenance record
 must additionally bind that executable and its DLL/package hashes to the selected
 source commit/archive. The command does not infer archive provenance from a hash.
 
-The current lane accepts one immediate scalar `assertion` success condition, with
-bool/integer/number/string reads explicitly allowed by Environment. It refuses
-Setup/fixture, credentials, failure conditions, grouped/temporal conditions,
-navigation, input permissions and raw input before launching. Player and Debug
-are accepted only when the actual host observation profile matches; nothing
-promotes the host profile. Snapshot reads claim no interval continuity.
-Other CLI commands retain their existing execution-capability checks.
+`observe-run` requires a success condition and allows a failure condition.
+It refuses Setup, fixture, credentials, navigation, input permissions and raw
+input before launching. Player and Debug require the actual host profile to match.
+
+## Condition reads
+
+Both Goal trees may use `assertion`, `targets`, `all`, `any` and `time`. All
+branches are prepared before launch, even when another branch can decide the
+result. Each assertion needs its complete read in Environment.permissions.reads.
+Reads support bool, integer, number, string and their lists and sets where the
+selected Gua region provides them. These commands have no trusted enum catalog
+input. For a UI or Object target search, grant a standard string `id` read on
+that exact selector. Only a confirmed complete search can establish zero.
+For a limited Object search, a returned match can prove `exists` or satisfy
+`any` even when Gua reports more matches. Two returned matches make `one`
+ambiguous. Counts, `all` and `none` require a complete search.
+
+Standard UI conditions share one tree. A mixed batch checks each source's
+revision through the observation boundary. A changed source contributes stale
+evidence. A positive `forMilliseconds` requires every leaf inside that hold
+to be a World property with Observe history. `withinMilliseconds` and a zero
+hold also work on snapshots. A gap resets an unfinished hold and the next
+subscription establishes a fresh boundary. See [Condition](conditions.md)
+for the inclusive start deadline and [Gua bridge](gua-bridge.md) for identities.
+
+## Deadlines and evidence
 
 The real clock begins before Preparing. Scenario and Environment duration/action
 ceilings are reduced by the existing EffectiveExecution resolver. Preparing uses
 the Environment preparation deadline, while each Gua request uses its wait
 timeout. Conditions, primary-result arbitration and cancellation stay in Runner.
+Launch spaces at most 100 connection attempts by the preparation timeout
+divided by 100, clamped to 25–250 ms. Attach keeps the 25 ms interval.
+The preparation deadline always bounds the attempts.
 There is no alternate Goal evaluator. The observation module availability check
 is not a live Codex/provider check.
 `maxActions: 0` remains zero: the certified initial Goal can pass, otherwise the

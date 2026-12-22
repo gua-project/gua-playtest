@@ -224,6 +224,16 @@ public sealed class ReplayTests
             if (initial) plan["initial"] = JsonNode.Parse(Assertion);
             File.WriteAllText(PlanPath, plan.ToJsonString());
         }
+        public void SetOffsets(params long[] offsets)
+        {
+            var path = Path.Combine(Root, "recording.json");
+            var recording = JsonNode.Parse(File.ReadAllText(path))!;
+            for (int i = 0; i < offsets.Length; i++) recording["steps"]![i]!["relativeMilliseconds"] = offsets[i];
+            File.WriteAllText(path, recording.ToJsonString());
+            var plan = JsonNode.Parse(File.ReadAllText(PlanPath))!;
+            plan["recording"] = Ref("recording.json");
+            File.WriteAllText(PlanPath, plan.ToJsonString());
+        }
         private JsonObject Ref(string name) => new() { ["path"] = name, ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(Root, name)))) };
         public ValueTask<ResolvedReplay> Load() => ResolvedReplay.LoadAsync(PlanPath, [Root], new(10, 1000));
         public void Dispose() => Directory.Delete(Root, true);
@@ -257,6 +267,8 @@ public sealed class ReplayTests
         public bool Neutral = true, SkipSend, Duplicate, GuardTwice, OmitGuard;
         public Action? AfterPlayback;
         public Func<ReplayCheck>? PreflightOverride;
+        public Func<bool>? ClockPolicy;
+        public bool UsesSimulationClock => ClockPolicy?.Invoke() ?? false;
         public Action? OnSend { get; set; }
         public Func<CancellationToken, ValueTask>? BeforeResult { get; set; }
         public Func<CancellationToken, ValueTask>? BetweenSends { get; set; }
@@ -794,6 +806,30 @@ public sealed class ReplayTests
         Assert.Equal(ResultStatus.Invalid, result.Run.Primary.Status); Assert.False(result.Progress.PlanCompleted);
         Assert.Equal(0, result.Progress.CompletedSteps); Assert.Equal(0, result.Progress.DispatchedSteps);
     }
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task RealtimeRecordingCannotStartAHoldThatCannotFitItsRelease(int loseTimeOnCheck)
+    {
+        using var files = new Fixture(gameInput: true);
+        files.SetOffsets(0, 11);
+        var clock = new CheckpointBoundaryClock();
+        var playback = new Playback();
+        playback.PreflightOverride = () =>
+        {
+            // At preflight only the 10s Run ceiling exists. After approval
+            // the 1s action deadline is the stricter bound.
+            if (playback.Checks == loseTimeOnCheck) clock.MoveTo(TimeSpan.FromMilliseconds(loseTimeOnCheck == 1 ? 9990 : 990));
+            return ReplayCheck.Approved;
+        };
+        var result = await Run(await files.Load(), new(clock), playback, clock);
+        Assert.Equal(0, playback.Sends);
+        Assert.Equal(0, result.Progress.DispatchedSteps);
+        Assert.False(result.Progress.PlanCompleted);
+        Assert.Equal(RunOrigin.Budget, result.Run.Primary.Cause.Origin);
+        Assert.DoesNotContain(result.Run.Events, e => e.Reason == RunReason.ActionUnconfirmed);
+    }
+
     [Fact]
     public async Task WholeBatchBudgetRejectionNeverPartiallyStarts()
     {
@@ -1204,25 +1240,33 @@ public sealed class ReplayTests
         Assert.Contains(result.Run.Exceptions, e => e.Type == typeof(ArgumentException).FullName && e.StackTrace is not null);
     }
     [Theory]
-    [InlineData("caller", RunReason.Cancelled, RunOrigin.User, 4)]
-    [InlineData("alien", RunReason.ExecutionError, RunOrigin.Host, 1)]
-    [InlineData("typed", RunReason.ActionFailed, RunOrigin.Condition, 1)]
-    [InlineData("clock", RunReason.InvalidContract, RunOrigin.Clock, 2)]
-    public async Task PreflightRetainsClassifiedCauseAndCallerIdentity(string mode, RunReason reason, RunOrigin origin, int exit)
+    [InlineData("caller", RunReason.Cancelled, RunOrigin.User, 4, false)]
+    [InlineData("alien", RunReason.ExecutionError, RunOrigin.Host, 1, false)]
+    [InlineData("typed", RunReason.ActionFailed, RunOrigin.Condition, 1, false)]
+    [InlineData("clock", RunReason.InvalidContract, RunOrigin.Clock, 2, false)]
+    [InlineData("caller", RunReason.Cancelled, RunOrigin.User, 4, true)]
+    [InlineData("alien", RunReason.ExecutionError, RunOrigin.Host, 1, true)]
+    [InlineData("typed", RunReason.ActionFailed, RunOrigin.Condition, 1, true)]
+    [InlineData("clock", RunReason.InvalidContract, RunOrigin.Clock, 2, true)]
+    [InlineData("io", RunReason.ExecutionError, RunOrigin.Host, 1, true)]
+    public async Task PreflightRetainsClassifiedCauseAndCallerIdentity(string mode, RunReason reason, RunOrigin origin, int exit, bool clockPolicy)
     {
         using var files = new Fixture(); var clock = new MonotonicClock(); using var cancellation = new CancellationTokenSource();
         var original = new IOException("preflight boundary");
-        var playback = new Playback { PreflightOverride = () =>
+        Exception Fault()
         {
-            if (mode == "caller") { cancellation.Cancel(); throw new OperationCanceledException(cancellation.Token); }
-            if (mode == "alien") throw new OperationCanceledException(new CancellationToken(true));
-            if (mode == "clock") throw new ClockProviderException(original);
-            throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Condition), original);
-        } };
+            if (mode == "caller") { cancellation.Cancel(); return new OperationCanceledException(cancellation.Token); }
+            if (mode == "alien") return new OperationCanceledException(new CancellationToken(true));
+            if (mode == "clock") return new ClockProviderException(original);
+            if (mode == "io") return original;
+            return new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Condition), original);
+        }
+        var playback = clockPolicy ? new Playback { ClockPolicy = () => throw Fault() }
+            : new Playback { PreflightOverride = () => throw Fault() };
         var result = await Run(await files.Load(), new(clock), playback, clock, token: cancellation.Token);
         Assert.Equal(reason, result.Run.Primary.Cause.Reason); Assert.Equal(origin, result.Run.Primary.Cause.Origin);
         Assert.Equal(exit, result.Run.ExitCode); Assert.Equal(0, playback.Plays); Assert.Equal(0, playback.Sends);
-        if (mode is "typed" or "clock") Assert.Contains(result.Run.Exceptions, e => e.Type == typeof(IOException).FullName);
+        if (mode is "typed" or "clock" or "io") Assert.Contains(result.Run.Exceptions, e => e.Type == typeof(IOException).FullName);
     }
     [Fact]
     public async Task ApprovedTimedSecretFaultRetainsHostOriginAndOriginalEvidence()

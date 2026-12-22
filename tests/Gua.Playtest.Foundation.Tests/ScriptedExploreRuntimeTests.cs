@@ -21,6 +21,10 @@ public sealed class ScriptedExploreRuntimeTests
     [Theory]
     [InlineData("ui-click-host", 0, 1)]
     [InlineData("roundtrip", 0, 1)]
+    [InlineData("condition-roundtrip", 0, 1)]
+    [InlineData("objective-only", 5, 1)]
+    [InlineData("failure-at-start", 1, 0)]
+    [InlineData("private-failure", 2, 0)]
     [InlineData("ui-click-host-already", 0, 0)]
     [InlineData("ui-click-host-fail", 1, 1)]
     [InlineData("ui-click-host-private-event", 11, 1)]
@@ -60,7 +64,7 @@ public sealed class ScriptedExploreRuntimeTests
         environment["limits"]!["cleanupTimeoutMilliseconds"] = 3000;
         environment["limits"]!["waitTimeoutMilliseconds"] = 1000;
         environment["limits"]!["maxDecisions"] = 4;
-        var nativeProgress = mode is "ui-click-host" or "ui-click-host-no-goal" or "roundtrip"
+        var nativeProgress = mode is "ui-click-host" or "ui-click-host-no-goal" or "roundtrip" or "condition-roundtrip"
             or "ui-click-host-no-result" or "cancel-consumed";
         if (nativeProgress)
         {
@@ -87,6 +91,29 @@ public sealed class ScriptedExploreRuntimeTests
         {
             read["target"]!["selector"] = new JsonObject { ["role"] = new JsonObject { ["value"] = "button", ["match"] = "regex" } };
             scenario["goal"]!["success"]!["read"] = read.DeepClone(); environment["permissions"]!["reads"]!.AsArray()[0] = read.DeepClone();
+        }
+        if (mode == "objective-only") scenario["goal"]!.AsObject().Remove("success");
+        if (mode == "condition-roundtrip")
+        {
+            var checkedNow = scenario["goal"]!["success"]!.DeepClone();
+            var visible = checkedNow.DeepClone();
+            visible["read"]!["field"] = "visible";
+            var atStart = new JsonObject { ["kind"] = "time", ["withinMilliseconds"] = 0, ["condition"] = visible };
+            scenario["goal"]!["success"] = new JsonObject { ["kind"] = "all", ["conditions"] = new JsonArray(atStart, checkedNow) };
+            var disabled = checkedNow.DeepClone();
+            disabled["read"]!["field"] = "enabled"; disabled["expected"]!["value"] = false;
+            scenario["goal"]!["failure"] = new JsonObject { ["kind"] = "any", ["conditions"] = new JsonArray(disabled) };
+        }
+        if (mode is "failure-at-start" or "private-failure")
+        {
+            var failure = scenario["goal"]!["success"]!.DeepClone();
+            failure["expected"]!["value"] = false;
+            if (mode == "private-failure")
+            {
+                failure["read"]!["target"]!["selector"] = new JsonObject { ["role"] = new JsonObject { ["value"] = "button" } };
+                environment["permissions"]!["reads"]!.AsArray().Add(failure["read"]!.DeepClone());
+            }
+            scenario["goal"]!["failure"] = failure;
         }
         var listener = new TcpListener(IPAddress.Loopback, 0); listener.Start(); int port = ((IPEndPoint)listener.LocalEndpoint).Port; listener.Stop();
         environment["connection"] = new JsonObject { ["endpoint"] = $"ws://127.0.0.1:{port}" };
@@ -129,10 +156,16 @@ public sealed class ScriptedExploreRuntimeTests
         { exit, code = parsed.RootElement.GetProperty("code").GetString(), directory = d.GetProperty("artifactDirectory").GetString(),
             actions = d.GetProperty("actions").GetInt32(), requests = d.GetProperty("plannerRequests").GetInt32(), phase = d.GetProperty("phase").GetString() }); }
         Assert.True(exit == expectedExit, exit == expectedExit ? "" : Summary());
-        if (mode is "debug" or "private-goal" or "missing-public-permission" or "non-exact-goal")
+        if (mode is "debug" or "private-goal" or "private-failure" or "missing-public-permission" or "non-exact-goal")
         { Assert.Contains("ScriptedExplorePublicUiRequired", output.ToString()); Assert.False(File.Exists(pid)); return; }
         using var result = JsonDocument.Parse(output.ToString()); var details = result.RootElement.GetProperty("details");
         Assert.Equal("scripted-ui-explore", details.GetProperty("driver").GetString());
+        if (mode == "objective-only")
+        {
+            Assert.Equal("Unverified", result.RootElement.GetProperty("status").GetString());
+            Assert.Equal("ExplorationFinished", result.RootElement.GetProperty("code").GetString());
+        }
+        if (mode == "failure-at-start") Assert.Equal("FailureCondition", result.RootElement.GetProperty("code").GetString());
         if (mode is "ui-click-host-no-result" or "cancel-consumed")
             Assert.True(result.RootElement.GetProperty("code").GetString() == "ActionUnconfirmed", Summary());
         Assert.Equal(expectedClicks, int.Parse(await File.ReadAllTextAsync(pid + ".clicks")));
@@ -183,8 +216,13 @@ public sealed class ScriptedExploreRuntimeTests
         await Assert.ThrowsAsync<SocketException>(() => socket.ConnectAsync(IPAddress.Loopback, port));
         if (mode is "roundtrip" or "ui-click-host-no-goal")
             await RunReportConsumptionAssertions.VerifyAsync(result.RootElement, Path.Combine(root, "scenario.json"), root, root);
-        if (mode == "roundtrip")
+        if (mode is "roundtrip" or "condition-roundtrip")
         {
+            if (mode == "condition-roundtrip")
+            {
+                environment["environmentId"] = "alternate.player";
+                await File.WriteAllTextAsync(Path.Combine(root, "environment.json"), environment.ToJsonString());
+            }
             var recording = Assert.Single(Directory.GetFiles(details.GetProperty("artifactDirectory").GetString()!, "recording.json", SearchOption.AllDirectories));
             await VerifyPlayerRoundTripAsync(root, executable, hash, probe, recording, details.GetProperty("runId").GetString()!);
         }
@@ -280,6 +318,15 @@ public sealed class ScriptedExploreRuntimeTests
         Assert.True(replayDetails.GetProperty("acceptedAtStart").GetBoolean());
         Assert.NotEqual(trialDetails.GetProperty("runId").GetString(), replayDetails.GetProperty("runId").GetString());
         await VerifyReplayAsync(replayJson.RootElement, "adopted");
+        var copy = Path.Combine(Path.GetDirectoryName(plan)!, "scenario.json");
+        var original = await File.ReadAllBytesAsync(copy);
+        var replaced = JsonNode.Parse(original)!;
+        replaced["goal"]!["objective"] = "A different objective.";
+        await File.WriteAllTextAsync(copy, replaced.ToJsonString());
+        var refusedGoal = await Command(Replay("replaced-goal", false));
+        using (refusedGoal.Json) Assert.Equal(2, refusedGoal.Exit);
+        Assert.False(File.Exists(Path.Combine(root, "replaced-goal.pid")));
+        await File.WriteAllBytesAsync(copy, original);
         // Alter only the private copied input. Old trial/adoption cannot authorize
         // a changed Recording, while the original Explore Recording stays fixed.
         await File.AppendAllTextAsync(Path.Combine(Path.GetDirectoryName(plan)!, "recording.json"), " ");

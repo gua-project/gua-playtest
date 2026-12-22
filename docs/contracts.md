@@ -52,6 +52,27 @@ Value v1 uses bool/integer/number/string/enum/list/set; integer range is ±90071
 
 現在の接続では `GuaVersion.EnsureCompatible` で ABI 1 とプロトコル `"2"` を確認し、経路に必要な機能も確認します。例えば観測には `observe_v1` が必要です。SDK は上表の版に固定し、接続先ゲームは経路ごとの互換条件で判断します。UI tree v2、World tree v1、Value/Observe v1、Trace v1、metadata v2、Timed Segment v1、spatial-r1 にはそれぞれ独立した版があります。UI Recording の読み取りは v1 に対応し、ゲーム入力の v2 は `GuaTimedSegmentImport.FromRecording` を使います。Recording v2 がスキーマ検証に通っても、UI の v2 再生が使えるとは限りません。
 
+### Exact control integers
+
+Validation checks decimal digits before converting time and count controls to
+runtime integers. For example, `100e0` is exactly 100 and `1e-99` is fractional.
+This applies to condition counts and durations, resource limits, Replay
+checkpoints, Object selector `limit`, Planner wait and input timing, and
+numeric input enums including `semanticValueType`. Gua action maps keep their
+own numeric ranges. The schema version, session epoch, revision and string
+length bounds must be exact integers. Navigation readiness also checks the
+provider's space epoch, query count and hit count limits before use.
+An Environment's optional navigation profile applies the same exact conversion
+to the version, space epoch, axis polarities, stopping time and budget fields.
+An invalid decision is consumed
+once and cannot authorize dispatch. Gua Recording step offsets are checked in
+standalone files, pinned references and the timed adapter. The decoded model
+may use a canonical integer spelling for controls. Original file bytes,
+hashes, typed Values and arbitrary input arguments retain their own identity.
+Condition validation follows the declared Goal, Setup, checkpoint, initial and
+wait fields. A vector argument with an extra `kind` member remains input data.
+The exact check is independent of schema evaluation and timing capability.
+
 ## Targets and observation identity
 
 Target source is `ui`, `object`, or `world`. UI Selector is the original Gua selector object; object Selector is the original world-selector. World properties have no selector. Read region is `standard` with a field, `observe` with a name, or world `property` with a name. Same-named standard fields and Observe registrations never shadow one another. Standard field paths use documented tree names, for example `visible`, `state.checked`, `position.x`; `worldPosition` is not an invented wire field. Whole vector objects are not Gua Value scalars; compare their documented numeric components.

@@ -32,7 +32,9 @@ Other transition requests fail with fixed codes. `BeginRunning` uses one real Ru
 
 ## Complete candidate priority and tie-break
 
-`Evaluate` は実時間を一度読み、取消と Run 全体の期限を含めて一つの評価単位を処理します。同じ評価単位に属するコールバックはまとめて評価します。Goal が成立した後も成功・失敗の両方の条件木を評価し、エラーは終端候補に残します。同じ優先度では表の理由の順、次に phase、origin の列挙順で決めます。
+`Evaluate` は同じ評価単位に属するコールバック、取消、期限をまとめて判定します。Goal が成立した後も成功・失敗の両方の条件木を評価し、エラーは終端候補に残します。同じ優先度では表の理由の順、次に phase、origin の列挙順で決めます。
+
+同期処理中にも実時間は進みます。開始準備では条件時計の読み取りや条件の初期化を終えた後も、準備期限に達していないことを確認します。`Running` の通常評価では条件の評価と生存確認の後、終了時の生存確認を行った場合はその後にも、ロックの外で実時計を再確認します。これらの間に全体期限に達した場合、確認済みの Goal は記録し、同じ評価単位の候補に `MaxDuration` を加えます。時計が逆行した場合は `InvalidContract` が優先します。中断によって評価を打ち切る経路は、取得済みの時刻と確定済みの事実だけで判定します。
 
 | Priority | Reasons in tie-break order | Status |
 | --- | --- | --- |
@@ -68,7 +70,7 @@ primary publication samples IsCancellationRequested
 directly, so delayed cancellation callbacks cannot permit an in-flight Goal to pass.
 The same gate samples the nondecreasing validated real-time watermark: the executor
 timer's already-observed absolute deadline cannot be hidden by delayed timeout
-candidate materialization. This needs no additional provider-clock read. Late token
+candidate materialization. The gate itself never calls the clock provider. Late token
 or deadline evidence follows the ordinary terminal closure, completion recollection
 and closing lifecycle sample before primary publication; probes remain outside the
 short gate and interruption can still revoke a stalled sample.
@@ -132,6 +134,22 @@ Before abandoning a stalled owner, the controller collects already-faulted/cance
 Real and condition clock instances are supplied by the trusted execution policy, never a Planner. The real clock must advance independently of simulation. `FiniteOperation.RunAsync` bounds async work and caller cancellation even when its returned task ignores cancellation. It cannot preempt a synchronous blocking delegate, so providers must return their task promptly; concrete process/transport termination is owned by their adapter. No reconnect, wait or cleanup extends the Running deadline.
 
 ## Budgets and approved work
+
+An unconfirmed sent operation that reaches its own result deadline records
+both `ActionUnconfirmed` and the Host's `WaitExpired` event. The former has
+higher priority. Early cancellation alone supplies no expiry evidence. A
+Run-level `TimedOut / MaxDuration` requires its own real-time deadline.
+See the [lost purchase response](fixture-evidence.md) for the independent checks.
+
+実時間の Timed Segment は、承認時に区間全体が Run・操作・観測のうち最も早い期限より前に終わることを確認する。
+最初の送信時にも、最初のオフセットを差し引いた残りの区間が収まることを再確認する。期限ちょうどの応答は確認できない。
+残り 10ms に対し 11ms の区間は未送信のまま拒否する。Planner には BudgetDenied、
+Replay には ActionFailed / Budget を返す。既に送った要求を返金せず、後続の解除では区間全体を再計上しない。
+simulation の経過時間を実時間に換算しない。実行・通信・cleanup の実時間上限は時計の種類によらず適用する。
+
+ゲームの生存確認が終わった時点で実時計を読み直し、Planner 要求、操作の承認、個々の送信の期限を確認する。
+単発操作、最終オフセット、後続の解除も期限ちょうどでは送信しない。未送信の予約だけを解放する。
+経過時間待ちの起点は生存確認後とし、条件時計を読む間に実時間上限に達した場合は完了を承認しない。
 
 `BudgetSnapshot(Actions, ReservedActions, Decisions, ActionDecisions, RecoveryDecisions)` keeps counts distinct. Each Planner request increments Decisions; a recovery request also increments RecoveryDecisions permanently. One operation reservation increments ActionDecisions, regardless of the individual requests in its segment. A segment reserves its whole count before dispatch; insufficient remaining capacity reserves nothing. Each individual request enters Uncertain immediately before transport invocation and consumes an attempt; authoritative sent acknowledgement changes it to Sent without counting again. Only pre-dispatch Reserved entries can become NotSent/refund. A missing response, timeout, abort or possible applied side effect cannot become NotSent or authorize automatic retry. Failure still consumes sent/uncertain attempts.
 

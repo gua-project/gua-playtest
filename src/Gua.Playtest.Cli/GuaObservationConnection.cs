@@ -12,7 +12,7 @@ using Gua.Playtest.Runner.Preparation;
 namespace Gua.Playtest.Cli;
 
 /// <summary>Snapshot observation feed with an optional explicit guarded UI owner.
-/// Initial conditions are read-only; no Setup effects or Planner capability. No interval continuity claim.</summary>
+/// Initial conditions are read-only. Only revision-bracketed World properties can prove continuity.</summary>
 internal sealed class GuaObservationConnection : IPreparationConnection, IRunObservationFeed
 {
     private readonly Func<BridgeObservations> createObservations;
@@ -23,6 +23,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IRunObs
     private readonly PreparedCondition? success, failure;
     private readonly PreparedCondition? precondition;
     private bool initialReady = true;
+    private long observationGeneration;
     private readonly string build, profile;
     private readonly Action verifyOwner;
     private readonly Action<BridgeReadCollection, HostIdentity> recordCapture;
@@ -71,10 +72,11 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IRunObs
         using var interrupt = token.Register(() => currentObservations?.Interrupt());
         return Cancellable(token, Identify);
     }, token));
-    private HostIdentity Identify()
+    private HostIdentity Identify() => Identify(out _);
+    private HostIdentity Identify(out BridgeSessionIdentity session)
     {
         ObjectDisposedException.ThrowIf(closed, this); verifyOwner();
-        var identity = observations.Identify();
+        var identity = session = observations.Identify();
         if (BindClickSequence)
         {
             sequenceIdentity ??= (identity.SourceId, identity.SessionEpoch);
@@ -151,18 +153,24 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IRunObs
     }
     private RunObservation Capture(bool includePrecondition = false)
     {
-        var identity = Identify();
+        var identity = Identify(out var before);
         var setup = includePrecondition ? precondition : null;
-        var requests = new[] { success, failure, setup }.Where(x => x is not null).SelectMany(x => x!.Leaves)
-            .Select(x => JsonNode.Parse(x.DefinitionJson)!["read"]!.AsObject()).ToArray();
-        // A fixed click's standard UI values are point evidence, not Observe
-        // history. A lost cursor must not suppress an independently verified
-        // complete UI tree. Mixed/nonstandard reads keep their cursor semantics.
-        bool clickPointSnapshot = enableClick && requests.All(read =>
-            read["target"]?["source"]?.GetValue<string>() == "ui" && read["region"]?.GetValue<string>() == "standard");
-        var collections = scopedSnapshots ? observations.ReadUiSnapshot(requests).Collections
-            : clickPointSnapshot ? observations.ReadUiPointBatch(requests)
-            : observations.ReadBatch(requests);
+        var requests = new[] { success, failure, setup }.OfType<PreparedCondition>().SelectMany(x => x.Leaves)
+            .Select(x => RuntimeConditionReads.Read(JsonNode.Parse(x.DefinitionJson)!.AsObject())).ToArray();
+        bool oneTree = requests.All(RuntimeConditionReads.UiPoint);
+        IReadOnlyList<BridgeReadCollection> collections = requests.Length == 0 ? [] : observations.ReadConditionBatch(requests, before);
+        if (collections.Any(c => c.Availability == ReadAvailability.Gap))
+        {
+            // Keep this unit's loss evidence. A following full snapshot can start
+            // a new hold even when the old capture was cancelled before delivery.
+            observationGeneration++;
+            observations.Resubscribe();
+        }
+        // The end snapshot must cover the sample timestamp. A late projection or
+        // an equal polling endpoint alone cannot prove a hold.
+        var capturedAt = clock.Elapsed;
+        var after = Identify(out var end);
+        if (after.SourceId != identity.SourceId || after.Epoch != identity.Epoch) throw new InvalidOperationException("ObservationIdentityChanged");
         int index = 0;
         ConditionObservationUnit Unit(PreparedCondition? condition)
         {
@@ -170,24 +178,23 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IRunObs
             var leaves = new List<KeyValuePair<string, ConditionLeafObservation>>();
             foreach (var leaf in condition.Leaves)
             {
+                var read = requests[index];
                 var collection = collections[index++];
-                if (collection.Reads.Any(r => r.Identity is { } i && (i.SourceId != identity.SourceId || i.SessionEpoch.ToString() != identity.Epoch)))
+                if (collection.Reads.Any(r => r.Identity is { } i && (i.SourceId != before.SourceId ||
+                    i.SessionEpoch != before.SessionEpoch || i.Profile != before.Profile)))
                     throw new InvalidOperationException("ObservationIdentityChanged");
                 recordCapture(collection, identity);
-                var targets = collection.Reads.Select(r => new ConditionTargetObservation(
-                    r.Identity is { } i ? JsonSerializer.Serialize(new { i.SourceId, i.SessionEpoch, i.Profile, i.Source, i.RuntimeId,
-                        i.OwnerId, i.RegistrationId, i.ValueTypeIdentity }) : "unavailable",
-                    r.Availability == ReadAvailability.Available ? r.Value?.GetRawText() : null)).ToArray();
-                leaves.Add(new(leaf.ConditionPath, new(identity.SourceId + "/" + identity.Epoch + "/" + profile + "/" + leaf.DefinitionJson,
-                    collection.Availability == ReadAvailability.Available, targets, false,
-                    collection.Availability == ReadAvailability.Available || targets.Length != 0 ? null : EvaluationCode.Unavailable)));
+                string scope = JsonSerializer.Serialize(new { before.SourceId, before.SessionEpoch, before.Profile, observationGeneration, leaf.DefinitionJson });
+                var sample = Project(collection, scope, RuntimeConditionReads.WorldProperty(read) ? end.ObserveRevision : null);
+                // Independent selector queries may straddle a UI or Object
+                // change. Do not join values across that change in one unit.
+                if (!oneTree && requests.Length > 1 && sample.Unavailable is null && !SameBoundary(before, end, read))
+                    sample = new(scope, false, [], unavailable: EvaluationCode.Stale);
+                leaves.Add(new(leaf.ConditionPath, sample));
             }
             return new(leaves);
         }
         var s = Unit(success); var f = Unit(failure); var initial = Unit(setup);
-        var after = Identify();
-        if (after.SourceId != identity.SourceId || after.Epoch != identity.Epoch) throw new InvalidOperationException("ObservationIdentityChanged");
-        var capturedAt = clock.Elapsed;
         if (setup is not null)
         {
             var evaluated = setup.Start(clock, capturedAt).EvaluateAt(initial, capturedAt);
@@ -196,6 +203,51 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IRunObs
         }
         return new(capturedAt, s, f);
     }
+    internal static bool SameBoundary(BridgeSessionIdentity before, BridgeSessionIdentity end, JsonObject read) =>
+        (read["target"]!["source"]!.GetValue<string>() switch
+        {
+            "ui" => before.UiRevision == end.UiRevision,
+            "object" => before.WorldRevision == end.WorldRevision,
+            "world" => true,
+            _ => false
+        }) && (read["region"]!.GetValue<string>() == "standard" || before.ObserveRevision == end.ObserveRevision);
+
+    internal static ConditionLeafObservation Project(BridgeReadCollection collection, string scope, ulong? worldRevision)
+    {
+        if (collection.Reads.Any(r => r.Reason == "value-type-changed"))
+            return new(scope, false, [], unavailable: EvaluationCode.TypeMismatch);
+        // A bounded World query can prove matches even when more exist. A
+        // missing metadata record or an exhausted batch budget has no identities.
+        bool truncated = collection.Availability == ReadAvailability.Truncated;
+        if (collection.Reads.Any(r => r.Identity is null) || collection.Availability is ReadAvailability.Gap or ReadAvailability.Stale ||
+            truncated && (collection.Changes is null || collection.Reads.Count == 0))
+            return new(scope, false, [], unavailable: collection.Availability switch
+            {
+                ReadAvailability.Gap => EvaluationCode.Gap, ReadAvailability.Stale => EvaluationCode.Stale,
+                ReadAvailability.Truncated => EvaluationCode.Truncated, _ => EvaluationCode.Unavailable
+            });
+
+        // Every property read is based on the same cursor revision. Bind that revision
+        // into the witness, so even a discarded capture cannot hide an intervening change.
+        if (worldRevision.HasValue && collection.Reads.Any(r => r.Availability == ReadAvailability.Available &&
+            (r.Identity!.Revision != worldRevision || r.Identity.OwnerId is null || r.Identity.RegistrationId is null)))
+            return new(scope, false, [], unavailable: EvaluationCode.Stale);
+        bool continuous = worldRevision.HasValue && collection.Changes is { Count: 0 } && collection.Availability == ReadAvailability.Available;
+        var targets = collection.Reads.Select(r =>
+        {
+            var i = r.Identity!;
+            return new ConditionTargetObservation(JsonSerializer.Serialize(new { i.SourceId, i.SessionEpoch, i.Profile, i.Source,
+                i.RuntimeId, i.OwnerId, i.RegistrationId, i.ValueTypeIdentity, worldRevision }),
+                r.Availability == ReadAvailability.Available ? r.Value?.GetRawText() : null,
+                r.Reason.StartsWith("gua-observe-error-", StringComparison.Ordinal) ? EvaluationCode.GetterError : EvaluationCode.Unavailable);
+        });
+        // A completed, identity-bound batch may contain a failed getter. The
+        // matching set is still known. Do not replace its error with Truncated.
+        bool complete = !truncated && (collection.Availability == ReadAvailability.Available ||
+            collection.Changes is not null && collection.Reads.Count > 0);
+        return new(scope, complete, targets, continuous);
+    }
+
     public ValueTask WaitForChangeAsync(CancellationToken token) => clock.DelayAsync(TimeSpan.FromMilliseconds(25), token);
     internal void NextGuardedClick(CancellationToken token)
     {

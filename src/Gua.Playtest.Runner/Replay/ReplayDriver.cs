@@ -107,7 +107,12 @@ public sealed class ReplayDriver
                         .Select(p => p.BeforeStep).Append(replay.StepCount).Min());
                     var batch = replay.Batch(cursor, end, Min(limits.ActionTimeout, limits.WaitTimeout));
                     ReplayCheck preflight;
-                    try { preflight = playback.Check(batch); }
+                    bool simulation;
+                    try
+                    {
+                        preflight = playback.Check(batch);
+                        simulation = preflight == ReplayCheck.Approved && playback.UsesSimulationClock;
+                    }
                     catch (RunFailureException) { throw; }
                     catch (OperationCanceledException interrupted) when (token.IsCancellationRequested &&
                         (interrupted.CancellationToken == token || cancellationToken.IsCancellationRequested && interrupted.CancellationToken == cancellationToken))
@@ -116,7 +121,8 @@ public sealed class ReplayDriver
                     { throw new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host), exception); }
                     if (preflight != ReplayCheck.Approved)
                         throw Failure(RunReason.ActionFailed, RunOrigin.Host);
-                    active = owner.ApproveOperation(batch.Count, limits.WaitTimeout);
+                    var segment = simulation ? default : replay.RealtimeSegment(cursor, end);
+                    active = owner.ApproveReplay(batch.Count, limits.WaitTimeout, segment);
                     if (active is null) return false;
                     var batchOperation = active;
                     if (batchOperation.DiagnosticClock.Before != 0)

@@ -1,10 +1,11 @@
 # Player UI scripted Explore
 
 `scripted-explore-run` composes the existing PlannerGate and ExploreDriver with
-a built-in deterministic script. The script proposes one explicit UI click;
-later requests report `cannotProceed` and remain subject to the existing finite
-decision/recovery budgets. It never retries that click, resets the game, or
-claims the Scenario Goal. The normal RunSession/RunMonitor evaluates the Goal.
+a built-in deterministic script. The script proposes one explicit UI click
+and never retries it. Later requests report `cannotProceed`, except that a
+confirmed successful click in an objective-only Scenario allows a scripted
+`goalClaimed` report. The existing finite decision and recovery budgets still
+apply. RunSession and RunMonitor retain sole authority to evaluate the Goal.
 This lane needs no Codex, model credentials, external script or paid API.
 
 ```text
@@ -18,14 +19,14 @@ scripted-explore-run --allow-root <input-output-root> --allow-root <game-root>
 
 The Windows [launch/hash/listener ownership rules](observation-runtime.md) and
 [single-click argument/root rules](single-ui-runtime.md) apply. Environment
-profile must be `Player`, actionIds exactly `["click"]`, rawInput false. Goal is
-one scalar assertion over an allowed **UI standard** read with an exact explicit
-ASCII ID (1..128 characters, letters/digits or `-_.:`). Role/name/regex selectors
-are outside this lane. Optional Setup uses
-only immediate assertions/all/any of allowed UI standard reads. Observe/World
-private Goal, credentials, fixture, Navigation, failure conditions, temporal or
-grouped Goal, held input and general action scripts are refused in this lane.
-Other runtime commands retain their existing contracts.
+profile must be `Player`, actionIds exactly `["click"]`, rawInput false.
+Every success, failure and Setup leaf requires an allowed **UI standard**
+scalar read with an exact ASCII ID (1..128 characters, letters/digits or `-_.:`).
+Immediate assertions, target searches and all/any groups are allowed. Goal
+branches may also use within with a zero or omitted hold. Target searches
+need a string `id` read on the same selector. Role/name/regex selectors,
+positive holds, Observe, World, credentials, fixture, Navigation, held input
+and general action scripts are refused before launch.
 
 In addition to Goal/Setup reads, Environment.permissions.reads must explicitly
 contain these public preflight reads for the command's target:
@@ -77,7 +78,8 @@ owner remains alive until completion/cleanup and is distinct from read scopes.
 
 An initial satisfied Goal sends no proposal or click. Zero action/decision
 budget cannot create dispatch authority. A confirmed click alone is not Goal
-success. Missing Goal, cannotProceed, interruption, capability rejection and
+success. An objective-only `goalClaimed` finish is Unverified (exit 5).
+An unmet success condition, cannotProceed, interruption, capability rejection and
 uncertain completion keep their existing finite Runner reasons. With no progress
 definitions, progress is unknown; UI revision changes are not invented progress.
 

@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Gua.Playtest.Core;
+using Gua.Playtest.TestFixtures;
 using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Conditions;
@@ -88,6 +89,38 @@ public sealed partial class RunTests
         }
     }
     [Fact]
+    public async Task FixedRunCasesArbitrateAndFinishWithIndependentExitCodes()
+    {
+        foreach (var id in new[] { "same-cycle-failure", "global-deadline", "cancel-completing" })
+        {
+            var test = TestFixtures.TemporalGolden.Case(id);
+            var clock = new Clock();
+            var run = Running(clock, failure: id == "same-cycle-failure");
+            using var cancel = new CancellationTokenSource();
+            var cleanup = new OwnedCleanup();
+            var releaseCount = 0;
+            cleanup.Register(CleanupStage.ResourceRelease, _ => { releaseCount++; return ValueTask.FromResult(true); });
+            if (id == "global-deadline") clock.At(5000);
+            var primary = run.Evaluate(Unit(id == "global-deadline" ? "false" : "true"), clock.Elapsed, failureUnit: Unit());
+            Assert.Equal(ExecutionState.Completing, run.State);
+            if (id == "cancel-completing")
+                cleanup.Register(CleanupStage.Artifacts, _ => { cancel.Cancel(); return ValueTask.FromResult(false); });
+            var result = await cleanup.CompleteAsync(run, clock, cancel.Token);
+            Assert.Same(primary, result.Primary);
+            Assert.Equal(ExecutionState.Finished, run.State);
+            Assert.Equal(test["expectedStatus"]!.GetValue<string>(), result.Primary.Status.ToString());
+            Assert.Equal(test["expectedReason"]!.GetValue<string>(), result.Primary.Cause.Reason.ToString());
+            Assert.Equal(test["exit"]!.GetValue<int>(), result.ExitCode);
+            Assert.Equal(1, releaseCount);
+            if (id == "cancel-completing")
+            {
+                Assert.Contains(result.PostProcessing, x => x.Reason == PostProcessingReason.Cancelled);
+                Assert.Contains(result.PostProcessing, x => x.Reason == PostProcessingReason.ArtifactFailed);
+            }
+        }
+    }
+
+    [Fact]
     public void FailureMonitorAlwaysWinsEvenWhenSuccessSameCapture()
     {
         var run = Running(new Clock(), failure: true);
@@ -172,6 +205,7 @@ public sealed partial class RunTests
         var operation = run.ApproveOperation(1, TimeSpan.FromSeconds(1))!; operation.BeginDispatch(0);
         clock.At(1000);
         Assert.Equal(RunReason.ActionUnconfirmed, run.Evaluate(Unit(), TimeSpan.Zero)!.Cause.Reason);
+        Assert.Contains(run.Events, e => e.Reason == RunReason.WaitExpired && e.Origin == RunOrigin.Host);
         Assert.Equal(DeliveryState.Uncertain, operation.Actions!.Deliveries[0]);
     }
     [Fact]
@@ -199,12 +233,20 @@ public sealed partial class RunTests
     [InlineData(false, 1)]
     public async Task IncompleteCleanupPreservesPrimaryAndExitCode(bool passed, int expectedExit)
     {
+        var faults = new FaultHarness([new("lost-release", FaultBoundary.DuringCleanup, 1)]);
         var clock = new Clock(); var run = Running(clock);
         var primary = passed ? run.Evaluate(Unit(), TimeSpan.Zero) : run.Evaluate(candidates: [Event(RunReason.ActionFailed)]);
-        var cleanup = new OwnedCleanup(); cleanup.Register(CleanupStage.InputRelease, _ => ValueTask.FromResult(false));
+        var cleanup = new OwnedCleanup();
+        cleanup.Register(CleanupStage.InputRelease, _ =>
+        {
+            bool confirmed = true;
+            faults.ApplyAt(FaultBoundary.DuringCleanup, () => { confirmed = false; return true; });
+            return ValueTask.FromResult(confirmed);
+        });
         run.Evaluate(cancelled: true); Assert.Same(primary, run.Primary);
         var outcome = await cleanup.CompleteAsync(run, clock);
         Assert.Equal(expectedExit, outcome.ExitCode); Assert.Same(primary, outcome.Primary);
+        faults.RequireAllFired();
         Assert.Contains(outcome.PostProcessing, x => x.Reason == PostProcessingReason.InputReleaseUnconfirmed);
         Assert.Throws<InvalidOperationException>(() => run.BeginRunning());
     }
@@ -394,6 +436,7 @@ public sealed partial class RunTests
         var run = Running(new Clock()); var operation = run.ApproveOperation(1, TimeSpan.FromSeconds(1))!;
         operation.BeginDispatch(0); operation.Complete();
         Assert.Equal(RunReason.ActionUnconfirmed, run.Evaluate(Unit(), TimeSpan.Zero)!.Cause.Reason);
+        Assert.DoesNotContain(run.Events, e => e.Reason == RunReason.WaitExpired);
     }
     [Fact]
     public void DispatchCannotStartAfterResultDeadlineBeforeNextEvaluation()

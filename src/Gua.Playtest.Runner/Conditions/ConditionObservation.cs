@@ -5,7 +5,12 @@ namespace Gua.Playtest.Runner.Conditions;
 
 /// <summary>Identity includes the source lifetime/epoch and registration identity. ValueJson is original wire text.</summary>
 public sealed record ConditionTargetObservation(string Identity, string? ValueJson = null,
-    EvaluationCode Unavailable = EvaluationCode.Unavailable, EnumCatalogSnapshot? Catalog = null);
+    EvaluationCode Unavailable = EvaluationCode.Unavailable, EnumCatalogSnapshot? Catalog = null)
+{
+    // Unavailable is the legacy optional-argument default even for present values.
+    // A specific loss/error marker cannot accompany an authoritative value.
+    internal bool ConflictingAvailability => ValueJson is not null && Unavailable is not (EvaluationCode.None or EvaluationCode.Unavailable);
+}
 
 /// <summary>Trusted observation evidence for one leaf in one evaluation unit, never planner-provided.
 /// ContinuousFromPrevious means coverage of the entire interval through this unit, not merely equal endpoint Values.</summary>

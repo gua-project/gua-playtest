@@ -759,6 +759,24 @@ public sealed class CliEntryTests
     }
 
     [Fact]
+    public async Task GameChildReceivesLaunchSettingsWithoutPlannerCredentials()
+    {
+        var root = PrivateRoot();
+        try
+        {
+            var result = await Probe("game-parent", Path.Combine(root.FullName, "child.json"));
+            Assert.Equal(0, result.Exit);
+            using var facts = JsonDocument.Parse(result.Output);
+            Assert.True(facts.RootElement.GetProperty("ordinarySettings").GetBoolean());
+            Assert.False(facts.RootElement.GetProperty("inheritedCredential").GetBoolean());
+            Assert.False(facts.RootElement.GetProperty("overlaidCredential").GetBoolean());
+            Assert.False(facts.RootElement.GetProperty("mixedCaseCredential").GetBoolean());
+            Assert.True(facts.RootElement.GetProperty("parentRetained").GetBoolean());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public async Task ActualNoisyChildCannotPolluteParentJsonOrStderr()
     {
         var result = await Probe("noisy-parent");

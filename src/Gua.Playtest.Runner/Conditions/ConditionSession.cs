@@ -129,11 +129,13 @@ public sealed class ConditionSession
     private static Sample Leaf(PreparedCondition.Node node, ConditionLeafObservation? observation)
     {
         if (observation is null) return Plain(EvaluationResult.Unknown(EvaluationCode.Missing));
-        if (string.IsNullOrEmpty(observation.ScopeIdentity) || observation.Targets.Any(t => t is null || string.IsNullOrEmpty(t.Identity))
+        if (string.IsNullOrWhiteSpace(observation.ScopeIdentity) || observation.Targets.Any(t => t is null || string.IsNullOrWhiteSpace(t.Identity) || t.ConflictingAvailability)
             || observation.Targets.Select(t => t.Identity).Distinct(StringComparer.Ordinal).Count() != observation.Targets.Count)
             return Plain(EvaluationResult.Violation(EvaluationCode.InvalidObservation));
         if (observation.Unavailable is { } unavailable)
         {
+            if (unavailable == EvaluationCode.TypeMismatch && observation.Targets.Count == 0)
+                return Plain(EvaluationResult.Violation(EvaluationCode.TypeMismatch));
             if (!IsUnavailable(unavailable) || observation.Targets.Count != 0) return Plain(EvaluationResult.Violation(EvaluationCode.InvalidObservation));
             return Plain(EvaluationResult.Unknown(unavailable));
         }

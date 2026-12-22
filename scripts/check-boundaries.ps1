@@ -35,7 +35,7 @@ foreach ($name in $expected.Keys) {
         if ($packages.Count -ne 2) { throw 'Unexpected schema package graph' }
         foreach ($package in $packages) {
             if (($package.Include -eq 'JsonSchema.Net' -and $package.Version -eq '[7.3.4]') -or
-                ($package.Include -eq 'YamlDotNet' -and $package.Version -eq '[16.3.0]')) { continue }
+                ($package.Include -eq 'YamlDotNet' -and $package.Version -eq '[18.1.2]')) { continue }
             throw 'Schema package pin mismatch'
         }
     }
@@ -54,4 +54,11 @@ $coreFiles = Get-ChildItem (Join-Path $root 'src/Gua.Playtest.Core') -Recurse -F
 if ($coreFiles | Select-String -Pattern 'using Gua\.(Core|Runtime|Testing)|Codex|DllImport|Process\.') {
     throw 'Core has an engine/planner dependency'
 }
-Write-Output 'Five-project dependency boundary: passed'
+[xml]$traceConsumer = Get-Content -Raw -LiteralPath (Join-Path $root 'tests/Gua.Trace.Smoke/Gua.Trace.Smoke.csproj')
+$tracePackages = $traceConsumer.SelectNodes('//PackageReference')
+if ($tracePackages.Count -ne 1 -or $tracePackages[0].Include -ne 'Gua.Testing' -or
+    $tracePackages[0].Version -ne '[1.4.1]' -or
+    $traceConsumer.SelectNodes('//ProjectReference|//Reference|//Compile[@Include]|//Import').Count) {
+    throw 'Gua-only Trace consumer must use only the pinned public SDK'
+}
+Write-Output 'Five-project dependency boundary and Gua-only Trace consumer passed'

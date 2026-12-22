@@ -74,7 +74,7 @@ internal static class ProfileCommand
                 if (report.Document is not ReplayPlanDocument replayPlan || replayPlan.Timing != "conditionSynchronized"
                     || replayPlan.Completion != "afterPlan" || replayPlan.Initial is not null || replayPlan.Checkpoints.Length != 0)
                     return await Fail(problem);
-                ObservationRunCommand.ValidateLane(scenario, environment, true);
+                ObservationRunCommand.ValidateLane(scenario, environment, RuntimeReadLane.Replay);
                 await ReplayRunCommand.CheckAdoptionAsync(managed, StaticPathAuthority.File(One("--plan"), roots, problem),
                     RuntimeRunTarget.CreateRedactor(null), options.ContainsKey("--allow-candidate"), ct);
             }

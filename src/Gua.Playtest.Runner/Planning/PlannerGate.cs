@@ -100,9 +100,12 @@ public sealed class PlannerGate
         if (window > run.Limits.WaitTimeout || window <= TimeSpan.Zero)
             return Reject(request, PlannerFeedbackCode.BudgetDenied);
         // Even finish takes an approved finite final observation opportunity; it never establishes success.
+        var segmentWindow = decision["segment"] is JsonObject segment && segment["clock"]?.GetValue<int>() != 1
+            ? SegmentWindow.FromOffsets(segment["inputs"]![0]!["offsetMilliseconds"]!.GetValue<long>(),
+                segment["durationMilliseconds"]!.GetValue<long>()) : default;
         var operation = kind == "wait" && decision["durationMilliseconds"] is { } elapsed
             ? request.Permit.ApproveElapsedWait(TimeSpan.FromMilliseconds(elapsed.GetValue<long>()), run.Limits.WaitTimeout)
-            : request.Permit.Approve(count, window);
+            : request.Permit.Approve(count, window, segmentWindow);
         if (operation is null) return Reject(request, clock.Elapsed >= request.Deadline
             ? PlannerFeedbackCode.PlannerTimeout : PlannerFeedbackCode.BudgetDenied);
         request.Closed = true;
@@ -258,6 +261,7 @@ public sealed class ApprovedDecision
                 return PlannerFeedbackCode.ResponseClosed;
             }
             try { operation.BeginDispatch(index); nextDispatchIndex++; return code; }
+            catch (RunFailureException failure) when (failure.Cause.Origin == RunOrigin.Budget) { code = PlannerFeedbackCode.BudgetDenied; }
             catch (InvalidOperationException) { code = PlannerFeedbackCode.ResponseClosed; }
             catch (Exception exception) { code = gate.FailHost(exception); }
             finally { Interlocked.CompareExchange(ref dispatchState, 0, 2); }

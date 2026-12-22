@@ -3,6 +3,17 @@ namespace Gua.Playtest.Runner.Execution;
 public enum DeliveryState { Reserved, NotSent, Sent, Uncertain }
 public sealed record BudgetSnapshot(long Actions, long ReservedActions, long Decisions, long ActionDecisions, long RecoveryDecisions);
 
+/// <summary>Minimum real time required at reservation and first enqueue. Offsets
+/// belong to the scheduler. The owner does not delay or reschedule any input.</summary>
+internal readonly record struct SegmentWindow(TimeSpan Duration, TimeSpan AfterFirstInput)
+{
+    public static SegmentWindow FromOffsets(long first, long end)
+    {
+        if (first < 0 || end < first) throw new ArgumentOutOfRangeException(nameof(first));
+        return new(TimeSpan.FromMilliseconds(end), TimeSpan.FromMilliseconds(end - first));
+    }
+}
+
 /// <summary>Owned by the serialized RunSession. Reserve the complete segment before invoking transport.</summary>
 public sealed class RunBudget
 {

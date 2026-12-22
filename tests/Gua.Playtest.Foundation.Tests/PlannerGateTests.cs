@@ -4,6 +4,7 @@ using Gua.Playtest.Core;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Execution;
 using Gua.Playtest.Runner.Planning;
+using Gua.Playtest.TestFixtures;
 using Xunit;
 
 namespace Gua.Playtest.Foundation.Tests;
@@ -83,6 +84,84 @@ public sealed class PlannerGateTests
     }
     private static byte[] Response(PlannerRequest request, JsonObject decision, string runId = "run-1", string observationId = "observation-1")
         => Encoding.UTF8.GetBytes(ContractJson.Serialize(new PlannerDecisionDocument(runId, request.DecisionRequestId, observationId, decision)));
+
+    [Theory]
+    [InlineData("clock", "1.000000000000000000000000000001", false)]
+    [InlineData("clock", "0.0", true)]
+    [InlineData("semanticValueType", "1.000000000000000000000000000001", false)]
+    [InlineData("semanticValueType", "1e0", true)]
+    [InlineData("semanticValueType", "1.0", true)]
+    [InlineData("semanticValueType", "null", true)]
+    [InlineData("durationMilliseconds", "100e0", true)]
+    [InlineData("durationMilliseconds", "100.000000000000000000000000000001", false)]
+    [InlineData("wait", "100.000000000000000000000000000001", false)]
+    [InlineData("wait", "100e0", true)]
+    public void NumericTimingInAResponseCannotEscapeValidationOrRunAsAHostFault(string field, string number, bool approved)
+    {
+        var setup = new Setup();
+        var request = setup.Begin();
+        var decision = field == "wait" ? new JsonObject { ["kind"] = "wait", ["durationMilliseconds"] = JsonNode.Parse(number) } : Timed();
+        if (field == "semanticValueType") decision["segment"]!["inputs"]![0]![field] = JsonNode.Parse(number);
+        else if (field != "wait") decision["segment"]![field] = JsonNode.Parse(number);
+        var bytes = Response(request, decision);
+        Assert.Equal(approved ? PlannerFeedbackCode.Approved : PlannerFeedbackCode.OutputInvalid, setup.Gate.Adopt(request, bytes).Code);
+        Assert.Equal(PlannerFeedbackCode.ResponseClosed, setup.Gate.Adopt(request, bytes).Code);
+        Assert.Empty(setup.Run.Exceptions);
+        Assert.Null(setup.Run.Primary);
+        Assert.Equal(0, setup.Run.Budget.Snapshot.Actions);
+        if (!approved) Assert.Equal(0, setup.Run.Budget.Snapshot.ReservedActions);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WholeRealtimeSegmentMustStillFitBeforeTheFirstDispatch(bool timeLostAfterApproval)
+    {
+        var test = TestFixtures.TemporalGolden.Case("segment-budget");
+        var s = new Setup();
+        var remaining = TimeSpan.FromMilliseconds(test["remainingMilliseconds"]!.GetValue<int>());
+        var decision = Timed(3);
+        decision["segment"]!["durationMilliseconds"] = test["segmentMilliseconds"]!.GetValue<long>();
+        s.Clock.At(s.Run.Limits.MaxDuration - TimeSpan.FromMilliseconds(100));
+        var request = s.Begin();
+        if (!timeLostAfterApproval) s.Authority.BeforePermissionCheck = () => s.Clock.At(s.Run.Limits.MaxDuration - remaining);
+        var adopted = s.Gate.Adopt(request, Response(request, decision));
+        if (timeLostAfterApproval)
+        {
+            var approval = Assert.IsType<ApprovedDecision>(adopted.Approved);
+            s.Authority.BeforePermissionCheck = () => s.Clock.At(s.Run.Limits.MaxDuration - remaining);
+            Assert.Equal(PlannerFeedbackCode.BudgetDenied, approval.BeginDispatch(0));
+            Assert.All(approval.Deliveries, state => Assert.Equal(DeliveryState.NotSent, state));
+        }
+        else
+        {
+            Assert.Equal(PlannerFeedbackCode.BudgetDenied, adopted.Code);
+            Assert.Null(adopted.Approved);
+            Assert.Equal(0, s.Run.Budget.Snapshot.ActionDecisions);
+        }
+        Assert.Equal(0, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(0, s.Run.Budget.Snapshot.ReservedActions);
+        Assert.Equal(1, s.Run.Budget.Snapshot.Decisions);
+    }
+
+    [Fact]
+    public void SegmentCountsOnlyTheUnelapsedSuffixAndDoesNotReapplyItAtRelease()
+    {
+        var s = new Setup();
+        var proposal = Timed();
+        proposal["segment"]!["inputs"]![0]!["offsetMilliseconds"] = 80;
+        proposal["segment"]!["inputs"]![1]!["offsetMilliseconds"] = 100;
+        s.Clock.At(TimeSpan.FromMilliseconds(4899));
+        var request = s.Begin();
+        var decision = Assert.IsType<ApprovedDecision>(s.Gate.Adopt(request, Response(request, proposal)).Approved);
+        s.Clock.At(TimeSpan.FromMilliseconds(4979));
+        Assert.Equal(PlannerFeedbackCode.Approved, decision.BeginDispatch(0)); decision.ConfirmSent(0);
+        s.Clock.At(TimeSpan.FromMilliseconds(4999));
+        Assert.Equal(PlannerFeedbackCode.Approved, decision.BeginDispatch(1)); decision.ConfirmSent(1);
+        Assert.True(decision.ConfirmResult());
+        Assert.Equal(PlannerFeedbackCode.Confirmed, decision.Complete());
+        Assert.Equal(new BudgetSnapshot(2, 0, 1, 1, 0), s.Run.Budget.Snapshot);
+    }
 
     [Fact]
     public void OneRequestAndDuplicateResponseCannotDispatchTwice()
@@ -217,6 +296,36 @@ public sealed class PlannerGateTests
             Assert.Empty(approved.Deliveries); Assert.False(s.Run.GoalVerified);
             approved.ConfirmResult(); approved.Complete();
             Assert.Equal(ResultStatus.Unverified, s.Run.Evaluate(executionComplete: true)!.Status);
+        }
+    }
+
+    [Fact]
+    public async Task Injected_hidden_wait_is_denied_without_disclosing_the_fault_to_the_script()
+    {
+        var faults = new FaultHarness([new("inject-hidden-wait", FaultBoundary.BeforePlannerReply, 1)]);
+        var planner = new ScriptedPlanner([new JsonObject { ["kind"] = "wait", ["durationMilliseconds"] = 10 }]);
+        var setup = new Setup();
+        var request = setup.Begin();
+        var input = request.CopyInput();
+        var response = await planner.DecideAsync(input, default);
+        var privateRead = Read();
+        privateRead["target"]!["selector"]!["id"]!["value"] = "hidden-marker";
+        var condition = new JsonObject { ["kind"] = "assertion", ["read"] = privateRead, ["quantifier"] = "one",
+            ["operator"] = "equals", ["expected"] = new JsonObject { ["type"] = "bool", ["value"] = true } };
+        faults.ApplyAt(FaultBoundary.BeforePlannerReply, () =>
+        {
+            response.Decision.Remove("durationMilliseconds");
+            response.Decision["condition"] = condition;
+            response.Decision["timeoutMilliseconds"] = 10;
+            return response.Decision.ContainsKey("condition");
+        });
+        faults.RequireAllFired();
+        Assert.Equal(PlannerFeedbackCode.PermissionDenied, setup.Gate.Adopt(request, Encoding.UTF8.GetBytes(ContractJson.Serialize(response))).Code);
+        Assert.Equal(0, setup.Run.Budget.Snapshot.Actions);
+        foreach (var projected in new[] { input, setup.Begin().CopyInput() })
+        {
+            Assert.DoesNotContain("inject-hidden-wait", ContractJson.Serialize(projected));
+            Assert.DoesNotContain("hidden-marker", ContractJson.Serialize(projected));
         }
     }
 

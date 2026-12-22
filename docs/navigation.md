@@ -93,6 +93,10 @@ identity at the same boundary, as well as session epoch. Generic best-effort
 segment availability is insufficient: strict timing is a separate required
 attestation. Host definitions, scalar Values and movement mappings are encoded
 through a capacity-limited UTF-8 writer before complete strings/copies can grow.
+The host session identifier uses canonical decimal digits. Numeric action-map
+epochs, revisions and space epochs compare as exact integers, including
+exponent notation. For example, an epoch of `1e0` matches host identity `"1"`.
+Fractional digits cannot round a different revision into a match.
 Position, grounded, velocity, public dynamic basis and target existence/uncollected
 facts are separately validated. A valid preparation check grants no dispatch or
 Goal authority. Every later query and Timed Segment still goes through the

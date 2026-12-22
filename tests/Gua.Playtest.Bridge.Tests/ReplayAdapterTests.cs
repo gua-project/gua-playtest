@@ -193,6 +193,19 @@ public sealed class ReplayAdapterTests
         public ulong ReleaseAll() { Releases++; CleanupFault("release"); return 100; }
         public void End() { Ends++; CleanupFault("end"); }
     }
+    [Theory]
+    [InlineData("100.000000000000000000000000000001")]
+    [InlineData("100.1")]
+    public void FractionalRecordingTimeNeverGetsRoundedIntoAnApprovedBatch(string token)
+    {
+        var host = new TimedHost();
+        var replay = new GuaTimedReplay(host, (_, _) => ReplayCheck.Approved, Timing());
+        var original = GameBatch();
+        var invalid = original with { RecordingJson = original.RecordingJson.Replace(":100,", ":" + token + ",", StringComparison.Ordinal) };
+        Assert.NotEqual(original, invalid);
+        Assert.Equal(ReplayCheck.Unsupported, replay.Check(invalid));
+    }
+
     private static ReplayBatch GameBatch() => new(0, 2,
         """{"schemaVersion":2,"steps":[{"action":"game_input","operation":"key_down","arguments":{"code":"KeyA","leaseMs":5000},"relativeMilliseconds":100,"sensitive":false},{"action":"game_input","operation":"key_up","arguments":{"code":"KeyA"},"relativeMilliseconds":100,"sensitive":false}]}""",
         "recorded", 100, TimeSpan.FromSeconds(2));

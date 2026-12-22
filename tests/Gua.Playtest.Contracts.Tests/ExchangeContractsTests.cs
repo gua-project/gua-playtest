@@ -13,6 +13,41 @@ public sealed class ExchangeContractsTests
     };
 
     [Fact]
+    public async Task TimedSemanticArgumentsCannotBeConfusedWithConditionsOrTypedValues()
+    {
+        using var scope = new Scope();
+        var segment = JsonNode.Parse("""
+            {"schemaVersion":1,"durationMilliseconds":100,"maxLatenessMilliseconds":0,
+             "executionTimeoutMilliseconds":1000,"cleanupTimeoutMilliseconds":1000,
+             "inputs":[{"offsetMilliseconds":0,"kind":1,"operation":2,"target":"move",
+                        "semanticValueType":3,"value":{"x":1,"y":2}}]}
+            """)!;
+        foreach (var extra in new[] {
+            """{"kind":"time","withinMilliseconds":0.5}""",
+            """{"kind":"targets","count":0.5}""",
+            """{"kind":"assertion","tolerance":"argument"}""",
+            """{"type":"integer","value":0.5}""" })
+        {
+            var value = JsonNode.Parse(extra)!.AsObject();
+            value["x"] = 1; value["y"] = 2;
+            segment["inputs"]![0]!["value"] = value;
+            var decision = new JsonObject { ["kind"] = "execute", ["mode"] = "timed", ["segment"] = segment.DeepClone() };
+            var report = await scope.Validate(Envelope(decision));
+            Assert.True(report.IsValid, report.Code);
+            var parsed = Assert.IsType<PlannerDecisionDocument>(report.Document);
+            Assert.True(JsonNode.DeepEquals(value, parsed.Decision["segment"]!["inputs"]![0]!["value"]));
+            Assert.False(report.RuntimeVerified);
+        }
+        var wait = JsonNode.Parse("""
+            {"kind":"wait","timeoutMilliseconds":1000,"condition":{"kind":"time","withinMilliseconds":0.5,
+             "condition":{"kind":"targets","target":{"source":"world"},"operator":"exists"}}}
+            """)!.AsObject();
+        Assert.False((await scope.Validate(Envelope(wait))).IsValid);
+        wait["condition"]!["withinMilliseconds"] = 1;
+        Assert.True((await scope.Validate(Envelope(wait))).IsValid);
+    }
+
+    [Fact]
     public async Task AllDecisionBranchesHaveTypedModelsAndCannotClaimResult()
     {
         using var scope = new Scope();
@@ -88,14 +123,59 @@ public sealed class ExchangeContractsTests
         }
     }
 
-    [Fact]
-    public async Task PlannerInputKeepsIndependentSourcesCompletenessAndValueType()
+    private static async Task<JsonObject> PlannerInput()
     {
-        using var scope = new Scope();
         var environment = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"fixtures","environment.json")))!;
         var read = environment["permissions"]!["reads"]![0]!.DeepClone();
         var observationRead = new JsonObject { ["read"]=read,["status"]="available",["value"]=new JsonObject { ["type"]="bool",["value"]=true } };
         var input = new JsonObject { ["kind"]="plannerInput",["schemaVersion"]=1,["runId"]="run-1",["decisionRequestId"]="decision-1",["basedOnObservationId"]="observation-1",["objective"]="Check the exposed checkbox",["limits"]=environment["limits"]!.DeepClone(),["remaining"]=new JsonObject { ["actions"]=1,["decisions"]=1,["durationMilliseconds"]=1000 },["observation"]=new JsonObject { ["observationId"]="observation-1",["observedAt"]="2026-10-06T13:00:00Z",["profile"]="Player",["sources"]=new JsonArray(new JsonObject { ["source"]="ui",["sourceId"]="source-1",["sessionEpoch"]=1,["revision"]=1,["frameSequence"]=1 }),["complete"]=true,["reads"]=new JsonArray(observationRead) },["actionDefinitions"]=new JsonObject { ["schemaVersion"]=1,["sessionEpoch"]=1,["revision"]=1,["context"]="fixture",["actions"]=new JsonArray() },["feedback"]=new JsonArray() };
+        return input;
+    }
+
+    [Theory]
+    [InlineData(1, "schemaVersion")]
+    [InlineData(1, "sessionEpoch")]
+    [InlineData(1, "revision")]
+    [InlineData(2, "schemaVersion")]
+    [InlineData(2, "sessionEpoch")]
+    [InlineData(2, "revision")]
+    [InlineData(2, "minLength")]
+    [InlineData(2, "maxLength")]
+    public async Task ActionDefinitionIntegersAreExactInFilesAndPlannerExchange(int version, string field)
+    {
+        using var scope = new Scope();
+        var input = await PlannerInput();
+        var definitions = input["actionDefinitions"]!;
+        definitions["schemaVersion"] = version;
+        definitions["revision"] = JsonNode.Parse("18446744073709551615");
+        var target = definitions;
+        if (field is "minLength" or "maxLength")
+        {
+            definitions["actions"] = JsonNode.Parse("""
+                [{"id":"name","description":"Name","valueType":"text","holdable":false,"active":true,
+                  "bindings":[],"risk":"safe","requiresConfirmation":false,"valueSchema":{"type":"string"}}]
+                """);
+            target = definitions["actions"]![0]!["valueSchema"]!;
+        }
+        var integer = field == "schemaVersion" && version == 2 ? "2" : "1";
+        target[field] = JsonNode.Parse(integer + "e0");
+        PlannerExchangeResult Exchange() => PlannerExchange.Validate(System.Text.Encoding.UTF8.GetBytes(input.ToJsonString()), "plannerInput");
+        Assert.True((await scope.Validate(input)).IsValid);
+        Assert.True(Exchange().IsValid);
+        target[field] = JsonNode.Parse(integer + ".000000000000000000000000000001");
+        var invalid = await scope.Validate(input);
+        var exchange = Exchange();
+        Assert.Equal(("IntegerRange", "IntegerRange"), (invalid.Code, exchange.Code));
+        Assert.Null(invalid.Document);
+        Assert.Null(exchange.Document);
+    }
+
+    [Fact]
+    public async Task PlannerInputKeepsIndependentSourcesCompletenessAndValueType()
+    {
+        using var scope = new Scope();
+        var input = await PlannerInput();
+        var observationRead = input["observation"]!["reads"]![0]!.AsObject();
         var result = await scope.Validate(input); Assert.True(result.IsValid, result.Code); Assert.IsType<PlannerInputDocument>(result.Document);
         observationRead["status"]="gap"; observationRead.Remove("value");
         Assert.Equal("ObservationShapeInvalid", (await scope.Validate(input)).Code);

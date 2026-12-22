@@ -410,6 +410,68 @@ public sealed class ConditionTests
         Assert.Equal(ConditionCompletion.Satisfied, Evaluate(zero, "$/condition", "T").Completion);
     }
 
+    [Theory]
+    [InlineData(EvaluationCode.Gap)]
+    [InlineData(EvaluationCode.GetterError)]
+    [InlineData(EvaluationCode.Stale)]
+    public void ContradictoryAvailableAndMissingEvidenceCannotSatisfyAny(EvaluationCode reason)
+    {
+        var session = Prepare(Assertion("any")).Start(new Clock());
+        const string actual = """{"type":"bool","value":true}""";
+        var observation = new ConditionLeafObservation("scope", true, [new("a", actual), new("b", actual, reason)]);
+        var result = session.Evaluate(Unit(("$", observation)));
+        Assert.Equal(EvaluationError.ObservationContractViolation, result.Evaluation.Error);
+        Assert.Equal(TruthValue.Unknown, result.Evaluation.Truth);
+    }
+
+    [Fact]
+    public void FixedSamplesRunAgainstTheConditionEngine()
+    {
+        foreach (var id in new[] { "all-simultaneous", "all-independent-within", "all-group-within", "three-valued-missing" })
+        {
+            var test = TestFixtures.TemporalGolden.Case(id);
+            var clock = new Clock();
+            var within = test["withinMilliseconds"]?.GetValue<int>();
+            bool independent = id == "all-independent-within", group = id == "all-group-within";
+            JsonObject Child() => independent ? Time(Assertion(), within) : Assertion();
+            var all = Group("all", Child(), Child());
+            var session = Prepare(group ? Time(all, within) : all).Start(clock);
+            var path = (group ? "$/condition" : "$") + "/conditions/";
+            var suffix = independent ? "/condition" : "";
+            ConditionEvaluation? result = null;
+            foreach (var row in test["samples"]!.AsArray())
+            {
+                string Value(int index) => row![index]!.ToJsonString() switch
+                { "true" => "T", "false" => "F", "\"missing\"" => "?", _ => throw new InvalidDataException(id) };
+                result = session.Evaluate(Unit((path + "0" + suffix, Observe(Value(0))), (path + "1" + suffix, Observe(Value(1)))));
+                Assert.Equal(EvaluationError.None, result.Evaluation.Error);
+                clock.Elapsed += TimeSpan.FromMilliseconds(1);
+            }
+            Assert.Equal(test["expectedTruth"]!.GetValue<string>(), result!.Evaluation.Truth.ToString());
+        }
+        var empty = TestFixtures.TemporalGolden.Case("all-empty");
+        Assert.Empty(empty["samples"]![0]!.AsArray());
+        Assert.Equal(empty["expectedTruth"]!.GetValue<string>(), Evaluate(Prepare(Assertion("all")).Start(new Clock()), "$", "").Evaluation.Truth.ToString());
+        var partial = TestFixtures.TemporalGolden.Case("truncated-search");
+        Assert.Equal(partial["expectedTruth"]!.GetValue<string>(), Evaluate(Prepare(Assertion("all")).Start(new Clock()), "$", "T", complete: false).Evaluation.Truth.ToString());
+
+        var time = new Clock();
+        var expired = Prepare(Time(Assertion(), 0)).Start(time);
+        Assert.Equal(ConditionCompletion.Pending, expired.Evaluate(Unit()).Completion);
+        time.Elapsed += TimeSpan.FromTicks(1);
+        Assert.Equal(TestFixtures.TemporalGolden.Case("within-expired-unknown")["expectedTemporalState"]!.GetValue<string>(),
+            expired.Evaluate(Unit()).Completion.ToString());
+        var replacement = TestFixtures.TemporalGolden.Case("for-replacement");
+        var hold = replacement["forMilliseconds"]!.GetValue<int>();
+        var sessionFor = Prepare(Time(Assertion(), duration: hold)).Start(time);
+        foreach (var row in replacement["samples"]!.AsArray())
+        {
+            var value = Evaluate(sessionFor, "$/condition", row![1]!.GetValue<bool>() ? "T" : "F", true, identity: row[0]!.GetValue<string>());
+            Assert.Equal(replacement["expectedTemporalState"]!.GetValue<string>(), value.Completion.ToString());
+            time.Elapsed += TimeSpan.FromMilliseconds(hold);
+        }
+    }
+
     [Fact]
     public void ExistingFixtureExpectationsRemainPinnedToTheirOwners()
     {

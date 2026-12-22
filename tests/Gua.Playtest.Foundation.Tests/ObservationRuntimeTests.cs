@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Gua.Playtest.Cli;
 using Gua.Playtest.Runner.Artifacts;
+using Gua.Playtest.Runner.Preparation;
 using Gua.Testing;
 using Xunit;
 
@@ -14,6 +15,17 @@ namespace Gua.Playtest.Foundation.Tests;
 [Collection("Preparation owner timing")]
 public sealed class ObservationRuntimeTests : IDisposable
 {
+    [Theory]
+    [InlineData(HostMode.Launch, 1000, 25)]
+    [InlineData(HostMode.Launch, 20000, 200)]
+    [InlineData(HostMode.Launch, 86400000, 250)]
+    [InlineData(HostMode.Attach, 20000, 25)]
+    public void ColdLaunchRetainsFiniteProbeAndAbsoluteTimeLimits(HostMode mode, long prepare, int expected)
+    {
+        Assert.Equal(100, RuntimeRunTarget.ConnectAttempts);
+        Assert.Equal(TimeSpan.FromMilliseconds(expected), RuntimeRunTarget.ConnectDelay(mode, prepare));
+    }
+
     private readonly string root = Path.Combine(Path.GetTempPath(), "playtest-runtime-" + Guid.NewGuid().ToString("N"));
     private static string Repository => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
     public ObservationRuntimeTests() => Directory.CreateDirectory(root);
@@ -64,6 +76,78 @@ public sealed class ObservationRuntimeTests : IDisposable
         }
         environment["permissions"]!["actionIds"] = new JsonArray();
         environment["permissions"]!["reads"] = new JsonArray(read.DeepClone());
+        if (mutation.StartsWith("limit-", StringComparison.Ordinal))
+        {
+            // Both goals hold in the first sample. A lost selector must never
+            // turn the enemy's presence into a passing run.
+            var target = JsonNode.Parse("""
+                {"source":"object","selector":{"id":{"value":"enemy-b"},
+                 "near":{"relativeToObjectId":"enemy-a","maxDistance":10}}}
+                """)!;
+            target["selector"]!["limit"] = JsonNode.Parse(mutation["limit-".Length..]);
+            environment["permissions"]!["reads"]!.AsArray().Add(new JsonObject { ["target"] = target.DeepClone(),
+                ["region"] = "standard", ["field"] = "id", ["valueType"] = new JsonObject { ["type"] = "string" } });
+            scenario["goal"]!["failure"] = new JsonObject { ["kind"] = "targets", ["target"] = target, ["operator"] = "exists" };
+        }
+        if (mutation.StartsWith("partial-", StringComparison.Ordinal))
+        {
+            var operation = mutation["partial-".Length..];
+            var partial = JsonNode.Parse("""
+                {"target":{"source":"object","selector":{"kind":{"value":"enemy"},
+                 "near":{"relativeToObjectId":"anchor","maxDistance":10},"limit":1}},
+                 "region":"standard","field":"id","valueType":{"type":"string"}}
+                """)!;
+            if (operation == "one") partial["target"]!["selector"]!["limit"] = 2;
+            environment["permissions"]!["reads"]!.AsArray().Add(partial.DeepClone());
+            // The UI success is true. A known failure or ambiguous target must override it.
+            var failure = operation is "exists" or "countEquals"
+                ? new JsonObject { ["kind"] = "targets", ["target"] = partial["target"]!.DeepClone(), ["operator"] = operation }
+                : new JsonObject { ["kind"] = "assertion", ["read"] = partial, ["quantifier"] = operation,
+                    ["operator"] = "startsWith", ["expected"] = new JsonObject { ["type"] = "string", ["value"] = "enemy-" } };
+            if (operation == "countEquals") failure["count"] = 1;
+            scenario["goal"]!["failure"] = failure;
+        }
+        if (mutation.StartsWith("point-", StringComparison.Ordinal))
+        {
+            var goal = scenario["goal"]!;
+            var ready = goal["success"]!.DeepClone();
+            var absent = read.DeepClone();
+            absent["target"]!["selector"]!["id"]!["value"] = "not-shown";
+            absent["field"] = "id";
+            absent["valueType"]!["type"] = "string";
+            if (mutation != "point-denied") environment["permissions"]!["reads"]!.AsArray().Add(absent.DeepClone());
+            var missing = new JsonObject { ["kind"] = "targets", ["target"] = absent["target"]!.DeepClone(), ["operator"] = "notExists" };
+            var within = new JsonObject { ["kind"] = "time", ["withinMilliseconds"] = 0, ["condition"] = ready };
+            goal["success"] = new JsonObject { ["kind"] = mutation == "point-denied" ? "any" : "all", ["conditions"] = new JsonArray(within, missing) };
+            goal["failure"] = ready.DeepClone();
+            goal["failure"]!["expected"]!["value"] = mutation != "point-failure";
+            if (mutation == "point-unsupported-hold") within["forMilliseconds"] = 50;
+        }
+        if (mutation.StartsWith("property-", StringComparison.Ordinal))
+        {
+            var property = JsonNode.Parse("""{"target":{"source":"world"},"region":"property","name":"inventory","valueType":{"type":"list","elementType":"string"}}""")!;
+            var contains = new JsonObject { ["kind"] = "assertion", ["read"] = property.DeepClone(), ["operator"] = "containsSequence",
+                ["quantifier"] = "one", ["expected"] = JsonNode.Parse("""{"type":"list","elementType":"string","value":["key","map"]}""") };
+            scenario["goal"]!["success"] = new JsonObject { ["kind"] = "time", ["withinMilliseconds"] = 0, ["forMilliseconds"] = 100, ["condition"] = contains };
+            environment["permissions"]!["reads"] = new JsonArray(property);
+            if (mutation == "property-mixed")
+            {
+                var reads = environment["permissions"]!["reads"]!.AsArray();
+                reads.Add(read.DeepClone());
+                var parts = new JsonArray(scenario["goal"]!["success"]!.DeepClone(),
+                    new JsonObject { ["kind"] = "assertion", ["read"] = read.DeepClone(), ["quantifier"] = "one",
+                        ["operator"] = "equals", ["expected"] = JsonNode.Parse("""{"type":"bool","value":false}""") });
+                foreach (var (kind, count) in new[] { ("enemy", 2), ("item", 0) })
+                {
+                    var target = JsonNode.Parse("""{"source":"object","selector":{"kind":{"value":"enemy"}}}""")!;
+                    target["selector"]!["kind"]!["value"] = kind;
+                    reads.Add(new JsonObject { ["target"] = target.DeepClone(), ["region"] = "standard", ["field"] = "id",
+                        ["valueType"] = new JsonObject { ["type"] = "string" } });
+                    parts.Add(new JsonObject { ["kind"] = "targets", ["operator"] = "countEquals", ["count"] = count, ["target"] = target });
+                }
+                scenario["goal"]!["success"] = new JsonObject { ["kind"] = "all", ["conditions"] = parts };
+            }
+        }
         if (mutation == "actions") environment["permissions"]!["actionIds"] = new JsonArray("buy");
         await File.WriteAllTextAsync(Path.Combine(root, "scenario.json"), scenario.ToJsonString());
         await File.WriteAllTextAsync(Path.Combine(root, "environment.json"), environment.ToJsonString());
@@ -73,7 +157,10 @@ public sealed class ObservationRuntimeTests : IDisposable
             "--scenario", Path.Combine(root, "scenario.json"), "--environment", Path.Combine(root, "environment.json"),
             "--executable", executable, "--executable-sha256", wrongHash ? new string('0', 64) : hash,
             "--working-directory", Repository, "--output-root", root, "--argument", probe,
-            "--argument", mutation == "capacity" ? "observation-host-capacity" : mutation == "delayed" ? "observation-host-delayed" : mutation.StartsWith("ambiguous-", StringComparison.Ordinal) ? "observation-host-ambiguous" : "observation-host",
+            "--argument", mutation.StartsWith("limit-", StringComparison.Ordinal) ? "observation-host-property-mixed" :
+                mutation.StartsWith("partial-", StringComparison.Ordinal) ? "observation-host-partial" :
+                mutation.StartsWith("property-", StringComparison.Ordinal) ? "observation-host-" + mutation :
+                mutation == "capacity" ? "observation-host-capacity" : mutation == "delayed" ? "observation-host-delayed" : mutation.StartsWith("ambiguous-", StringComparison.Ordinal) ? "observation-host-ambiguous" : "observation-host",
             "--argument", Path.Combine(root, "pid")];
     }
     private static int Port()
@@ -250,6 +337,19 @@ public sealed class ObservationRuntimeTests : IDisposable
     [InlineData("ambiguous-none", 3)]
     [InlineData("zero-true", 0)]
     [InlineData("zero-false", 1)]
+    [InlineData("point-success", 0)]
+    [InlineData("point-failure", 1)]
+    [InlineData("limit-1", 1)]
+    [InlineData("limit-1.0", 1)]
+    [InlineData("limit-1e0", 1)]
+    [InlineData("partial-exists", 1)]
+    [InlineData("partial-any", 1)]
+    [InlineData("partial-one", 2)]
+    [InlineData("partial-all", 0)]
+    [InlineData("partial-countEquals", 0)]
+    [InlineData("property-hold", 0)]
+    [InlineData("property-mixed", 0)]
+    [InlineData("property-mismatch", 2)]
     [InlineData("capacity", 11)]
     public async Task Actual_owned_native_bridge_uses_runner_result_trace_and_cleanup(string mode, int expected)
     {
@@ -297,7 +397,9 @@ public sealed class ObservationRuntimeTests : IDisposable
         Assert.True(expected == exit, $"Expected {expected}; got {exit}: {output}");
         using var result = JsonDocument.Parse(output.ToString());
         var details = result.RootElement.GetProperty("details");
-        if (mode == "ambiguous-one") Assert.Equal("ObservationContractViolation", result.RootElement.GetProperty("code").GetString());
+        if (mode is "ambiguous-one" or "property-mismatch" or "partial-one") Assert.Equal("ObservationContractViolation", result.RootElement.GetProperty("code").GetString());
+        if (mode is "point-failure" or "partial-exists" or "partial-any" || mode.StartsWith("limit-", StringComparison.Ordinal))
+            Assert.Equal("FailureCondition", result.RootElement.GetProperty("code").GetString());
         if (mode == "zero-false") Assert.Equal("ActionsExhausted", result.RootElement.GetProperty("code").GetString());
         if (mode == "cancel")
         {
@@ -356,6 +458,19 @@ public sealed class ObservationRuntimeTests : IDisposable
         Assert.Contains(wrongHash ? "RuntimeBuildHashMismatch" : "ObservationOnlyCapabilityUnavailable", output.ToString());
         Assert.False(File.Exists(Path.Combine(root, "pid")));
         Assert.Empty(Directory.GetFiles(root, "run.json", SearchOption.AllDirectories));
+    }
+
+    [Theory]
+    [InlineData("point-denied")]
+    [InlineData("point-unsupported-hold")]
+    public async Task Unapproved_target_even_in_any_and_unsupported_hold_refuse_before_launch(string mutation)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var args = await Inputs(mutation, Port());
+        using var output = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync(args, output));
+        Assert.Contains("ObservationOnlyCapabilityUnavailable", output.ToString());
+        Assert.False(File.Exists(Path.Combine(root, "pid")));
     }
     [Fact]
     public async Task An_unrelated_listener_cannot_attest_the_launched_image_or_be_terminated()

@@ -189,9 +189,9 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
             new Dictionary<string, Runner.Conditions.ConditionObservationUnit>(), new Dictionary<string, Runner.Conditions.ConditionLeafObservation>()));
 
     internal ValueTask<bool> ExecuteAsync(RunSession run, RunStartBoundary boundary, ResourceLimits limits,
-        string runId, string publicObjective, OwnedCleanup cleanup, CancellationToken caller)
+        string runId, string publicObjective, bool hasSuccess, OwnedCleanup cleanup, CancellationToken caller)
     {
-        var planner = new Script(clickDecision, input =>
+        var planner = new Script(clickDecision, () => !hasSuccess && click?.Receipt is { State: GuaRemoteDispatchState.Completed, Succeeded: true }, input =>
         {
             Requests++;
             DecisionReference = new(input.RunId, input.DecisionRequestId, input.BasedOnObservationId);
@@ -202,7 +202,7 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
             _ => ValueTask.FromResult(true), cleanup, caller);
     }
 
-    private sealed class Script(JsonObject decision, Action<PlannerInputDocument> observed) : IPlanner<PlannerInputDocument, PlannerReply>
+    private sealed class Script(JsonObject decision, Func<bool> objectiveOnlyFinished, Action<PlannerInputDocument> observed) : IPlanner<PlannerInputDocument, PlannerReply>
     {
         private int proposed;
         public ValueTask<PlannerReply> DecideAsync(PlannerInputDocument input, CancellationToken token)
@@ -210,7 +210,7 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
             token.ThrowIfCancellationRequested(); observed(input);
             // One proposal only. A rejection or unknown effect never restarts the script.
             var next = Interlocked.Exchange(ref proposed, 1) == 0 ? (JsonObject)decision.DeepClone() :
-                new JsonObject { ["kind"] = "finish", ["report"] = "cannotProceed" };
+                new JsonObject { ["kind"] = "finish", ["report"] = objectiveOnlyFinished() ? "goalClaimed" : "cannotProceed" };
             return ValueTask.FromResult(new PlannerReply(PlannerReplyStatus.Completed, Encoding.UTF8.GetBytes(
                 ContractJson.Serialize(new PlannerDecisionDocument(input.RunId, input.DecisionRequestId, input.BasedOnObservationId, next)))));
         }

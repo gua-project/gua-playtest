@@ -618,6 +618,21 @@ public sealed class ExploreTests
         Assert.False(sample.Known); Assert.Equal(code == EvaluationCode.None, sample.ObservationViolation);
     }
     [Fact]
+    public void MetricCannotImproveUsingAValueMarkedAsLost()
+    {
+        var clock = new Clock();
+        var tracker = new ProgressTracker(Metric(), Limits(), clock, Progress(clock, 100));
+        var frame = Progress(clock, 50);
+        var contradictory = Assert.Single(frame.Metrics["hp"].Targets) with { Unavailable = EvaluationCode.Gap };
+        var sample = tracker.ObserveSample(frame with { Metrics = new Dictionary<string, ConditionLeafObservation>
+            { ["hp"] = new("scope", true, [contradictory]) } });
+        Assert.True(sample.ObservationViolation);
+        Assert.False(sample.Known);
+        Assert.False(sample.Improved);
+        Assert.True(tracker.ObserveBoundary(Progress(clock, 90), Action()).Improved);
+    }
+
+    [Fact]
     public async Task PrivateMilestoneTimerCapturesAttainmentWithoutInterruptingApprovedWork()
     {
         var held = PreparedCondition.Create(new JsonObject { ["kind"] = "time", ["forMilliseconds"] = 100,

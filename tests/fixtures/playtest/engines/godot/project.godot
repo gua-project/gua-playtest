@@ -1,0 +1,11 @@
+config_version=5
+
+[application]
+config/name="Playtest Training Room"
+run/main_scene="res://Room.tscn"
+
+[dotnet]
+project/assembly_name="FixtureRoom"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"

@@ -1,12 +1,137 @@
 {
-  "fixtureVersion": "playtest-fixtures-r1",
+  "fixtureVersion": "playtest-fixtures-r2",
+  "shopLimits": {
+    "prepareTimeoutMilliseconds": 20000,
+    "cleanupTimeoutMilliseconds": 5000,
+    "waitTimeoutMilliseconds": 3000,
+    "maxSegmentMilliseconds": 3000,
+    "traceRecentSteps": 256
+  },
   "cases": [
-    {"id":"shop-normal","scene":"shop","clock":"fixedTick","seed":16,"fault":null,"expected":{"status":"Passed","requests":1,"transactions":1,"responses":1,"resends":0,"completionConfirmed":true}},
-    {"id":"shop-response-lost","scene":"shop","clock":"fixedTick","seed":16,"fault":{"id":"drop-purchase-response","boundary":"AfterPurchaseCommitBeforeResponse","occurrence":1},"expected":{"status":"TimedOut","requests":1,"transactions":1,"responses":0,"resends":0,"completionConfirmed":false}},
-    {"id":"move-wall-2d","scene":"movement2d","requiredEvidence":"realInput","positionTolerance":0.05,"expected":"wall blocks combined directional input"},
-    {"id":"move-wall-3d","scene":"movement3d","requiredEvidence":"realInput","positionTolerance":0.05,"expected":"wall blocks combined directional input"},
-    {"id":"enemies-phase-replacement","scene":"enemyRoom","requiredEvidence":"realInput","expected":"phase change and object replacement invalidate identities; one with multiple matches is unavailable"}
+    {
+      "id": "shop-normal",
+      "scene": "shop",
+      "clock": "fixedTick",
+      "seed": 16,
+      "fault": null,
+      "expected": {
+        "status": "Passed",
+        "requests": 1,
+        "transactions": 1,
+        "responses": 1,
+        "resends": 0,
+        "completionConfirmed": true,
+        "actionStatus": "Succeeded",
+        "reason": "GoalSatisfied"
+      }
+    },
+    {
+      "id": "shop-response-lost",
+      "scene": "shop",
+      "clock": "fixedTick",
+      "seed": 16,
+      "fault": {
+        "id": "drop-purchase-response",
+        "boundary": "AfterPurchaseCommitBeforeResponse",
+        "occurrence": 1
+      },
+      "expected": {
+        "status": "Failed",
+        "requests": 1,
+        "transactions": 1,
+        "responses": 0,
+        "resends": 0,
+        "completionConfirmed": false,
+        "actionStatus": "TimedOut",
+        "reason": "ActionUnconfirmed"
+      }
+    },
+    {
+      "id": "move-wall-2d",
+      "scene": "movement2d",
+      "requiredEvidence": "realInput",
+      "positionTolerance": 0.05,
+      "expected": {
+        "steps": 40,
+        "x": 2,
+        "forward": 4,
+        "hitWall": true
+      },
+      "clock": "fixedTick",
+      "seed": 16,
+      "fault": null
+    },
+    {
+      "id": "move-wall-3d",
+      "scene": "movement3d",
+      "requiredEvidence": "realInput",
+      "positionTolerance": 0.05,
+      "expected": {
+        "steps": 40,
+        "x": 2,
+        "forward": 4,
+        "hitWall": true
+      },
+      "clock": "fixedTick",
+      "seed": 16,
+      "fault": null
+    },
+    {
+      "id": "enemies-phase-replacement",
+      "scene": "enemyRoom",
+      "requiredEvidence": "realInput",
+      "expected": {
+        "phases": [
+          "calm",
+          "angry",
+          "calm"
+        ],
+        "enemies": 2,
+        "miss": { "hp": 100, "status": "Failed", "reason": "SuccessUnconfirmed" },
+        "one": "TargetAmbiguous"
+      },
+      "clock": "fixedTick",
+      "seed": 16,
+      "fault": null
+    },
+    {
+      "id": "shop-rejected",
+      "scene": "shop",
+      "clock": "fixedTick",
+      "seed": 16,
+      "fault": {
+        "id": "reject-before-purchase",
+        "boundary": "BeforeGameInput",
+        "occurrence": 1
+      },
+      "expected": {
+        "status": "Failed",
+        "actionStatus": "Failed",
+        "reason": "ActionFailed",
+        "requests": 1,
+        "transactions": 0,
+        "responses": 1,
+        "resends": 0,
+        "completionConfirmed": true
+      }
+    },
+    {
+      "id": "owner-isolation",
+      "scene": "training",
+      "clock": "fixedTick",
+      "seed": 16,
+      "fault": null,
+      "expected": {
+        "otherOwnerInputReleased": false,
+        "attachedProcessTerminated": false
+      }
+    }
   ],
-  "variants": ["contractFake","realBridge","godot","unity"],
-  "integrationStatus": "pending"
+  "variants": [
+    "contractFake",
+    "realBridge",
+    "godot",
+    "unity"
+  ],
+  "integrationStatus": "per-run-evidence-required"
 }

@@ -16,6 +16,7 @@ public sealed record GuaReplayTimingPolicy(long MaxSegmentMilliseconds, long Max
 /// The caller registers owner-scoped fallback input cleanup during host preparation.</summary>
 public sealed class GuaTimedReplay : IReplayPlayback
 {
+    public bool UsesSimulationClock => policy.Clock == GuaSegmentClock.Simulation;
     private readonly IGuaTimedSegmentHost host;
     private readonly Func<ReplayBatch, bool, ReplayCheck> admit;
     private readonly GuaReplayTimingPolicy policy;
@@ -106,8 +107,9 @@ public sealed class GuaTimedReplay : IReplayPlayback
         if (steps.Count != batch.Count || batch.Count is < 1 or > 1000) throw new InvalidDataException("ReplayRangeInvalid");
         foreach (var step in steps)
         {
-            var offset = checked((long)step!["relativeMilliseconds"]!.GetValue<decimal>());
-            step["relativeMilliseconds"] = checked(offset - batch.OffsetBaseMilliseconds);
+            var offset = ReplayBatch.ReadOffset(step);
+            if (offset < batch.OffsetBaseMilliseconds) throw new InvalidDataException("ReplayTimingInvalid");
+            step!["relativeMilliseconds"] = offset - batch.OffsetBaseMilliseconds;
         }
         var duration = steps[^1]!["relativeMilliseconds"]!.GetValue<long>();
         if (duration > policy.MaxSegmentMilliseconds) throw new InvalidDataException("ReplaySegmentTooLong");

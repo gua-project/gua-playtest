@@ -79,6 +79,13 @@ public sealed class ResolvedReplay
         Constraints = scenario.Constraints with { AllowedActionIds = scenario.Constraints.AllowedActionIds?.ToArray() }, Setup = Clone(scenario.Setup)
     };
     public JsonObject CopyRecording() => (JsonObject)recording.DeepClone();
+    internal SegmentWindow RealtimeSegment(int start, int end)
+    {
+        var steps = recording["steps"]!.AsArray();
+        if (steps[start]!["action"]!.GetValue<string>() != "game_input") return default;
+        long origin = start == 0 ? 0 : ReadOffset(steps[start - 1]!);
+        return SegmentWindow.FromOffsets(ReadOffset(steps[start]!) - origin, ReadOffset(steps[end - 1]!) - origin);
+    }
     internal Core.ReplayBatch Batch(int start, int end, TimeSpan timeout)
     {
         var steps = recording["steps"]!.AsArray();
@@ -86,6 +93,6 @@ public sealed class ResolvedReplay
             ["steps"] = new JsonArray(steps.Skip(start).Take(end - start).Select(s => s!.DeepClone()).ToArray()) };
         return new(start, end - start, json.ToJsonString(), Timing, start == 0 ? 0 : ReadOffset(steps[start - 1]!), timeout);
     }
-    private static long ReadOffset(JsonNode step) => checked((long)step["relativeMilliseconds"]!.GetValue<decimal>());
+    private static long ReadOffset(JsonNode step) => Core.ReplayBatch.ReadOffset(step);
     private static JsonObject? Clone(JsonObject? node) => node is null ? null : (JsonObject)node.DeepClone();
 }
