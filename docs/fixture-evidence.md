@@ -1,103 +1,98 @@
-# Fixture and independent evidence contract (#16)
+# Fixture と独立した検証（#16）
 
-## 製品の判定を外から確かめる
+購入の応答を取引成立後に落とすと、ゲームでは購入済みでも Runner は操作の完了を確認できません。
+このときに調べるのは、要求と取引がそれぞれ一度だけか、応答が失われた位置は正しいか、Runner が再送せずに期限を迎えたかです。
+[ケース定義](../tests/fixtures/playtest/cases.json) とゲーム側の事実、Playtest の保存結果、Gua Trace を別々に残します。
 
-fixture は開始状態と故障条件を固定し、製品自身の採点だけに頼らず結果を検証するためのテスト環境です。例えば購入応答を取引成立後に落とした場合、ゲーム側では一度購入済みでも Runner は完了を確認できません。独立した取引数と元のTraceを見て、二重送信していないこと、不明な結果を成功と扱っていないことを確かめます。
+## 実行方法
 
-[FixtureSupport](../tests/Gua.Playtest.Foundation.Tests/FixtureSupport.cs)の `FaultHarness.ApplyAt` は事前承認した境界で実際に故障を適用したreceiptを残します。[cases.json](../tests/fixtures/playtest/cases.json)がcaseのidentityと期待値、[fixture-oracle.mjs](../tools/fixture-oracle.mjs)が固定入力と独立事実を突き合わせる検証器です。catalogとrun-configのhashは実行前に固定し、事後に期待値を合わせてはいけません。
+リポジトリ直下から PowerShell 7、.NET 10 SDK、Node.js 24 で実行します。
+実プロセスを使うケースは Windows x64 用です。エンジンの場所は使用するインストール先に合わせます。
 
-人工bundleによる検証器テストと実ゲームの受け入れは別です。実行方法と必要な原本は下記を参照してください。oracle の終了0はそのcaseの証拠の一致で、製品全体のE2E合格ではありません。Node／.NETのテスト入口と証拠の読み方は [開発者ガイド](developer-guide.ja.md)にあります。
+```powershell
+dotnet restore --locked-mode
+dotnet build --no-restore -c Release
+node --test tools/fixture-oracle.test.mjs
+dotnet test tests/Gua.Playtest.Foundation.Tests -c Release --no-build --no-restore --filter 'FullyQualifiedName~FixtureIntegrationTests'
+./scripts/test-fixture-engine.ps1 -Engine godot -Executable 'C:\Godot\Godot_v4.7-stable_mono_win64.exe'
+./scripts/test-fixture-engine.ps1 -Engine unity -Executable 'C:\Program Files\Unity\Hub\Editor\6000.5.3f1\Editor\Unity.exe'
+```
 
-This increment supplies test-only scripted Planner and immutable, preauthorized fault hooks,
-fixed case data, and an external Node oracle. It does **not** complete issue #16.
-No contractFake run establishes real bridge, real input, Godot, Unity or product E2E acceptance.
-The five product assemblies do not ship these helpers. They are compiled only into Foundation.Tests.
-
-## Trusted setup and actual fault boundary
-
-Trusted setup freezes fixtureVersion, actual game buildId, case ID, seed, clock, fault plan,
-and tolerance before starting. Record the SHA-256 of `tests/fixtures/playtest/cases.json`
-before the run; pass that previously recorded hash to the external oracle. Also freeze a test-only
-run-config JSON containing schemaVersion=1, actual buildId, runId, caseId, variant and
-catalogSha256. Save its exact SHA-256 before starting. Changed bytes or mismatched identities fail.
-Allowed evidence variants come from the pinned catalog, not a compiled-in list. This run-config
-is trusted test setup and is never Planner input.
-Position tolerances in movement descriptors are provisional **test specifications** (0.05 game
-units), not measured engine accuracy or a product default. They must be agreed with the
-engine variant before any acceptance run. Purchase cases require exact counts and fixed ticks.
-Real-time variants require a separately pinned, explicit lateness policy before execution;
-they cannot silently reuse fixedTick claims. Seed alone does not make a run deterministic.
-
-`FaultHarness` freezes a copy of authorized descriptors at construction. `ApplyAt` increments
-the count for exactly one named boundary and invokes the effect callback only for the approved
-occurrence. It emits a receipt only after that callback successfully confirms the effect by
-returning true. False or throwing callbacks leave no receipt; `RequireAllFired` rejects them
-and unreached faults. A callback must confirm the actual operation, never a planned effect.
-A receipt alone does not prove end-to-end behavior. No reset, removal,
-or plan replacement API exists. Do not expose the harness, descriptors, oracle data or receipts
-to the Planner. ScriptedPlanner snapshots only decision payloads and copies the current request
-correlation. Runner #11 still validates freshness, permissions and consumed-once decisions.
-
-The real bridge host belongs to #7. Coordinate these insertion points with that owner:
-
-| Responsibility | Trusted boundary and independent observation |
+| 実行対象 | 何を確認するか |
 | --- | --- |
-| Game | Request ingress; purchase transaction committed through normal input path; transaction counter outside Playtest scoring |
-| Adapter/response | Drop enqueue/poll reply after commit, before response write; preserve request correlation; never resend |
-| Observation | Before capture; owner replacement and epoch reset; bounded-history gap; hidden and nonexistent targets |
-| Planner | Before reply; cancelled reply does not consume a scripted decision |
-| Save/exit | Before artifact write and during cleanup; keep primary outcome and postprocessing separate |
+| 検証器の単体試験 | 合成データを変更して、誤った証拠を拒否できるかを確認します。実ゲームの証拠には使いません。 |
+| 通常の .NET 試験 | `realBridge` では別プロセスの [テスト用ホスト](../tests/Gua.Playtest.ProcessProbe/Program.cs) に実際の WebSocket で接続します。実 Gua の getter 失敗と revision 変化の試験も含みます。 |
+| Godot | [Godot 4.7 .NET](../tests/fixtures/playtest/engines/godot/Room.cs) のヘッドレス実行で Button、CharacterBody2D／3D、壁と敵のノードを使います。 |
+| Unity | [Unity 6000.5](../tests/fixtures/playtest/engines/unity/Room.cs) で Windows 用 Player をビルドし、バッチ実行でボタン、2D／3D の物理クエリ、敵の GameObject を使います。Editor の有効なライセンスと Windows ビルド環境が必要です。 |
 
-Fault handlers must record receipts only when the actual fault effect happens. The host exports
-test-only facts independently of Observe and Result. Trusted Runner and Player/PublicAgent use
-separate authorized contexts; a query argument is not profile authority. No fixture promotes a
-profile. Do not copy Gua's low-level tests or create a second product Trace.
+[エンジン用スクリプト](../scripts/test-fixture-engine.ps1) は実行ごとに `artifacts/fixture-engines/<engine>-<id>/` を作り、
+共通ゲームとエンジン用のコードを組み立てます。購入・移動・敵の3試験がすべて合格したことを `engine.trx` で確認します。
+`-BuildOnly` はビルドだけです。通常の CI はエンジンを起動しません。テスト専用のコードや fault 設定は製品に同梱しません。
 
-## Purchase evidence bundle
+## 実行前に固定するもの
 
-Run `node tools/fixture-oracle.mjs <catalog> <pre-run-catalog-sha256> <run-config> <pre-run-config-sha256> <bundle>`.
-Exit 0 means agreement with this purchase case, 1 means evidence mismatch, 2 means invalid/unpinned
-input. It always reports `productEndToEndAcceptance:false`. Hashes prove exact bytes, not provenance.
-An acceptance report must retain original host facts, product Run/Result and original Gua Trace;
-the JSON bundle is an extraction for comparison, not a replacement Trace. A trusted test driver
-must build the extraction from those independently produced files and retain their hashes.
+[FixtureCase](../tests/Gua.Playtest.Foundation.Tests/FixtureCase.cs) は `artifacts/tests/fixture-runs/<suite>/<case>/` に
+ケース定義のコピー、`run-config.json` とその SHA-256 を起動前に保存します。
+`playtest-fixtures-r2` では Run ID、variant、実行ファイル、ゲーム用 DLL、依存する Gua バイナリ、
+シーンまたは Player の構成ファイルのハッシュ、seed 16、固定 tick、故障の発火位置と回数、許容差を記録します。
+ゲームは設定のハッシュを検査して起動し、先頭の `started` レコードにハッシュ、variant、PID を残します。
+試験終了時に設定とバイナリを再検査します。seed は OS のスケジューリングや実際の通信時間を保証しません。
 
-The bundle has these fields (see synthetic checker inputs in `tools/fixture-oracle.test.mjs`):
+ゲーム側の [FixtureGame](../tests/Shared/FixtureGame.cs) はテスト専用の保存先から設定を読みます。
+[FaultHarness](../tests/Shared/FixtureFaults.cs) は起動前に与えたリストをコピーし、指定した境界と回数でだけ処理を呼びます。
+実際に効果があったときだけ receipt を残します。未到達、効果なし、例外を発火成功として数えません。
+故障の設定・解除、内部状態を変える専用操作、期待値、秘密のマーカーは Planner に渡しません。
+操作は通常の Gua のクリックと semantic game input を使います。
 
-| Section | Required data and source |
+## 購入の照合
+
+[購入試験](../tests/Gua.Playtest.Foundation.Tests/FixtureIntegrationTests.cs) は Player の台本 Explore で購入し、
+公式 Recording と同じ Scenario から `conditionSynchronized`、`afterPlan` の候補を作ります。
+各 Replay は別の Run です。取引の前で拒否する対照ケースと、取引後に応答だけを落とすケースを区別します。
+
+| ケース | 要求／取引／応答／再送 | 操作の結果 | Run の主結果と理由 |
+| --- | --- | --- | --- |
+| shop-normal | 1／1／1／0 | Succeeded | Passed / GoalSatisfied |
+| shop-rejected | 1／0／1／0 | Failed | Failed / ActionFailed |
+| shop-response-lost | 1／1／0／0 | TimedOut、完了未確認 | Failed / ActionUnconfirmed |
+
+r2 では、操作の応答待ち期限と Run 全体の期限を別の欄に記録します。
+応答欠損では `primary.json` に Host の `WaitExpired` も必要です。
+ゲームの購入数が1で Goal が成立していても、確認済み step は0件で Plan は未完了です。
+早い取消、通信前の拒否、Run の `TimedOut / MaxDuration` でこのケースを代用できません。
+判定の優先順位は [実行契約](execution.md) に従います。
+
+[検証器](../tools/verify-fixture-run.mjs) はゲームの `facts.jsonl`、`command.json`、Run の
+`run.json`、`primary.json`、`result.json`、`completion.json`、元の Plan／Scenario／Recording、
+Gua Trace の manifest とイベント、別 owner の対照記録を読みます。
+元ファイルのハッシュ、Run・要求・source・epoch・revision、取引順、送信と完了、
+Trace の欠落や打ち切り、対象 PID を照合し、[期待値との比較](../tools/fixture-oracle.mjs) と
+原本の SHA-256 を `oracle.json` に書きます。Runner の採点コードは呼びません。
+
+試験では次のコマンドを自動で実行します。ハッシュは実行前に固定した値を渡します。
+`oracle.json` は新規作成限定です。原本を再検証する場合は検証器の `verifyOriginals` を呼びます。
+
+```text
+node tools/verify-fixture-run.mjs <case-directory> <catalog-sha256> <config-sha256> <owner-config-sha256>
+node tools/fixture-oracle.mjs <catalog> <catalog-sha256> <config> <config-sha256> <extracted-bundle>
+```
+
+終了コードは一致が0、比較で不一致が1、原本や入力の不正が2です。
+抽出済み bundle だけの検査では原本の出所を確認できません。
+`productEndToEndAcceptance` は常に false です。
+
+## 入力・観測と故障の対応
+
+| 要件 | 独立した確認方法 |
 | --- | --- |
-| identity | caseId, fixtureVersion, actual buildId, runId, seed, clock, fault, positionTolerance=0, latenessToleranceTicks=0, variant |
-| facts | host-runId, requests, transactions, responses, requestIds, faultReceipts, otherOwnerInputReleased=false, attachedProcessTerminated=false |
-| result | saved Runner-runId, status, completionConfirmed, planCompletionPolicy=afterPlan, reasonCategory |
-| trace | original Gua Trace-runId, requestIds, resends, completionConfirmed |
+| AT-FIX-001、002、005 | [入力試験](../tests/Gua.Playtest.Foundation.Tests/FixtureInputTests.cs) で right と forward の同時保持から連続40 tick を数えます。2D／3D とも壁への衝突、横2・前方4、許容差0.05をゲームの記録と Gua の座標で確認し、両入力を解除します。 |
+| AT-FIX-002 | 攻撃を2回送り、calm → angry → calm、同じ ID の敵の owner と登録の交換、gap、再購読、敵2体での one の TargetAmbiguous を確認します。 |
+| AT-ACTION-002 | 最初の攻撃は射程外です。入力の完了、空振り、前後の HP 100、ダメージを期待する Run の Failed / SuccessUnconfirmed を `miss.json` に残します。 |
+| AT-FIX-003、004 | 上の正常購入と2故障に加え、実 getter の失敗、[Planner の不許可 wait](../tests/Gua.Playtest.Foundation.Tests/PlannerGateTests.cs)、[capture・保存の失敗](../tests/Gua.Playtest.Foundation.Tests/GuaRunArtifactsTests.cs)、[cleanup の未確認](../tests/Gua.Playtest.Foundation.Tests/RunTests.cs) で発火と結果を個別に確認します。 |
+| AT-FIX-006 | attach 先で guard を保持した別 owner が、Runner の right 解除後も入力を保持し、同じ PID で攻撃・解除できることを検査します。プロセスを停止するのは外側の試験です。保存済み Run は UTF-8／UTF-16 の秘密マーカーを検査します。 |
+| AT-FIX-006 | 固定 PNG を Gua の実 Trace writer に渡し、画素の明示許可の有無で添付を分けます。実画面の撮影や画像内容の自動秘匿は検証範囲外です。 |
+| AT-FIX-007 | [固定期待値](../tests/fixtures/playtest/temporal-golden.json) と ConditionTests、RunTests、PlannerGateTests の実際の状態・理由・終了コード・未送信件数を照合します。 |
 
-`reasonCategory` is a test-driver mapping from the eventual #6 stable reason; it is **not** a new
-product reason identifier. Pin that mapping before acceptance. A generic timeout cannot pass
-the lost-response case. Exactly one request, one committed transaction, zero responses, zero
-resends, unconfirmed completion, TimedOut, and the actual fault receipt are required together.
-Normal purchase requires one response and confirmed Passed. Missing data fails both paths.
-Original evidence files and pinned configuration must be retained alongside oracle output.
-
-## Remaining acceptance matrix
-
-| Requirement / acceptance | Prepared here | Still required |
-| --- | --- | --- |
-| FIX-001 / AT-FIX-001 | Explicit contractFake/realBridge/godot/unity labels | Actual communication and input evidence mapped per engine |
-| FIX-002 / AT-FIX-002 | Shop, 2D/3D wall, enemy phase/replacement case descriptors | Engine scenes, normal play paths, combined input, multiple matches |
-| FIX-003 / AT-FIX-003 | Authorized boundary harness, unfired-fault rejection | Real effect receipts at each responsibility boundary |
-| FIX-004 / AT-FIX-004 | Independent fixed purchase expectation, adversarial oracle tests | #7 + #10 afterPlan response-drop run and original Gua Trace |
-| FIX-005 / AT-FIX-005 | Pre-run bytes hash, exact counters, identity/tolerance checks | Real build/seed/clock/fault/tolerance artifacts and fixed real-time policy |
-| FIX-006 / AT-FIX-006 | Host owner/attach facts required by purchase oracle | External secret marker scan, hidden wait denial, screenshot pixel protection and capture failure; inspect actual processes/held inputs |
-| FIX-007 / AT-FIX-007 | Fixed temporal-golden case expectations | #4/#5/#6 compare actual evaluator/Runner outcomes to these independent inputs |
-| DELIVERY-003 | No Fake promotion or release claim | #18 same distribution end-to-end integration |
-
-`temporal-golden.json` contains externally stated expectations, not a parallel temporal evaluator.
-Unknown does not extend deadlines; ordinary all cannot combine truths from different evaluation
-units. Completing cancellation must preserve the established outcome and separately report
-mandatory postprocessing. Reconcile concrete API states/reasons with #4/#5/#6 before integration.
-No tests currently prove screenshot protection: a text sensitive marker cannot establish it.
-
-Repeat checker tests with `node --test tools/fixture-oracle.test.mjs` and test-only helper tests
-with `dotnet test --filter FullyQualifiedName~FixtureSupportTests`. Synthetic bundles are solely
-checker tests and must never be saved as real-engine acceptance evidence. CI runs both suites.
-Issue #16 stays open until all normal/fault paths have actual, independently verified evidence.
+CI には `identity.json`、`facts.jsonl`、`observations.json`、`miss.json`、`ownership.json`、`oracle.json` と試験結果を残します。
+秘密マーカーを含む設定やゲームのログは手元の試験ディレクトリに保持します。受け入れ記録には設定と原本も必要です。
+実 AI、実時間の入力遅延保証、同一配布物による全製品 E2E は P-16 の対象です。

@@ -66,8 +66,21 @@ the actual collection time, completeness and immutable result list. Each read
 has an explicit availability/reason, source/session/profile/runtime identity,
 independent source revision/frame and Observe owner/registration/type identity.
 No empty-success, zero-value or first-match fallback is used. Matching intermediate Observe events and paired before/after enum catalogs are returned even when the final value returns to its old value. Temporal consumers must batch every active read each pass; sequential independent calls share one cursor and cannot recover notifications consumed by the earlier call. Standard reads are snapshots only and do not prove uninterrupted state between reads. Quantifiers and
-condition evaluation remain with #4/#5. One assertion with multiple returned
-targets must be rejected by the quantifier consumer, never reduced to index 0.
+condition evaluation remain with #4/#5. The `one` quantifier rejects multiple
+targets. Other quantifiers evaluate the full available set.
+
+`ReadConditionBatch` binds the Runner's search to the identified profile, source
+and epoch. It uses one tree for standard UI reads and a common cursor poll
+otherwise. A valid untruncated search can yield zero matches within that profile.
+Hidden and nonexistent targets remain indistinguishable in public projections.
+Mixed readings require stable revisions for the relevant UI, World Object
+and Observe data. A confirmed match with a failing getter retains its getter
+error. A value contradicting its declared type is a contract violation.
+On a gap the CLI reports loss, changes the observation generation and obtains
+a new subscription. Only World properties can prove a positive hold in these
+commands. Their witnesses include source, epoch, profile, generation, owner,
+registration, type and observed revision. A new revision conservatively resets
+continuity even if a property's final value equals the previous value.
 
 Value and its paired enum catalog are cloned directly from the original wire
 JsonElement. Consumers convert `Value.GetRawText()` / `EnumCatalog.GetRawText()`

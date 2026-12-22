@@ -11,6 +11,7 @@ using Gua.Playtest.Runner.Dashboard;
 using Gua.Playtest.Runner.Execution;
 using Gua.Playtest.Runner.Planning;
 using Gua.Playtest.Runner.Preparation;
+using Gua.Playtest.TestFixtures;
 using Gua.Testing;
 using Gua.Testing.Recording;
 using Xunit;
@@ -150,9 +151,17 @@ public sealed class GuaRunArtifactsTests : IDisposable
     [InlineData(true)] [InlineData(false)]
     public async Task Actual_capture_failure_preserves_primary_and_original_exceptions(bool passed)
     {
+        var faults = new FaultHarness([new("capture-failed", FaultBoundary.BeforeCapture, 1)]);
         var store = Store(); await using var capture = new GuaRunArtifacts(store, Metadata, Limits, Options(), Redactor);
         var step = capture.Trace.BeginStep(GuaTraceStepKind.Mark, "capture");
-        Assert.NotEmpty(capture.Trace.CaptureTree(step, "ui", "host-source", "before", () => throw new IOException(Secret)));
+        Assert.NotEmpty(capture.Trace.CaptureTree(step, "ui", "host-source", "before", () =>
+        {
+            IOException? error = null;
+            faults.ApplyAt(FaultBoundary.BeforeCapture, () => (error = new IOException(Secret)) != null);
+            if (error is not null) throw error;
+            return "{}";
+        }));
+        faults.RequireAllFired();
         capture.Trace.EndStep(step, GuaTraceOutcome.Unknown);
         var primary = Primary(passed); var original = Outcome(primary); await Confirm(capture, primary);
         var completed = await capture.CompleteAsync(original, DateTimeOffset.UtcNow, recordingCaptureFailed: true);
@@ -160,6 +169,47 @@ public sealed class GuaRunArtifactsTests : IDisposable
         Assert.True(completed.Persistence.Saved); Assert.Equal(passed ? 11 : 1, completed.ExitCode(original));
         Assert.True(original.PostProcessingComplete); Assert.Equal(Secret, original.Exceptions[0].StackTrace);
         Assert.False((await RunArtifactReader.ReadResultAsync(store.DirectoryPath, Limits)).Result!.PostProcessing.Complete);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Screenshot_pixels_require_distinct_explicit_authorization(bool authorized)
+    {
+        // A fixed one-pixel PNG, independent of the machine's display. The positive
+        // control must reach the actual attachments or the negative scan proves nothing.
+        const string pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        var png = JsonSerializer.SerializeToElement(new { width = 1, height = 1, dataUri = "data:image/png;base64," + pixel });
+        using var trace = new GuaTraceSession(new GuaTraceOptions
+        { OutputDirectory = root, SavePolicy = GuaTraceSavePolicy.Always, Profile = "player", Secrets = [Secret] });
+        var step = trace.BeginStep(GuaTraceStepKind.Mark, "pixel-boundary");
+        var id = trace.Observe(step, "ui", "before", "available", new("host", "1"),
+            JsonSerializer.SerializeToElement(new { credential = Secret }), sensitive: true);
+        Assert.NotEmpty(id);
+        var attached = GuaTraceCapture.Screenshot(trace, step, png, id, pixelsAuthorized: authorized);
+        Assert.Equal(authorized, attached);
+        trace.EndStep(step, attached ? GuaTraceOutcome.Passed : GuaTraceOutcome.Unknown);
+        Assert.True(await trace.CompleteAsync(GuaTraceOutcome.Passed));
+        Assert.Equal(!authorized, trace.Status.Issues.Contains("screenshot-unavailable"));
+        var files = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Select(File.ReadAllBytes).ToArray();
+        Assert.All(files, bytes => Assert.False(bytes.AsSpan().IndexOf(Encoding.UTF8.GetBytes(Secret)) >= 0));
+        var attachments = Directory.GetFiles(root, "*.json", SearchOption.AllDirectories)
+            .Where(path => Path.GetFileName(Path.GetDirectoryName(path)) == "attachments").ToArray();
+        if (authorized)
+        {
+            using var attachment = JsonDocument.Parse(File.ReadAllBytes(Assert.Single(attachments)));
+            var uri = attachment.RootElement.GetProperty("screenshot").GetProperty("dataUri").GetString()!;
+            Assert.Equal("data:image/png;base64," + pixel, uri);
+        }
+        else
+        {
+            Assert.Empty(attachments);
+            Assert.All(files, bytes =>
+            {
+                Assert.False(bytes.AsSpan().IndexOf("data:image/png"u8) >= 0);
+                Assert.False(bytes.AsSpan().IndexOf(Convert.FromBase64String(pixel)) >= 0);
+            });
+        }
     }
 
     [Fact]
@@ -189,9 +239,16 @@ public sealed class GuaRunArtifactsTests : IDisposable
     [Fact]
     public async Task Actual_flush_write_failure_and_recording_secret_refusal_are_separate()
     {
+        var faults = new FaultHarness([new("block-save", FaultBoundary.BeforeArtifactWrite, 1)]);
         var store = Store(); await using var capture = new GuaRunArtifacts(store, Metadata, Limits, Options(), Redactor);
         // Actual Gua writer cannot create its owned output below this regular file.
-        File.WriteAllText(Path.GetDirectoryName(capture.Trace.ArtifactPath)!, "blocked");
+        var parent = Path.GetDirectoryName(capture.Trace.ArtifactPath)!;
+        faults.ApplyAt(FaultBoundary.BeforeArtifactWrite, () =>
+        {
+            File.WriteAllText(parent, "blocked");
+            return File.Exists(parent);
+        });
+        faults.RequireAllFired();
         var primary = Primary(true); await Confirm(capture, primary);
         var completed = await capture.CompleteAsync(Outcome(primary), DateTimeOffset.UtcNow, Recording(Secret));
         Assert.Equal(ArtifactState.SaveFailed, completed.Receipts[0].State);

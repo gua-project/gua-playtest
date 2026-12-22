@@ -224,6 +224,16 @@ public sealed class ReplayTests
             if (initial) plan["initial"] = JsonNode.Parse(Assertion);
             File.WriteAllText(PlanPath, plan.ToJsonString());
         }
+        public void SetOffsets(params long[] offsets)
+        {
+            var path = Path.Combine(Root, "recording.json");
+            var recording = JsonNode.Parse(File.ReadAllText(path))!;
+            for (int i = 0; i < offsets.Length; i++) recording["steps"]![i]!["relativeMilliseconds"] = offsets[i];
+            File.WriteAllText(path, recording.ToJsonString());
+            var plan = JsonNode.Parse(File.ReadAllText(PlanPath))!;
+            plan["recording"] = Ref("recording.json");
+            File.WriteAllText(PlanPath, plan.ToJsonString());
+        }
         private JsonObject Ref(string name) => new() { ["path"] = name, ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(Root, name)))) };
         public ValueTask<ResolvedReplay> Load() => ResolvedReplay.LoadAsync(PlanPath, [Root], new(10, 1000));
         public void Dispose() => Directory.Delete(Root, true);
@@ -794,6 +804,30 @@ public sealed class ReplayTests
         Assert.Equal(ResultStatus.Invalid, result.Run.Primary.Status); Assert.False(result.Progress.PlanCompleted);
         Assert.Equal(0, result.Progress.CompletedSteps); Assert.Equal(0, result.Progress.DispatchedSteps);
     }
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task RealtimeRecordingCannotStartAHoldThatCannotFitItsRelease(int loseTimeOnCheck)
+    {
+        using var files = new Fixture(gameInput: true);
+        files.SetOffsets(0, 11);
+        var clock = new CheckpointBoundaryClock();
+        var playback = new Playback();
+        playback.PreflightOverride = () =>
+        {
+            // At preflight only the 10s Run ceiling exists. After approval
+            // the 1s action deadline is the stricter bound.
+            if (playback.Checks == loseTimeOnCheck) clock.MoveTo(TimeSpan.FromMilliseconds(loseTimeOnCheck == 1 ? 9990 : 990));
+            return ReplayCheck.Approved;
+        };
+        var result = await Run(await files.Load(), new(clock), playback, clock);
+        Assert.Equal(0, playback.Sends);
+        Assert.Equal(0, result.Progress.DispatchedSteps);
+        Assert.False(result.Progress.PlanCompleted);
+        Assert.Equal(RunOrigin.Budget, result.Run.Primary.Cause.Origin);
+        Assert.DoesNotContain(result.Run.Events, e => e.Reason == RunReason.ActionUnconfirmed);
+    }
+
     [Fact]
     public async Task WholeBatchBudgetRejectionNeverPartiallyStarts()
     {

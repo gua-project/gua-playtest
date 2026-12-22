@@ -16,6 +16,75 @@ public sealed class StaticContractsTests
     private static string Fixtures => Path.Combine(AppContext.BaseDirectory, "fixtures");
     private static StaticContractValidator Validator => new([Fixtures]);
 
+    [Theory]
+    [InlineData("1e-99", false)]
+    [InlineData("1.0000000000000000000000000000001", false)]
+    [InlineData("1.0", true)]
+    [InlineData("1e0", true)]
+    public async Task RecordingTimeIsExactInBothStandaloneAndPlanValidation(string token, bool valid)
+    {
+        using var scope = new FixtureScope();
+        var file = Path.Combine(scope.Root, "recording.json");
+        var recording = JsonNode.Parse(await File.ReadAllBytesAsync(file))!;
+        recording["steps"]![0]!["relativeMilliseconds"] = JsonNode.Parse(token);
+        await File.WriteAllTextAsync(file, recording.ToJsonString());
+        var planFile = Path.Combine(scope.Root, "plan.json");
+        var plan = JsonNode.Parse(await File.ReadAllBytesAsync(planFile))!;
+        plan["recording"]!["sha256"] = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(file)));
+        await File.WriteAllTextAsync(planFile, plan.ToJsonString());
+        var validator = new StaticContractValidator([scope.Root]);
+        var standalone = await validator.ValidateRecordingFileAsync(file);
+        var referenced = await validator.ValidateFileAsync(planFile);
+        Assert.Equal((valid, valid), (standalone.IsValid, referenced.IsValid));
+        if (!valid) { Assert.Empty(standalone.Files); Assert.Empty(referenced.Files); }
+    }
+
+    [Theory]
+    [InlineData("withinMilliseconds")]
+    [InlineData("forMilliseconds")]
+    [InlineData("count")]
+    public async Task HiddenConditionIntegersAreExactBeforeSchemaRounding(string field)
+    {
+        using var scope = new FixtureScope();
+        var path = Path.Combine(scope.Root, "scenario.json");
+        var scenario = JsonNode.Parse(await File.ReadAllTextAsync(path))!;
+        var original = scenario["goal"]!["success"]!;
+        var nested = field == "count"
+            ? new JsonObject { ["kind"] = "targets", ["operator"] = "countEquals", ["target"] = original["read"]!["target"]!.DeepClone() }
+            : new JsonObject { ["kind"] = "time", ["condition"] = original.DeepClone() };
+        scenario["goal"]!["success"] = new JsonObject { ["kind"] = "any", ["conditions"] = new JsonArray(original.DeepClone(), nested) };
+        var validator = new StaticContractValidator([scope.Root]);
+        foreach (string number in new[] { "1e0", "1.0", "1.0000000000000000000000000000001", "1e-100" })
+        {
+            nested[field] = JsonNode.Parse(number);
+            await File.WriteAllTextAsync(path, scenario.ToJsonString());
+            var report = await validator.ValidateFileAsync(path);
+            Assert.Equal(number is "1e0" or "1.0", report.IsValid);
+            if (report.IsValid) Assert.Equal(number, Assert.Single(report.Files.Values).CopyJson()["goal"]!["success"]!["conditions"]![1]![field]!.ToJsonString());
+            else Assert.Empty(report.Files);
+        }
+    }
+
+    [Fact]
+    public async Task StaticValidationChecksRegexSyntaxInAnUnusedFailureBranch()
+    {
+        using var scope = new FixtureScope();
+        var path = Path.Combine(scope.Root, "scenario.json");
+        var scenario = JsonNode.Parse(await File.ReadAllTextAsync(path))!;
+        var matches = scenario["goal"]!["success"]!.DeepClone();
+        matches["read"]!["field"] = "label";
+        matches["read"]!["valueType"]!["type"] = "string";
+        matches["operator"] = "matches";
+        matches["expected"] = new JsonObject { ["type"] = "string", ["value"] = "(PRIVATE_PATTERN" };
+        scenario["goal"]!["failure"] = new JsonObject { ["kind"] = "any", ["conditions"] = new JsonArray(scenario["goal"]!["success"]!.DeepClone(), matches) };
+        await File.WriteAllTextAsync(path, scenario.ToJsonString());
+        var validator = new StaticContractValidator([scope.Root]);
+        Assert.Equal("RegexInvalid", (await validator.ValidateFileAsync(path)).Code);
+        matches["expected"]!["value"] = "^(?i:purchase)$";
+        await File.WriteAllTextAsync(path, scenario.ToJsonString());
+        Assert.True((await validator.ValidateFileAsync(path)).IsValid);
+    }
+
     [Fact]
     public async Task CommittedIndependentFixtureExpectations()
     {

@@ -26,6 +26,10 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.301
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Windows'
+        with:
+          node-version: 24
       - name: Dependency boundaries
         shell: pwsh
         run: ./scripts/check-boundaries.ps1
@@ -62,6 +66,12 @@ jobs:
             artifacts/tests/scripted-explore/*/command.json
             artifacts/tests/scripted-explore/*/host-timing.json
             artifacts/tests/scripted-explore/*/roundtrip.json
+            artifacts/tests/fixture-runs/**/oracle.json
+            artifacts/tests/fixture-runs/**/identity.json
+            artifacts/tests/fixture-runs/**/facts.jsonl
+            artifacts/tests/fixture-runs/**/observations.json
+            artifacts/tests/fixture-runs/**/miss.json
+            artifacts/tests/fixture-runs/**/ownership.json
             artifacts/tests/scripted-explore/**/primary.json
             artifacts/tests/scripted-explore/**/completion.json
             artifacts/tests/scripted-explore/**/result.json

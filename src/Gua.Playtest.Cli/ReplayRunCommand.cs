@@ -83,7 +83,6 @@ internal static class ReplayRunCommand
             var limits = effective.Limits;
             TimeSpan Ms(long value) => TimeSpan.FromMilliseconds(value);
             var assertion = new AssertionOptions(checked((int)limits.RegexTimeoutMilliseconds), checked((int)limits.RegexMaxPatternLength));
-            var success = PreparedCondition.Create(scenario.Goal.Success!, assertion);
             var precondition = scenario.Setup is null ? null : PreparedCondition.Create(scenario.Setup, assertion);
             var replay = await ResolvedReplay.LoadAsync(planPath, roots, assertion, cancellationToken: token);
             if (replay.PlanSha256 != planFile.Sha256 || replay.ScenarioSha256 != scenarioFile.Sha256 || replay.RecordingSha256 != recordingFile.Sha256)
@@ -164,7 +163,7 @@ internal static class ReplayRunCommand
             var connector = new RuntimeRunConnector(address =>
             {
                 target.Verify(launcher.Process);
-                return new(address, environment.BuildId, environment.Profile, clock, success, null,
+                return new(address, environment.BuildId, environment.Profile, clock, replay.Success, replay.Failure,
                     checked((int)limits.MaxObservationNodes), checked((int)limits.MaxObservationBytes), Ms(limits.WaitTimeoutMilliseconds),
                     () => target.Verify(launcher.Process), (collection, host) =>
                     {
@@ -189,7 +188,8 @@ internal static class ReplayRunCommand
             var cleanup = new OwnedCleanup();
             cleanup.Register(CleanupStage.InputRelease, connector.Pending.ReleaseAsync);
             var preparation = target.DeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Replay, endpoint, environment.BuildId, "2", environment.Profile,
-                "real", ["observe_v1", "guarded_dispatch_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds), TimeSpan.FromMilliseconds(25), 100,
+                "real", ["observe_v1", "guarded_dispatch_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds),
+                RuntimeRunTarget.ConnectDelay(target.Mode, limits.PrepareTimeoutMilliseconds), RuntimeRunTarget.ConnectAttempts,
                 Ms(limits.CleanupTimeoutMilliseconds)) { AttachedDeviceId = deployment is null ? target.Profile?.Device : null }, clock, artifacts);
             var playback = new GuaGuardedClickReplay(() => connector.Connection?.Click ?? throw new InvalidOperationException("PreparedGuardRequired"),
                 () => target.Verify(launcher.Process), RecordClick, TimeSpan.FromMilliseconds(25));

@@ -1,0 +1,82 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Gua.Playtest.Core.Contracts;
+
+internal static class WireIntegers
+{
+    // Decide integrality on decimal digits before binary64 or decimal rounding. A
+    // large exponent must never cause an allocation proportional to its value.
+    internal static (bool Negative, string Digits, long Scale) Parts(string token)
+    {
+        var negative = token.StartsWith('-');
+        var unsigned = negative ? token[1..] : token;
+        int exponentIndex = unsigned.IndexOfAny(['e', 'E']);
+        var mantissa = exponentIndex < 0 ? unsigned : unsigned[..exponentIndex];
+        var exponentText = exponentIndex < 0 ? "0" : unsigned[(exponentIndex + 1)..];
+        int dot = mantissa.IndexOf('.');
+        var digits = mantissa.Replace(".", "", StringComparison.Ordinal).TrimStart('0');
+        if (digits.Length == 0) return (false, "0", 0);
+        if (!int.TryParse(exponentText, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var exponent))
+            throw new ContractException("IntegerRange");
+        long scale = (long)exponent - (dot < 0 ? 0 : mantissa.Length - dot - 1);
+        int trailingZeros = digits.Length - digits.TrimEnd('0').Length;
+        if (scale < -trailingZeros) throw new ContractException("IntegerRange");
+        if (scale < 0) return (negative, digits[..(digits.Length + (int)scale)], 0);
+        return (negative, digits, scale);
+    }
+
+    internal static long Read(string token, long maximum = 9007199254740991L)
+    {
+        var (negative, digits, scale) = Parts(token);
+        if (digits.Length + scale > 19 ||
+            !long.TryParse(digits + new string('0', (int)scale), NumberStyles.None, CultureInfo.InvariantCulture, out var value) ||
+            value > maximum) throw new ContractException("IntegerRange");
+        return negative ? -value : value;
+    }
+
+    // Canonicalize only the contract's integer control fields on the decoded model.
+    // Keep source bytes, hashes, opaque input arguments and typed Values intact.
+    internal static void NormalizeControls(JsonObject document)
+    {
+        Normalize(document, "schemaVersion");
+        switch (ContractSemantics.Text(document, "kind"))
+        {
+            case "scenario":
+                if (document["constraints"] is JsonObject constraints) Normalize(constraints, "maxDurationMilliseconds", "maxActions");
+                break;
+            case "replayPlan":
+                if (document["checkpoints"] is JsonArray checkpoints)
+                    foreach (var checkpoint in checkpoints.OfType<JsonObject>()) Normalize(checkpoint, "beforeStep", "timeoutMilliseconds");
+                break;
+            case "environment" or "plannerInput":
+                if (document["limits"] is JsonObject limits) Normalize(limits, limits.Select(p => p.Key).ToArray());
+                if (document["remaining"] is JsonObject remaining) Normalize(remaining, "actions", "decisions", "durationMilliseconds");
+                if (document["observation"] is JsonObject observation && observation["sources"] is JsonArray sources)
+                    foreach (var source in sources.OfType<JsonObject>()) Normalize(source, "sessionEpoch", "revision", "frameSequence");
+                break;
+            case "plannerDecision" when document["decision"] is JsonObject decision:
+                Normalize(decision, "timeoutMilliseconds", "durationMilliseconds");
+                if (decision["segment"] is JsonObject segment)
+                {
+                    Normalize(segment, "schemaVersion", "durationMilliseconds", "maxLatenessMilliseconds",
+                        "executionTimeoutMilliseconds", "cleanupTimeoutMilliseconds", "clock");
+                    if (segment["inputs"] is JsonArray inputs)
+                        foreach (var input in inputs.OfType<JsonObject>()) NormalizeInput(input);
+                }
+                if (decision["action"] is JsonObject action && action["input"] is JsonObject raw) NormalizeInput(raw);
+                break;
+        }
+
+        static void NormalizeInput(JsonObject input) =>
+            Normalize(input, "offsetMilliseconds", "kind", "operation", "leaseMilliseconds", "deviceIndex");
+
+        static void Normalize(JsonObject map, params string[] names)
+        {
+            foreach (var name in names)
+                if (map[name] is JsonValue value && value.GetValueKind() == JsonValueKind.Number && !value.TryGetValue<long>(out _))
+                    map[name] = JsonValue.Create(JsonSerializer.SerializeToElement(Read(value.ToJsonString())));
+        }
+    }
+}

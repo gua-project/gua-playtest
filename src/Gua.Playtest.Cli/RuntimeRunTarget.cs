@@ -21,6 +21,13 @@ internal sealed class RuntimeRunTarget : IDisposable
     internal RuntimeNetworkProfile? Profile { get; }
     internal GuaNetworkBridgeEndpoint? Network { get; }
     internal HostMode Mode => Profile is null ? HostMode.Launch : HostMode.Attach;
+
+    internal const int ConnectAttempts = 100;
+    // Cold engine startup can take longer than 100 * 25 ms. Spread the same
+    // finite probes across the launch budget, retaining responsive polling and
+    // the original absolute preparation deadline. Attach keeps its old cadence.
+    internal static TimeSpan ConnectDelay(HostMode mode, long prepareMilliseconds) =>
+        TimeSpan.FromMilliseconds(mode == HostMode.Launch ? Math.Clamp(prepareMilliseconds / ConnectAttempts, 25, 250) : 25);
     internal EffectiveSetting BuildSetting { get; }
 
     private RuntimeRunTarget(Uri endpoint, FileStream image, LaunchCommand launch, string hash)

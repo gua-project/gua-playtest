@@ -63,6 +63,18 @@ internal static class ValueReader
         {
             if (node is JsonObject map)
             {
+                // Check the original lexemes before JsonSchema.Net can round a tiny
+                // fraction to an integer. Only this structural copy is normalized.
+                switch (ContractSemantics.Text(map, "kind"))
+                {
+                    case "time":
+                        NormalizeInteger(map, "withinMilliseconds");
+                        NormalizeInteger(map, "forMilliseconds");
+                        break;
+                    case "targets":
+                        NormalizeInteger(map, "count");
+                        break;
+                }
                 var type = ValueTypeIdentity.Read(map);
                 if (map.ContainsKey("value") && (type.Kind is "number" or "integer" || (type.IsCollection && type.ElementKind is "number" or "integer")))
                 {
@@ -79,6 +91,12 @@ internal static class ValueReader
                 foreach (var item in map) if (item.Value is not null) Normalize(item.Value);
             }
             else if (node is JsonArray array) foreach (var item in array) if (item is not null) Normalize(item);
+        }
+
+        static void NormalizeInteger(JsonObject map, string field)
+        {
+            if (map[field] is { } number && number.GetValueKind() == JsonValueKind.Number)
+                map[field] = ExactInteger(number.ToJsonString());
         }
     }
 
@@ -108,31 +126,7 @@ internal static class ValueReader
         }
     }
 
-    internal static long ExactInteger(string token)
-    {
-        // Decide integrality on decimal digits before binary64 rounding. Bound work by token length.
-        var negative = token.StartsWith('-');
-        var unsigned = negative ? token[1..] : token;
-        int exponentIndex = unsigned.IndexOfAny(['e', 'E']);
-        var mantissa = exponentIndex < 0 ? unsigned : unsigned[..exponentIndex];
-        var exponentText = exponentIndex < 0 ? "0" : unsigned[(exponentIndex + 1)..];
-        int dot = mantissa.IndexOf('.');
-        var digits = mantissa.Replace(".", "", StringComparison.Ordinal).TrimStart('0');
-        if (digits.Length == 0) return 0;
-        if (!int.TryParse(exponentText, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var exponent)) throw new ContractException("IntegerRange");
-        long scale = (long)exponent - (dot < 0 ? 0 : mantissa.Length - dot - 1);
-        int trailingZeros = digits.Length - digits.TrimEnd('0').Length;
-        if (scale < -trailingZeros) throw new ContractException("IntegerRange");
-        if (scale < 0) digits = digits[..(digits.Length + (int)scale)];
-        else
-        {
-            if (digits.Length + scale > 16) throw new ContractException("IntegerRange");
-            digits += new string('0', (int)scale);
-        }
-        if (digits.Length > 16 || !long.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var value) || value > 9007199254740991L)
-            throw new ContractException("IntegerRange");
-        return negative ? -value : value;
-    }
+    internal static long ExactInteger(string token) => WireIntegers.Read(token);
 
     internal static void CheckUnicode(string value)
     {

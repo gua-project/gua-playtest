@@ -19,11 +19,14 @@
 | 合否の確定、期限、予算、後処理の規則を調べたい | [Run の実行契約](execution.md) |
 | Gua の依存、観測、入力完了、接続先の能力を確認したい | [SDK とスキーマの版](contracts.md#gua-sdk同梱スキーマホストの互換性)、[Gua bridge](gua-bridge.md) |
 | Planner が使える観測と提案の採用条件を調べたい | [Planner の契約](planning.md) |
+| 実ゲームで購入時の応答欠損、移動、敵の差し替えを試したい | [実 Gua 接続、Godot、Unity の手順](fixture-evidence.md) |
 | 保存済みの結果、Trace、HTML を利用したい | [成果物の保存と読み取り](artifacts.md)、[Dashboard](dashboard.md)、[Cloud からの利用](cloud-consumption.md) |
 
 仕様を決めた箇所を探すには [OPEN-ID の一覧](03-open-decisions.md) を使います。実際に使える CLI、ライブラリの契約、実ゲームで確認済みの範囲は、各文書にあるコード・テスト・証拠の参照先で確認できます。
 
 ## 要件と検証記録
+
+- [仕様・基盤・判定・fixture の検証対応表](contract-integration.md) から #2、#3、#4、#5、#6、#16 の契約、再現例、テストと確認範囲を参照できます。
 
 - [要件台帳](01-spec-ledger.md) で要件IDと受け入れ条件を確認し、[traceability.json](traceability.json) で仮の作業IDと実 Issue の対応を調べられます。
 - [検証条件](fixture-evidence.md) には、実行前に固定するテストケース、故障の起こし方、結果を独立に確かめる方法、実ゲームで必要な証拠をまとめています。

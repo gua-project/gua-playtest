@@ -61,6 +61,13 @@ The first known True starts at the current evaluation time. A later True retains
 
 Established within/for facts survive subsequent False/Unknown observations, including missing evidence. Subsequent observation violations still surface and override success. Ordinary all does not combine historical True observations. Independent timed children can establish facts at different times; a time wrapper around all instead requires the whole group to be simultaneously True and continuously maintained.
 
+The [runtime condition reads](observation-runtime.md#condition-reads) bind each
+leaf to its exact permitted selector. A complete zero-match result differs
+from a missing, stale or truncated result. A target providing a Value together
+with a specific loss reason such as Gap or GetterError is contradictory
+evidence, including in an unselected branch. The legacy optional argument
+`Unavailable` remains the default placeholder for a present value.
+
 ## Timers and downstream ownership
 
 `NextEvaluationAt` is an absolute condition-clock time: the active hold's completion, the earliest nested timer, or one clock tick after an inactive inclusive within deadline. Exact-boundary False/Unknown remains Pending until the first later tick, allowing starts at the inclusive boundary. Satisfied/Expired composite alternatives remove unused timers. `ConditionTimer.WaitAsync` waits through the supplied `IClock`; it does not fabricate an observation or resume a cached hold. The Run owner races timers with change notifications, cancellation and its real-time deadlines, cancels obsolete waits and supplies fresh evidence. Fake-clock tests advance directly or via this helper, with no sleep-based oracle.

@@ -35,7 +35,20 @@ public static class ContractSchemas
     {
         var kind = document["kind"]?.GetValueKind() == System.Text.Json.JsonValueKind.String ? document["kind"]!.GetValue<string>() : "";
         if (!KindNames.TryGetValue(kind, out var name)) throw new ContractException("SchemaInvalid");
+        WireIntegers.NormalizeControls(document);
         Validate(name + ".schema.json", Assertions.ValueReader.SchemaDocument(document));
+    }
+
+    internal static void ValidateRecording(JsonObject recording)
+    {
+        Validate("recording.schema.json", recording);
+        // Recording integers have no Playtest Value range limit. Check their
+        // lexemes independently of the schema evaluator's decimal precision.
+        WireIntegers.Parts(recording["schemaVersion"]!.ToJsonString());
+        string[] names = ["requestId", "eventId", "relativeMilliseconds", "preRevision", "postRevision", "scrollUnit", "modifiers"];
+        foreach (var step in recording["steps"]!.AsArray())
+            foreach (var field in names)
+                if (step![field] is { } number) WireIntegers.Parts(number.ToJsonString());
     }
 
     internal static void Validate(string schemaName, JsonNode document)

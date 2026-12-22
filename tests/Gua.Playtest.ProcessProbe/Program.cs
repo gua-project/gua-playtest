@@ -4,6 +4,12 @@ using Gua.Testing;
 using Gua.Core;
 using Gua.Runtime;
 
+if (args is ["playtest-fixture"])
+{
+    using var game = new Gua.Playtest.TestFixtures.FixtureGame(new Gua.Playtest.TestFixtures.BridgeScene(), "realBridge");
+    while (true) { game.FixedUpdate(); await Task.Delay(16); }
+}
+
 if (args is ["ios-key-prompt"] && OperatingSystem.IsMacOS())
 {
     var command = typeof(Gua.Playtest.Cli.CliApplication).Assembly.GetType("Gua.Playtest.Cli.IosDeviceCommand", true)!;
@@ -168,7 +174,8 @@ if (args is [var clickMode, var clickPid] && clickMode is "ui-click-host" or "ui
     }
 }
 
-if (args is [var hostMode, var pidFile] && hostMode is "observation-host" or "observation-host-delayed" or "observation-host-capacity" or "observation-host-ambiguous")
+if (args is [var hostMode, var pidFile] && hostMode is "observation-host" or "observation-host-delayed" or "observation-host-capacity" or "observation-host-ambiguous"
+    or "observation-host-property-hold" or "observation-host-property-mismatch" or "observation-host-property-mixed")
 {
     File.WriteAllText(pidFile, Environment.ProcessId.ToString());
     using var runtime = new GuaRuntime();
@@ -185,6 +192,24 @@ if (args is [var hostMode, var pidFile] && hostMode is "observation-host" or "ob
         runtime.RegisterNode(new("other", "button", "Other", new(0, 20, 10, 10), Checked: false));
         runtime.EndFrame();
     }
+    if (hostMode == "observation-host-property-mixed")
+    {
+        runtime.EnableWorldObjectTreeAdapter();
+        runtime.BeginWorldFrame("shop");
+        runtime.RegisterWorldObject(new("enemy-a", "enemy", "A", GuaWorldSpace.World2D, new(1, 2)));
+        runtime.RegisterWorldObject(new("enemy-b", "enemy", "B", GuaWorldSpace.World2D, new(3, 4)));
+        runtime.EndWorldFrame();
+    }
+    using var inventoryOwner = hostMode.StartsWith("observation-host-property-", StringComparison.Ordinal)
+        ? runtime.CreateObserveOwner(GuaObserveSource.World) : null;
+    using var inventory = inventoryOwner?.Property("inventory", () =>
+    {
+        if (hostMode == "observation-host-property-mismatch") return GuaValue.Bool(true);
+        using var key = GuaValue.String("key");
+        using var map = GuaValue.String("map");
+        return GuaValue.Collection(GuaValueType.List, GuaValueType.String, [key, map]);
+    });
+    inventory?.Notify();
     if (!runtime.StartInspectorBridge(int.Parse(Environment.GetEnvironmentVariable("GUA_BRIDGE_PORT")!))) return 3;
     if (hostMode is "observation-host-delayed" or "observation-host-capacity")
     {
@@ -211,6 +236,32 @@ if (args is ["trace", var root])
     trace.EndStep(step, GuaTraceOutcome.Passed);
     if (!await trace.CompleteAsync(GuaTraceOutcome.Passed)) return 1;
     Console.WriteLine(trace.ArtifactPath);
+    return 0;
+}
+if (args is ["game-child", var evidencePath])
+{
+    await File.WriteAllTextAsync(evidencePath, System.Text.Json.JsonSerializer.Serialize(new
+    {
+        ordinarySettings = Environment.GetEnvironmentVariable("GUA_FIXTURE_SETTING") == "retained",
+        inheritedCredential = Environment.GetEnvironmentVariable("OPENAI_API_KEY") is not null,
+        overlaidCredential = Environment.GetEnvironmentVariable("CODEX_API_KEY") is not null,
+        mixedCaseCredential = Environment.GetEnvironmentVariable("Azure_OpenAI_Api_Key") is not null
+    }));
+    return 0;
+}
+if (args is ["game-parent", var evidenceFile])
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    Environment.SetEnvironmentVariable("OPENAI_API_KEY", "synthetic-parent");
+    var process = await new SystemProcessLauncher().LaunchAsync(new LaunchCommand(
+        Environment.ProcessPath!, Directory.GetCurrentDirectory(), [Assembly.GetExecutingAssembly().Location, "game-child", evidenceFile],
+        new Dictionary<string, string> { ["GUA_FIXTURE_SETTING"] = "retained", ["CODEX_API_KEY"] = "synthetic-overlay",
+            ["Azure_OpenAI_Api_Key"] = "synthetic-case" }), deadline.Token);
+    try { await process.WaitForExitAsync(deadline.Token); }
+    finally { await process.ShutdownAsync(CancellationToken.None); }
+    var seen = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(evidenceFile))!;
+    seen["parentRetained"] = Environment.GetEnvironmentVariable("OPENAI_API_KEY") == "synthetic-parent";
+    Console.WriteLine(seen.ToJsonString());
     return 0;
 }
 if (args is ["noisy-child"])

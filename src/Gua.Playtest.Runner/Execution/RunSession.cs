@@ -489,13 +489,15 @@ public sealed class RunSession
     /// <summary>Replay/approved non-Planner work. The complete segment reserves before any transport.</summary>
     public ApprovedOperation? ApproveOperation(int actionCount, TimeSpan observationWindow)
         => Approve(actionCount, observationWindow, false);
+    internal ApprovedOperation? ApproveReplay(int count, TimeSpan observationWindow, SegmentWindow segment)
+        => Approve(count, observationWindow, false, segment: segment);
     /// <summary>Owner-controlled finite authority for an already reached observation boundary.
     /// Charges no action or decision, never grants dispatch, and retains settlement through Goal.
     /// Complete the preceding operation first; every window stays within the original Run deadline.</summary>
     public ApprovedOperation? ApproveObservation(TimeSpan observationWindow)
         => Approve(0, observationWindow, true, requiresSettlement: true);
     private ApprovedOperation? Approve(int count, TimeSpan window, bool finalPlannerPermit, TimeSpan? authorityDeadline = null, RunEvent? expiryCause = null,
-        TimeSpan? elapsedWait = null, bool requiresSettlement = false)
+        TimeSpan? elapsedWait = null, bool requiresSettlement = false, SegmentWindow segment = default)
     {
         lock (arbitrationGate)
         {
@@ -517,16 +519,34 @@ public sealed class RunSession
             return null;
         }
         if (HasPendingTerminalEvidence) return null;
+        // An owner/lifecycle check can take time. Use the validated clock again
+        // before committing a time-sensitive reservation, outside the gate.
+        if (segment.Duration > TimeSpan.Zero) now = ReadReal();
         lock (postedExceptionGate)
         {
             if (State != ExecutionState.Running || executorClosing || callerCancellation.IsCancellationRequested || AbandonedEvaluation || operations.Any(x => x.IsOpen) ||
                 IsConfirmingWork || HasQueuedTerminalEvidence || now >= RunningOrigin!.Value + Limits.MaxDuration || Budget.Closed ||
                 (!finalPlannerPermit && ActionsClosingWithoutProbe)) return null;
+            if (segment.Duration > TimeSpan.Zero)
+            {
+                if (authorityDeadline is { } permitEnd && lastReal >= permitEnd)
+                {
+                    if (expiryCause is not null) QueuePending(expiryCause);
+                    return null;
+                }
+                var deadline = Min(now + Min(window, Limits.ActionTimeout), RunningOrigin.Value + Limits.MaxDuration);
+                if (deadline - lastReal <= segment.Duration)
+                {
+                    if (finalPlannerPermit) return null;
+                    throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
+                }
+            }
             var reservation = count == 0 ? null : Budget.Reserve(count);
             if (count > 0 && reservation is null) return null;
             var operation = new ApprovedOperation(this, Min(now + window + (elapsedWait ?? TimeSpan.Zero), RunningOrigin.Value + Limits.MaxDuration), reservation,
                 count > 0 ? Min(now + Limits.ActionTimeout, RunningOrigin.Value + Limits.MaxDuration) : null,
-                waitCompletesAt: waitCompletesAt, observationWindow: elapsedWait.HasValue ? window : null, requiresSettlement: requiresSettlement) { DiagnosticClock = (beforeClock, afterClock, now.Ticks) };
+                waitCompletesAt: waitCompletesAt, observationWindow: elapsedWait.HasValue ? window : null, requiresSettlement: requiresSettlement,
+                segment: segment) { DiagnosticClock = (beforeClock, afterClock, now.Ticks) };
             operations.Add(operation);
             if (Budget.Exhaustion.HasValue) { approvalsClosing = true; closingExhaustions.UnionWith(Budget.Exhaustions); }
             return operation;
@@ -542,11 +562,13 @@ public sealed class RunSession
         public bool ConfirmResponse() => !consumed && request.ConfirmResult();
         public ApprovedOperation? Approve(int actionCount, TimeSpan observationWindow)
             => ApproveCore(actionCount, observationWindow, null);
+        internal ApprovedOperation? Approve(int actionCount, TimeSpan observationWindow, SegmentWindow segment)
+            => ApproveCore(actionCount, observationWindow, null, segment);
         /// <summary>One finite elapsed wait followed by a separately bounded observation allowance.
         /// Both ceilings and the original global deadline remain enforced; no new decision is charged.</summary>
         public ApprovedOperation? ApproveElapsedWait(TimeSpan duration, TimeSpan observationWindow)
             => ApproveCore(0, observationWindow, duration);
-        private ApprovedOperation? ApproveCore(int actionCount, TimeSpan observationWindow, TimeSpan? elapsedWait)
+        private ApprovedOperation? ApproveCore(int actionCount, TimeSpan observationWindow, TimeSpan? elapsedWait, SegmentWindow segment = default)
         {
             var approvalDeadline = request.NextDeadline;
             if (owner.IsConfirmingWork || consumed || !request.IsOpen || owner.ReadReal() >= approvalDeadline || owner.State != ExecutionState.Running) return null;
@@ -554,7 +576,7 @@ public sealed class RunSession
             if (owner.lastReal >= approvalDeadline) return null;
             return owner.Approve(actionCount, observationWindow, true, approvalDeadline,
                 new(request.ResultConfirmed ? RunReason.WaitExpired : RunReason.PlannerTimeout, RunPhase.Execution,
-                    request.ResultConfirmed ? RunOrigin.Host : RunOrigin.Planner), elapsedWait);
+                    request.ResultConfirmed ? RunOrigin.Host : RunOrigin.Planner), elapsedWait, segment: segment);
         }
         public void CompleteWithoutOperation() { consumed = true; request.Complete(); }
     }
@@ -567,6 +589,7 @@ public sealed class RunSession
         private TimeSpan resultConfirmedAt;
         private readonly TimeSpan? waitCompletesAt, observationWindow;
         private readonly bool requiresSettlement;
+        private readonly SegmentWindow segment;
         public bool DispatchClosedByGoal { get; private set; }
         public TimeSpan NextDeadline => ResultConfirmed ? IsPlanner
             ? Min(resultConfirmedAt + owner.Limits.WaitTimeout, owner.RunningOrigin!.Value + owner.Limits.MaxDuration)
@@ -578,9 +601,9 @@ public sealed class RunSession
         internal bool AwaitsSettlement => IsOpen && !ResultConfirmed && (requiresSettlement || waitCompletesAt.HasValue ||
             Actions?.Deliveries.Any(d => d is DeliveryState.Sent or DeliveryState.Uncertain) == true);
         internal ApprovedOperation(RunSession owner, TimeSpan deadline, ActionReservation? actions, TimeSpan? resultDeadline = null, bool planner = false,
-            TimeSpan? waitCompletesAt = null, TimeSpan? observationWindow = null, bool requiresSettlement = false)
+            TimeSpan? waitCompletesAt = null, TimeSpan? observationWindow = null, bool requiresSettlement = false, SegmentWindow segment = default)
         { this.owner = owner; Deadline = deadline; ResultDeadline = Min(deadline, resultDeadline ?? deadline); Actions = actions; IsPlanner = planner;
-            this.waitCompletesAt = waitCompletesAt; this.observationWindow = observationWindow; this.requiresSettlement = requiresSettlement; }
+            this.waitCompletesAt = waitCompletesAt; this.observationWindow = observationWindow; this.requiresSettlement = requiresSettlement; this.segment = segment; }
         internal void CloseDispatchForGoal()
         {
             if (!IsOpen || Actions is null) return;
@@ -602,6 +625,10 @@ public sealed class RunSession
                     if (unconfirmed || now >= NextDeadline)
                         owner.QueuePending(new(IsPlanner && !ResultConfirmed ? RunReason.PlannerTimeout : unconfirmed ? RunReason.ActionUnconfirmed : RunReason.WaitExpired,
                             RunPhase.Execution, IsPlanner && !ResultConfirmed ? RunOrigin.Planner : RunOrigin.Host));
+                    // An unconfirmed delivery can also close early (e.g. cancellation).
+                    // Preserve actual deadline expiry independently of the higher-priority cause.
+                    if (unconfirmed && now >= NextDeadline)
+                        owner.QueuePending(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
                 }
                 IsOpen = false; Actions?.CancelUnsent();
             }
@@ -641,11 +668,14 @@ public sealed class RunSession
                 throw new InvalidOperationException("OperationClosed");
             var now = owner.ReadReal();
             if (owner.HasPendingTerminalEvidence) throw new InvalidOperationException("OperationClosed");
+            if (index == 0 && segment.AfterFirstInput > TimeSpan.Zero) now = owner.ReadReal();
             lock (owner.postedExceptionGate)
             {
                 if (owner.IsConfirmingWork || owner.executorClosing || owner.callerCancellation.IsCancellationRequested || owner.HasQueuedTerminalEvidence ||
                     !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running || now >= ResultDeadline || owner.lastReal >= ResultDeadline)
                     throw new InvalidOperationException("OperationClosed");
+                if (index == 0 && ResultDeadline - owner.lastReal <= segment.AfterFirstInput)
+                    throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
                 Actions!.BeginDispatch(index);
             }
         }

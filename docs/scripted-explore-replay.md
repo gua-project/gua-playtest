@@ -9,7 +9,7 @@ repair, external script or live Codex execution.
 ## Prepare and Explore
 
 Follow [scripted-explore-run](scripted-explore-runtime.md) with the chosen game's
-actual executable hash, one explicit UI target, a permitted scalar Goal, finite
+actual executable hash, one explicit UI target, an authorized success condition, finite
 limits and private input/output roots. Keep the Player Environment unchanged
 for Replay. Replay uses the published Player child setting and still checks the
 actual host profile/source/epoch. Neither command can enable remote in a

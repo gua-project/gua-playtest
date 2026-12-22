@@ -116,7 +116,8 @@ public sealed class ReplayDriver
                     { throw new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host), exception); }
                     if (preflight != ReplayCheck.Approved)
                         throw Failure(RunReason.ActionFailed, RunOrigin.Host);
-                    active = owner.ApproveOperation(batch.Count, limits.WaitTimeout);
+                    var segment = playback.UsesSimulationClock ? default : replay.RealtimeSegment(cursor, end);
+                    active = owner.ApproveReplay(batch.Count, limits.WaitTimeout, segment);
                     if (active is null) return false;
                     var batchOperation = active;
                     if (batchOperation.DiagnosticClock.Before != 0)

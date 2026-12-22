@@ -1,0 +1,199 @@
+// Trusted fixture driver. Consume the actual host facts, Runner storage and
+// Gua Trace files. No assembly invocation, verdict inference or substitute Trace.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual as equal } from 'node:util';
+import { sha256, verifyPurchase } from './fixture-oracle.mjs';
+
+function requireFact(value, code) {
+  if (!value) throw new Error(code);
+}
+function single(items) {
+  requireFact(items.length === 1, 'ambiguous-or-missing');
+  return items[0];
+}
+function parseLines(bytes) {
+  const lines = bytes.toString('utf8').split(/\r?\n/);
+  requireFact(lines.pop() === '', 'incomplete-lines');
+  return lines.map(line => JSON.parse(line));
+}
+
+export function checkOwnership(control, evidence, rows) {
+  const start = single(rows.filter(row => row.kind === 'started'));
+  requireFact(control.caseId === 'owner-isolation' && control.runId === evidence.runId &&
+    rows.every(row => row.runId === control.runId) && start.data.pid === evidence.pid &&
+    Number.isSafeInteger(evidence.pid) && evidence.pid > 0 && evidence.identity.Profile === 'player' &&
+    evidence.PostProcessingComplete === true && evidence.HasExited === false, 'attach');
+  const inputs = rows.filter(r => r.kind === 'input').map(r => r.data);
+  requireFact(equal(inputs.map(i => [i.operation, i.Target]), [
+    ['Set','guard'], ['Set','right'], ['Release','right'], ['Press','attack'], ['Release','guard']
+  ]), 'input-order');
+  const sent = [evidence.guard[0], ...evidence.driving, ...evidence.guard.slice(1)];
+  requireFact(sent.length === inputs.length && sent.every((event, i) =>
+    event.Guard.SourceId === evidence.identity.SourceId && event.Guard.SessionEpoch === evidence.identity.SessionEpoch &&
+    event.Guard.Profile === 1 && event.action === inputs[i].operation.toLowerCase() &&
+    Number.isSafeInteger(event.RequestId) && event.RequestId > 0 &&
+    event.RequestId === inputs[i].RequestId && event.target === inputs[i].Target &&
+    event.Completion.completed === true && event.Completion.sessionEpoch === evidence.identity.SessionEpoch &&
+    event.Completion.requestId === event.RequestId && event.Completion.errorCode === 0 &&
+    event.Completion.succeeded === true && inputs[i].accepted === true),
+  'input-confirmation');
+  const other = inputs[0].OwnerId;
+  const driver = inputs[1].OwnerId;
+  const retained = [{ Owner: other, Target: 'guard' }];
+  requireFact(Number.isSafeInteger(other) && Number.isSafeInteger(driver) && other !== driver &&
+    inputs[2].OwnerId === driver && inputs[3].OwnerId === other && inputs[4].OwnerId === other &&
+    equal(inputs[0].held, retained) && equal(inputs[1].held, [...retained, { Owner: driver, Target: 'right' }]) &&
+    equal(inputs[2].held, retained) && equal(inputs[3].held, retained) && equal(inputs[4].held, []), 'owner-release');
+  return { otherOwnerInputReleased: !equal(inputs[3].held, retained), attachedProcessTerminated: evidence.HasExited };
+}
+
+export function extractPurchase(config, definition, facts, saved, primary, command, replayEvents, ownership) {
+  const runId = config.runId;
+  const { details } = command;
+  const { progress, click } = details;
+  requireFact([saved, primary, details, ...facts].every(d => d.runId === runId) &&
+    details.ownedProcessId === single(facts.filter(f => f.kind === 'started')).data.pid &&
+    details.postProcessingComplete === true && saved.postProcessing.complete === true &&
+    saved.status === command.status && saved.status === primary.result.status &&
+    saved.phase === 'Execution' && saved.origin === (definition.fault ? 'Host' : 'Condition') &&
+    saved.phase === primary.result.cause.phase && saved.origin === primary.result.cause.origin &&
+    primary.result.exitCode === (definition.fault ? 1 : 0) &&
+    saved.reason === command.code && saved.reason === primary.result.cause.reason, 'result');
+  const byKind = kind => facts.filter(f => f.kind === kind);
+  const request = single(byKind('request'));
+  const order = facts.filter(f => ['request','transaction','response','fault'].includes(f.kind));
+  const expectedOrder = definition.id === 'shop-rejected' ? ['request','response','fault'] :
+    ['request','transaction',definition.fault ? 'fault' : 'response'];
+  requireFact(equal(order.map(f => f.kind), expectedOrder) && Number.isSafeInteger(request.tick) &&
+    order.every(f => f.tick === request.tick && (f.kind === 'transaction' ?
+      f.data.purchases === 1 && f.data.coins === 45 : f.data.RequestId === request.data.RequestId)), 'shop-order');
+  requireFact(Number.isSafeInteger(request.data.RequestId) && request.data.RequestId > 0 &&
+    click.requestId === request.data.RequestId && click.dispatchBegan === true && click.dispatchError === null &&
+    click.nodeId === 'purchase' && click.profile === 'Player' && typeof click.sourceId === 'string' && click.sourceId &&
+    Number.isSafeInteger(click.sessionEpoch) && click.sessionEpoch > 0 && Number.isSafeInteger(click.revision) &&
+    progress.totalSteps === 1 && progress.dispatchedSteps === 1,
+  'purchase-dispatch');
+  const receipts = replayEvents.map(e => e.data.receipt);
+  requireFact(replayEvents.every(e => e.data.beforeStep === 0 && e.data.planSha256 === details.planSha256 &&
+    e.data.recordingSha256 === details.recordingSha256) && receipts.every(r =>
+    r.DispatchBegan === true && r.DispatchError === null && r.NodeId === 'purchase' && r.SourceId === click.sourceId &&
+    r.Profile === 'Player' && r.Revision === click.revision &&
+    r.SessionEpoch === click.sessionEpoch && r.RequestId === click.requestId) &&
+    receipts[0]?.State === 1 && receipts[0].Succeeded === null && receipts[0].Reason === 'enqueued' &&
+    receipts[0].GuaErrorCode === null && receipts.at(-1).Reason === click.reason && receipts.at(-1).GuaErrorCode === click.guaErrorCode &&
+    (receipts.length === 1 || receipts.length === 2 && receipts[1].State === 2) &&
+    receipts.at(-1).State === click.state && receipts.at(-1).Succeeded === click.succeeded, 'trace-receipts');
+  const confirmed = progress.completedSteps === 1;
+  const expired = primary.events.some(e => e.reason === 'WaitExpired' && e.origin === 'Host' && e.phase === 'Execution');
+  requireFact(!primary.events.some(e => ['Cancelled','MaxDuration','ExecutionError','PreparationTimeout'].includes(e.reason)) &&
+    progress.completedSteps === (confirmed ? 1 : 0) && confirmed === (receipts.length === 2) &&
+    (!confirmed || click.reason === 'host-completed' && typeof click.succeeded === 'boolean' &&
+      (click.succeeded ? click.guaErrorCode === 0 : Number.isInteger(click.guaErrorCode) && click.guaErrorCode !== 0)) &&
+    progress.goalVerified === (byKind('transaction').length === 1) &&
+    progress.planCompleted === (confirmed && click.succeeded === true) &&
+    byKind('response').every(r => r.data.accepted === click.succeeded), 'wrong-outcome');
+  const actionStatus = confirmed ? (click.succeeded === true ? 'Succeeded' : 'Failed') : expired ? 'TimedOut' : 'Unconfirmed';
+  const category = { GoalSatisfied: 'goal-verified', ActionFailed: 'rejected-before-purchase',
+    ActionUnconfirmed: 'unconfirmed-completion-timeout' };
+  const submissions = receipts.filter(r => r.State === 1);
+  const { privateMarker, ...identity } = config;
+  return {
+    identity,
+    facts: { runId: request.runId, requests: byKind('request').length, transactions: byKind('transaction').length,
+      responses: byKind('response').length, requestIds: byKind('request').map(f => String(f.data.RequestId)),
+      faultReceipts: byKind('fault').map(({ data: { id, boundary, occurrence } }) => ({ id, boundary, occurrence })), ...ownership },
+    result: { runId: saved.runId, status: saved.status, reason: saved.reason, actionStatus, hostWaitExpired: expired,
+      reasonCategory: category[saved.reason], completionConfirmed: confirmed, planCompletionPolicy: details.planCompletionPolicy },
+    trace: { runId, requestIds: submissions.map(r => String(r.RequestId)), resends: submissions.length - 1,
+      completionConfirmed: receipts.some(r => r.State === 2) }
+  };
+}
+
+export function verifyOriginals(directory, catalogHash, configHash, ownershipHash) {
+  requireFact([catalogHash, configHash, ownershipHash].every(h => /^[0-9a-f]{64}$/.test(h)), 'missing-pin');
+  const hashes = {};
+  function read(name, expected) {
+    const bytes = readFileSync(join(directory, name));
+    hashes[name] = sha256(bytes);
+    if (expected !== undefined) requireFact(hashes[name] === expected, 'changed-original');
+    return bytes;
+  }
+  const json = (path, hash) => JSON.parse(read(path, hash));
+  const catalog = json('cases.json', catalogHash);
+  const config = json('run-config.json', configHash);
+  const control = json('../owner-isolation/run-config.json', ownershipHash);
+  const { runId, caseId } = config;
+  const components = ['Gua.Core.dll', 'Gua.Runtime.dll', 'gua.dll', 'gua_runtime.dll'];
+  if (config.variant === 'godot') components.push('project.godot', 'Room.tscn');
+  if (config.variant === 'unity') components.push('Assembly-CSharp.dll', 'UnityPlayer.dll');
+  requireFact(/^[0-9a-f]{32}$/.test(runId) && config.catalogSha256 === catalogHash &&
+    ['realBridge','godot','unity'].includes(config.variant) && /^sha256-[0-9a-f]{64}$/.test(config.buildId) &&
+    /^[0-9a-f]{64}$/.test(config.gameAssemblySha256) &&
+    components.every(file => /^[0-9a-f]{64}$/.test(config.componentSha256?.[file])) &&
+    equal(control.componentSha256, config.componentSha256) && control.fixtureVersion === catalog.fixtureVersion &&
+    control.seed === config.seed && control.clock === config.clock && control.fault === null &&
+    control.catalogSha256 === catalogHash && control.variant === config.variant && control.buildId === config.buildId &&
+    control.gameAssemblySha256 === config.gameAssemblySha256 && control.runId !== runId, 'pinned-identity');
+  const definition = single(catalog.cases.filter(c => c.id === caseId && c.scene === 'shop'));
+  const guards = parseLines(read('../owner-isolation/facts.jsonl'));
+  const facts = parseLines(read('facts.jsonl'));
+  for (const [rows, expected] of [[guards,ownershipHash],[facts,configHash]]) {
+    const start = single(rows.filter(f => f.kind === 'started'));
+    requireFact(start.data.configHash === expected && start.data.variant === config.variant, 'host-configuration');
+  }
+  const ownership = checkOwnership(control, json('../owner-isolation/ownership.json'), guards);
+  const command = json('command.json');
+  const run = json(runId + '/run.json');
+  const saved = json(runId + '/result.json');
+  const primary = json(runId + '/primary.json');
+  const completion = json(runId + '/completion.json');
+  const input = name => single(run.inputs.filter(i => i.name === name));
+  const plan = input('plan').document;
+  const details = command.details;
+  // Stored inputs can be reserialized or redacted. Byte hashes bind the actual
+  // three managed source files, not the formatted copies inside run.json.
+  requireFact(/^[0-9a-f]{32}$/.test(plan.planId), 'plan-id');
+  const source = '../plans/' + plan.planId + '/';
+  const originalPlan = json(source + 'plan.json', details.planSha256);
+  const recording = json(source + 'recording.json', details.recordingSha256);
+  const scenario = json(source + 'scenario.json', details.scenarioSha256);
+  requireFact(run.runId === runId && completion.runId === runId && completion.postProcessing.length === 0 &&
+    run.profile === 'player' && run.identity.buildId === config.buildId && input('plan').sha256 === details.planSha256 &&
+    input('scenario').sourceSha256 === details.scenarioSha256 && run.identity.scenarioSha256 === details.scenarioSha256 &&
+    input('effective-runtime').sha256 === run.identity.environmentSha256 &&
+    run.identity.environmentSha256 === details.effectiveEnvironmentSha256 && equal(plan, originalPlan) &&
+    equal(input('recording-input').document, recording) && equal(input('scenario').document, scenario) &&
+    plan.scenario.sha256 === details.scenarioSha256 &&
+    plan.recording.sha256 === details.recordingSha256 && plan.timing === 'conditionSynchronized', 'plan-inputs');
+  const trace = single(completion.artifacts.filter(a => a.kind === 'Trace' && a.state === 'Saved'));
+  const manifestFile = single(trace.additionalFiles.filter(file => /^trace\/[0-9a-f]{32}\/manifest\.json$/.test(file.fileName)));
+  const manifest = json(runId + '/' + manifestFile.fileName, manifestFile.sha256);
+  requireFact(manifestFile.fileName === 'trace/' + manifest.traceId + '/manifest.json' &&
+    manifest.profile === 'player' && manifest.finalized && !manifest.quality.detailStopped &&
+    manifest.quality.evictedSteps === 0 && manifest.quality.droppedEvents === 0 && manifest.quality.issues.length === 0, 'trace-quality');
+  const eventsFile = single(trace.additionalFiles.filter(file => file.fileName === 'trace/' + manifest.traceId + '/events.jsonl'));
+  const events = parseLines(read(runId + '/' + eventsFile.fileName, eventsFile.sha256));
+  requireFact(events.every((e, index) => e.traceId === manifest.traceId && e.sequence === index + 1) &&
+    events.at(-1)?.sequence === manifest.lastSequence, 'trace-identity');
+  const bundle = extractPurchase(config, definition, facts, saved, primary,
+    { ...command, details: { ...details, planCompletionPolicy: plan.completion } },
+    events.filter(e => e.type === 'runner.ui-replay'), ownership);
+  const report = verifyPurchase(definition, bundle, catalog.fixtureVersion, catalog.variants, config);
+  return { ...report, bundle, originalSha256: hashes };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    requireFact(process.argv.length === 6, 'arguments');
+    const result = verifyOriginals(...process.argv.slice(2));
+    writeFileSync(join(process.argv[2], 'oracle.json'), JSON.stringify(result, null, 2), { flag: 'wx' });
+    console.log(JSON.stringify({ verified: result.verified, failures: result.failures, productEndToEndAcceptance: false }));
+    process.exitCode = result.verified ? 0 : 1;
+  } catch (error) {
+    console.log(JSON.stringify({ verified: false, productEndToEndAcceptance: false,
+      code: /^[a-z-]+$/.test(error.message) ? error.message : 'invalid-original' }));
+    process.exitCode = 2;
+  }
+}

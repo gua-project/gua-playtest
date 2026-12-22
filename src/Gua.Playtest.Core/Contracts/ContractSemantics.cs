@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Gua.Playtest.Core.Contracts;
 
@@ -55,7 +56,17 @@ internal static class ContractSemantics
     {
         if (node is JsonObject map)
         {
-            if (Text(map, "kind") == "assertion") CheckAssertion(map);
+            if (Text(map, "kind") == "assertion")
+            {
+                CheckAssertion(map);
+                if (Text(map, "operator") == "matches")
+                {
+                    // Parse all branches offline. Matching and the effective length
+                    // and timeout limits stay with PreparedAssertion at Run setup.
+                    try { _ = new Regex(map["expected"]!["value"]!.GetValue<string>(), RegexOptions.CultureInvariant); }
+                    catch (RegexParseException) { throw new ContractException("RegexInvalid"); }
+                }
+            }
             if (Text(map, "kind") == "targets")
             {
                 bool count = Text(map, "operator").StartsWith("count", StringComparison.Ordinal);

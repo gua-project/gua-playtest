@@ -15,7 +15,12 @@ public sealed record BridgeRead(ReadAvailability Availability, string Reason,
 public sealed record BridgeChange(JsonElement Event, JsonElement Catalogs);
 public sealed record BridgeReadCollection(DateTimeOffset ObservedAt, ReadAvailability Availability,
     IReadOnlyList<BridgeRead> Reads, IReadOnlyList<BridgeChange>? Changes = null);
-public sealed record BridgeSessionIdentity(string SourceId, ulong SessionEpoch, string Profile, bool HasOutstandingRequests);
+public sealed record BridgeSessionIdentity(string SourceId, ulong SessionEpoch, string Profile, bool HasOutstandingRequests)
+{
+    public ulong ObserveRevision { get; init; }
+    public ulong UiRevision { get; init; }
+    public ulong WorldRevision { get; init; }
+}
 public sealed record UiSnapshotIdentity(string SourceId, ulong SessionEpoch, string Profile, ulong Revision, ulong FrameSequence);
 public sealed record UiSnapshotReads(UiSnapshotIdentity Identity, IReadOnlyList<BridgeReadCollection> Collections);
 
@@ -82,6 +87,9 @@ public sealed class BridgeObservations : IDisposable
     /// <summary>Point-in-time standard UI values from ONE complete native UI tree. No delta or interval evidence.
     /// Uses Gua's selector engine over that immutable tree; source/profile/epoch bracket the capture.</summary>
     public UiSnapshotReads ReadUiSnapshot(IReadOnlyList<JsonObject> reads)
+        => ReadUiSnapshot(reads, completeSearch: false);
+
+    private UiSnapshotReads ReadUiSnapshot(IReadOnlyList<JsonObject> reads, bool completeSearch)
     {
         lock (gate)
         {
@@ -122,9 +130,10 @@ public sealed class BridgeObservations : IDisposable
                         identity.Revision, identity.FrameSequence, ValueTypeIdentity: read["valueType"]!.ToJsonString());
                     if (value is { } actual) budget.TakeBytes(actual.GetRawText());
                     entries.Add(value.HasValue ? new(ReadAvailability.Available, "available", target, value)
+                        : completeSearch && found && field.ValueKind != JsonValueKind.Null ? new(ReadAvailability.Unavailable, "value-type-changed", target)
                         : new(ReadAvailability.Unavailable, "read-unavailable", target));
                 }
-                collections.Add(entries.Count == 0 ? Failure(ReadAvailability.Unavailable, "target-unavailable") :
+                collections.Add(entries.Count == 0 && !completeSearch ? Failure(ReadAvailability.Unavailable, "target-unavailable") :
                     new(capturedAt, ReadAvailability.Available, entries.AsReadOnly()));
             }
             return new(identity, collections.AsReadOnly());
@@ -165,7 +174,12 @@ public sealed class BridgeObservations : IDisposable
             var status = ObservationCallDiagnostics.Call("context-status", context.GetContextStatus);
             var epoch = snapshot.GetProperty("sessionEpoch").GetUInt64();
             if (epoch != status.SessionEpoch) throw new InvalidOperationException("ObservationEpochChanged");
-            return new(snapshot.GetProperty("sourceId").GetString()!, epoch, ProfileName, !status.IsClean);
+            return new(snapshot.GetProperty("sourceId").GetString()!, epoch, ProfileName, !status.IsClean)
+            {
+                ObserveRevision = snapshot.GetProperty("revision").GetUInt64(),
+                UiRevision = snapshot.GetProperty("uiRevision").GetUInt64(),
+                WorldRevision = snapshot.GetProperty("worldRevision").GetUInt64()
+            };
         }
     }
 
@@ -180,7 +194,18 @@ public sealed class BridgeObservations : IDisposable
     public IReadOnlyList<BridgeReadCollection> ReadUiPointBatch(IReadOnlyList<JsonObject> reads)
         => ReadBatchCore(reads, uiPoints: true);
 
-    private IReadOnlyList<BridgeReadCollection> ReadBatchCore(IReadOnlyList<JsonObject> reads, bool uiPoints)
+    /// <summary>Runner-only condition queries. Empty means a complete zero-match search in
+    /// the bound profile, never a global absence claim. Public projections stay opaque.</summary>
+    public IReadOnlyList<BridgeReadCollection> ReadConditionBatch(IReadOnlyList<JsonObject> reads, BridgeSessionIdentity scope)
+    {
+        if (scope.Profile != ProfileName) throw new ArgumentException("ConditionProfileMismatch");
+        bool uiPoints = reads.All(read => read["target"]?["source"]?.GetValue<string>() == "ui" &&
+            read["region"]?.GetValue<string>() == "standard");
+        return ReadBatchCore(reads, uiPoints, (scope.SourceId, scope.SessionEpoch));
+    }
+
+    private IReadOnlyList<BridgeReadCollection> ReadBatchCore(IReadOnlyList<JsonObject> reads, bool uiPoints,
+        (string SourceId, ulong Epoch)? conditionScope = null)
     {
         lock (gate)
         {
@@ -190,19 +215,24 @@ public sealed class BridgeObservations : IDisposable
             {
                 if (uiPoints)
                 {
-                    var points = ReadUiSnapshot(reads).Collections;
+                    var snapshot = ReadUiSnapshot(reads, completeSearch: conditionScope.HasValue);
+                    if (conditionScope is { } expected && expected != (snapshot.Identity.SourceId, snapshot.Identity.SessionEpoch))
+                        throw new InvalidOperationException("UiConditionScopeChanged");
+                    var points = snapshot.Collections;
                     var pointBudget = new ObservationBudget(maxNodes, maxBytes);
                     foreach (var point in points) pointBudget.TakeBytes(JsonSerializer.Serialize(point));
                     return points;
                 }
                 if (subscription is null) Resubscribe();
+                if (conditionScope is { } bound && bound != (cursorSourceId, cursorEpoch))
+                    throw new InvalidOperationException("ConditionScopeChanged");
                 var changes = ParseTransport(ObservationCallDiagnostics.Call("poll", subscription!.PollJson));
                 var budget = new ObservationBudget(maxNodes, maxBytes);
                 var results = new List<BridgeReadCollection>();
                 foreach (var read in reads)
                 {
                     budget.TakeNodes(1);
-                    var result = ReadCore(read, changes, budget);
+                    var result = ReadCore(read, changes, budget, conditionScope.HasValue);
                     budget.TakeBytes(JsonSerializer.Serialize(result));
                     results.Add(result);
                 }
@@ -215,7 +245,7 @@ public sealed class BridgeObservations : IDisposable
         }
     }
 
-    private BridgeReadCollection ReadCore(JsonObject read, JsonElement changeTransport, ObservationBudget budget)
+    private BridgeReadCollection ReadCore(JsonObject read, JsonElement changeTransport, ObservationBudget budget, bool completeSearch)
     {
         lock (gate)
         {
@@ -332,12 +362,15 @@ public sealed class BridgeObservations : IDisposable
                         identity = identity with { Revision = tree.GetProperty("revision").GetUInt64(),
                             FrameSequence = tree.GetProperty("frameSequence").GetUInt64(), ValueTypeIdentity = read["valueType"]!.ToJsonString() };
                         reads.Add(value.HasValue ? new(ReadAvailability.Available, "available", identity, value)
+                            : found && field.ValueKind != JsonValueKind.Null ? new(ReadAvailability.Unavailable, "value-type-changed", identity)
                             : new(ReadAvailability.Unavailable, "read-unavailable", identity));
                     }
                     else reads.Add(new(ReadAvailability.Unavailable, "invalid-read", identity));
                 }
-                // Hidden and nonexistent targets deliberately share this shape.
-                if (reads.Count == 0) return Failure(ReadAvailability.Unavailable, "target-unavailable");
+                // Public queries keep hidden and nonexistent targets opaque.
+                // Only a trusted valid, untruncated query may finish with zero
+                // matches, after the same final revision checks as other reads.
+                if (reads.Count == 0 && !completeSearch) return Failure(ReadAvailability.Unavailable, "target-unavailable");
                 var relevantChanges = new List<BridgeChange>();
                 if (region is "observe" or "property")
                 {

@@ -106,14 +106,14 @@ public sealed class ProgressTracker
                     (leaf.Unavailable is { } unavailable && (leaf.Targets.Count != 0 || !IsUnavailable(unavailable)));
                 // Even an incomplete search cannot hide a malformed returned Value.
                 foreach (var sample in leaf.Targets)
-                    if (sample is null) violation = true;
+                    if (sample is null || sample.ConflictingAvailability) violation = true;
                     else if (sample.ValueJson is not null)
                         violation |= state.Definition.Validator.EvaluateJson(sample.ValueJson, sample.Catalog).Error != EvaluationError.None;
                     else violation |= !IsUnavailable(sample.Unavailable);
             }
             if (leaf is null || leaf.Unavailable.HasValue || !leaf.SearchComplete || leaf.Targets.Count != 1 ||
                 string.IsNullOrWhiteSpace(leaf.ScopeIdentity) || leaf.Targets[0] is null || string.IsNullOrWhiteSpace(leaf.Targets[0].Identity) ||
-                leaf.Targets[0].ValueJson is null)
+                leaf.Targets[0].ValueJson is null || leaf.Targets[0].ConflictingAvailability)
             { known = false; continue; }
             var target = leaf.Targets[0];
             var result = state.Definition.Validator.EvaluateJson(target.ValueJson!, target.Catalog);

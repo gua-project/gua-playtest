@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { verifyPurchase, verifyFiles, sha256 } from './fixture-oracle.mjs';
+import { checkOwnership, extractPurchase } from './verify-fixture-run.mjs';
 
 const catalogPath = new URL('../tests/fixtures/playtest/cases.json', import.meta.url);
 const catalogBytes = readFileSync(catalogPath);
@@ -26,14 +27,15 @@ function pinRun(scope, catalogHash) {
 // Synthetic inputs ONLY for testing the checker. Never recorded as a bridge/engine run.
 function sample(faulted = true) {
   return {
-    identity: { caseId: faulted ? 'shop-response-lost' : 'shop-normal', fixtureVersion: 'playtest-fixtures-r1',
+    identity: { caseId: faulted ? 'shop-response-lost' : 'shop-normal', fixtureVersion: 'playtest-fixtures-r2',
       buildId: 'synthetic-checker-test', runId: 'synthetic-run', seed: 16, clock: 'fixedTick',
       fault: faulted ? { id: 'drop-purchase-response', boundary: 'AfterPurchaseCommitBeforeResponse', occurrence: 1 } : null,
       positionTolerance: 0, latenessToleranceTicks: 0, variant: 'contractFake' },
     facts: { runId: 'synthetic-run', requests: 1, transactions: 1, responses: faulted ? 0 : 1, requestIds: ['purchase-1'],
       faultReceipts: faulted ? [{ id: 'drop-purchase-response', boundary: 'AfterPurchaseCommitBeforeResponse', occurrence: 1 }] : [],
       otherOwnerInputReleased: false, attachedProcessTerminated: false },
-    result: { runId: 'synthetic-run', status: faulted ? 'TimedOut' : 'Passed', completionConfirmed: !faulted,
+    result: { runId: 'synthetic-run', status: faulted ? 'Failed' : 'Passed', completionConfirmed: !faulted,
+      reason: faulted ? 'ActionUnconfirmed' : 'GoalSatisfied', actionStatus: faulted ? 'TimedOut' : 'Succeeded', hostWaitExpired: faulted,
       planCompletionPolicy: 'afterPlan', reasonCategory: faulted ? 'unconfirmed-completion-timeout' : 'goal-verified' },
     trace: { runId: 'synthetic-run', requestIds: ['purchase-1'], resends: 0, completionConfirmed: !faulted }
   };
@@ -55,6 +57,10 @@ const mutations = [
   ['lost commit instead of response', b => b.facts.transactions = 0],
   ['acknowledged missing response', b => b.result.completionConfirmed = true],
   ['wrong failure reason', b => b.result.reasonCategory = 'global-timeout'],
+  ['global timeout substituted for host deadline', b => b.result.status = 'TimedOut'],
+  ['unconfirmed without timeout evidence', b => b.result.hostWaitExpired = false],
+  ['early refusal reported as timeout', b => b.result.reason = 'ActionFailed'],
+  ['operation outcome missing', b => delete b.result.actionStatus],
   ['Trace missing', b => delete b.trace],
   ['host facts missing', b => delete b.facts],
   ['cross-run result', b => b.result.runId = 'another-run'],
@@ -100,7 +106,7 @@ test('pinned revised catalog requires its actual fixture version', () => {
   const scope = mkdtempSync(join(tmpdir(), 'gua-catalog-revision-'));
   try {
     const revisedPath = join(scope, 'cases.json');
-    const revisedBytes = JSON.stringify({ ...catalog, fixtureVersion: 'playtest-fixtures-r2' });
+    const revisedBytes = JSON.stringify({ ...catalog, fixtureVersion: 'playtest-fixtures-next' });
     writeFileSync(revisedPath, revisedBytes);
     const evidencePath = join(scope, 'bundle.json');
     const bundle = sample(); writeFileSync(evidencePath, JSON.stringify(bundle));
@@ -108,7 +114,7 @@ test('pinned revised catalog requires its actual fixture version', () => {
     const stale = verifyFiles(revisedPath, sha256(revisedBytes), ...pinnedRun, evidencePath);
     assert.equal(stale.verified, false);
     assert.ok(stale.failures.includes('fixture-version'));
-    bundle.identity.fixtureVersion = 'playtest-fixtures-r2';
+    bundle.identity.fixtureVersion = 'playtest-fixtures-next';
     writeFileSync(evidencePath, JSON.stringify(bundle));
     assert.equal(verifyFiles(revisedPath, sha256(revisedBytes), ...pinnedRun, evidencePath).verified, true);
   } finally { rmSync(scope, { recursive: true }); }
@@ -139,4 +145,99 @@ test('pre-run Run identity cannot be replaced consistently across all evidence s
   const report = verify(catalog.cases[1], bundle);
   assert.equal(report.verified, false);
   assert.ok(report.failures.includes('pre-run-identity'));
+});
+
+test('rejection before commit is distinct from a lost response', () => {
+  const definition = catalog.cases.find(c => c.id === 'shop-rejected');
+  const bundle = sample(false);
+  Object.assign(bundle.identity, { caseId: definition.id, fault: definition.fault });
+  Object.assign(bundle.facts, { transactions: 0, faultReceipts: [definition.fault] });
+  Object.assign(bundle.result, { status: 'Failed', reason: 'ActionFailed', actionStatus: 'Failed',
+    reasonCategory: 'rejected-before-purchase' });
+  assert.equal(verify(definition, bundle).verified, true);
+  bundle.facts.transactions = 1;
+  assert.deepEqual(verify(definition, bundle).failures, ['host-transactions']);
+});
+
+// These are extractor unit tests. Actual files are exercised by FixtureIntegrationTests.
+function ownershipSample() {
+  const runId = 'owner', pid = 800;
+  const identity = { SourceId: 'game', SessionEpoch: 2, Profile: 'player' };
+  const held = { Owner: 11, Target: 'guard' };
+  const calls = [['Set','guard',11,[held]], ['Set','right',22,[held,{ Owner: 22, Target: 'right' }]],
+    ['Release','right',22,[held]], ['Press','attack',11,[held]], ['Release','guard',11,[]]];
+  const receipts = calls.map(([operation, target], i) => ({
+    Guard: { ...identity, Profile: 1 }, action: operation.toLowerCase(), target, RequestId: i + 1,
+    Completion: { requestId: i + 1, succeeded: true, completed: true, sessionEpoch: 2, errorCode: 0 }
+  }));
+  const inputs = calls.map(([operation, Target, OwnerId, held], i) => ({
+    kind: 'input', runId, data: { operation, Target, OwnerId, held, RequestId: i + 1, accepted: true }
+  }));
+  return [{ caseId: 'owner-isolation', runId }, { runId, pid, PostProcessingComplete: true, HasExited: false,
+    identity, guard: [receipts[0], ...receipts.slice(3)], driving: receipts.slice(1, 3) },
+  [{ runId, kind: 'started', data: { pid } }, ...inputs]];
+}
+test('attached PID, distinct owners, pending responses and release scope are checked independently', () => {
+  assert.deepEqual(checkOwnership(...ownershipSample()), { otherOwnerInputReleased: false, attachedProcessTerminated: false });
+  for (const [change, code] of [
+    [([, o]) => o.pid++, /attach/],
+    [([, o]) => o.HasExited = true, /attach/],
+    [([,, rows]) => rows[3].data.held = [], /owner-release/],
+    [([,, rows]) => rows[2].data.OwnerId = 11, /owner-release/],
+    [([, o]) => o.guard[1].Completion.completed = false, /input-confirmation/],
+    [([, o]) => o.driving[1].Completion.sessionEpoch++, /input-confirmation/],
+    [([, o]) => o.driving[1].action = 'set', /input-confirmation/]
+  ]) {
+    const evidence = ownershipSample();
+    change(evidence);
+    assert.throws(() => checkOwnership(...evidence), code);
+  }
+});
+
+function lostResponse() {
+  const { identity, result } = sample();
+  const { runId } = identity;
+  const cause = { reason: result.reason, phase: 'Execution', origin: 'Host' };
+  const saved = { ...cause, status: 'Failed', postProcessing: { complete: true }, runId };
+  const primary = { result: { status: 'Failed', cause, exitCode: 1 }, runId,
+    events: [cause, { ...cause, reason: 'WaitExpired' }] };
+  const request = { RequestId: 12 };
+  const facts = [['started', { pid: 700 }], ['request', request], ['transaction', { purchases: 1, coins: 45 }],
+    ['fault', { ...request, ...identity.fault }]].map(([kind, data]) => ({ kind, data, tick: 1, runId }));
+  const click = { requestId: 12, state: 1, succeeded: null, dispatchBegan: true, dispatchError: null, profile: 'Player',
+    nodeId: 'purchase', sessionEpoch: 1, sourceId: 'game', revision: 1, reason: 'enqueued', guaErrorCode: null };
+  const progress = { completedSteps: 0, dispatchedSteps: 1, totalSteps: 1, goalVerified: true, planCompleted: false };
+  const pins = { planSha256: 'p', recordingSha256: 'r' };
+  const command = { status: 'Failed', code: 'ActionUnconfirmed', details: { ...pins, click, progress, runId,
+    ownedProcessId: 700, postProcessingComplete: true, planCompletionPolicy: 'afterPlan' } };
+  const receipt = Object.fromEntries(Object.entries(click).map(([k,v]) => [k[0].toUpperCase() + k.slice(1),v]));
+  const events = [{ data: { ...pins, beforeStep: 0, receipt } }];
+  return [identity, catalog.cases[1], facts, saved, primary, command, events, checkOwnership(...ownershipSample())];
+}
+test('the loss case requires the matching host timeout rather than an unconfirmed submission alone', () => {
+  const data = lostResponse();
+  assert.equal(verify(data[1], extractPurchase(...data)).verified, true);
+  data[4].events.pop();
+  const report = verify(data[1], extractPurchase(...data));
+  assert.equal(report.verified, false);
+  assert.ok(report.failures.includes('host-deadline'));
+});
+for (const [description, change, code] of [
+  ['duplicate transaction', d => d[2].push(d[2][2]), /shop-order/],
+  ['receipt replayed', d => d[6].push(d[6][0]), /trace-receipts/],
+  ['mismatched request', d => d[6][0].data.receipt.RequestId++, /trace-receipts/],
+  ['different UI revision', d => d[6][0].data.receipt.Revision++, /trace-receipts/],
+  ['different saved outcome origin', d => d[3].origin = 'Condition', /result/],
+  ['click dispatch denied', d => d[5].details.click.dispatchBegan = false, /purchase-dispatch/],
+  ['non-Host timeout', d => d[4].events.push({ reason: 'MaxDuration' }), /wrong-outcome/]
+]) test('originals reject ' + description, () => {
+  const data = lostResponse();
+  change(data);
+  assert.throws(() => extractPurchase(...data), code);
+});
+test('a missing original does not claim end-to-end acceptance', () => {
+  const cli = fileURLToPath(new URL('./verify-fixture-run.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [cli], { encoding: 'utf8' });
+  assert.equal(result.status, 2);
+  assert.equal(JSON.parse(result.stdout).productEndToEndAcceptance, false);
 });

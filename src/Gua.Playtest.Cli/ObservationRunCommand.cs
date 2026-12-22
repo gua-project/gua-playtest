@@ -77,12 +77,13 @@ internal static class ObservationRunCommand
             var limits = effective.Limits;
             TimeSpan Ms(long value) => TimeSpan.FromMilliseconds(value);
             var assertion = new AssertionOptions(checked((int)limits.RegexTimeoutMilliseconds), checked((int)limits.RegexMaxPatternLength));
-            var success = PreparedCondition.Create(scenario.Goal.Success!, assertion);
+            var success = scenario.Goal.Success is { } goal ? PreparedCondition.Create(goal, assertion) : null;
+            var failure = scenario.Goal.Failure is { } fail ? PreparedCondition.Create(fail, assertion) : null;
             var precondition = scenario.Setup is null ? null : PreparedCondition.Create(scenario.Setup, assertion);
             var clock = new Clock();
             var run = new RunSession(new(Ms(limits.MaxDurationMilliseconds), Ms(limits.PrepareTimeoutMilliseconds), Ms(limits.CleanupTimeoutMilliseconds),
                 Ms(limits.PlannerTimeoutMilliseconds), Ms(limits.WaitTimeoutMilliseconds), Ms(limits.MaxSegmentMilliseconds),
-                limits.MaxActions, limits.MaxDecisions, limits.RecoveryDecisionLimit, checked((int)Math.Min(100000, limits.TraceMaxEvents))), clock, clock, success);
+                limits.MaxActions, limits.MaxDecisions, limits.RecoveryDecisionLimit, checked((int)Math.Min(100000, limits.TraceMaxEvents))), clock, clock, success, failure);
             // The existing writer reserves a second file plus 64KiB for manifest/summaries.
             // Reduce, never raise the Environment's aggregate ceiling.
             int fileBytes = checked((int)Math.Min(16 * 1024 * 1024, (limits.TraceMaxBytes - 65536) / 2));
@@ -165,7 +166,7 @@ internal static class ObservationRunCommand
             var connector = new RuntimeRunConnector(address =>
             {
                 target.Verify(launcher.Process);
-                return new(address, environment.BuildId, environment.Profile, clock, success, null,
+                return new(address, environment.BuildId, environment.Profile, clock, success, failure,
                     checked((int)limits.MaxObservationNodes), checked((int)limits.MaxObservationBytes), Ms(limits.WaitTimeoutMilliseconds),
                     () => target.Verify(launcher.Process), (collection, host) =>
                     {
@@ -237,7 +238,8 @@ internal static class ObservationRunCommand
                 cleanup.Register(CleanupStage.ResourceRelease, explore.ReleaseAsync);
             }
             var preparation = target.DeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Explore, endpoint, environment.BuildId, "2", environment.Profile,
-                "real", singleClick && !scriptedExplore ? ["observe_v1", "guarded_dispatch_v1"] : ["observe_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds), TimeSpan.FromMilliseconds(25), 100,
+                "real", singleClick && !scriptedExplore ? ["observe_v1", "guarded_dispatch_v1"] : ["observe_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds),
+                RuntimeRunTarget.ConnectDelay(target.Mode, limits.PrepareTimeoutMilliseconds), RuntimeRunTarget.ConnectAttempts,
                 Ms(limits.CleanupTimeoutMilliseconds)) { AttachedDeviceId = deployment is null ? target.Profile?.Device : null }, clock, artifacts);
             PreparedHost? prepared = null;
             var outcome = await RunExecutor.ExecuteAsync(run, clock, cleanup,
@@ -246,7 +248,7 @@ internal static class ObservationRunCommand
                 async (session, cancel) =>
                 {
                     if (explore is not null)
-                        return await explore.ExecuteAsync(session, prepared!.Boundary, limits, store.RunId, scenario.Goal.Objective, cleanup, token);
+                        return await explore.ExecuteAsync(session, prepared!.Boundary, limits, store.RunId, scenario.Goal.Objective, success is not null, cleanup, token);
                     if (sequence)
                     {
                         for (int index = 0; index < targets.Count && session.Primary is null; index++)
@@ -350,18 +352,7 @@ internal static class ObservationRunCommand
     internal static (List<string> Targets, string? TargetId) ValidateRunInputs(ScenarioDocument scenario, EnvironmentDocument environment,
         Dictionary<string, List<string>> options, bool singleClick, bool scriptedExplore, bool sequence)
     {
-        ValidateLane(scenario, environment, singleClick, sequence);
-        if (scriptedExplore)
-        {
-            bool PublicUi(JsonObject condition) => condition["kind"]?.GetValue<string>() switch
-            {
-                "assertion" => ScriptedUiExplore.PublicUiReadAllowed(condition["read"]),
-                "all" or "any" => condition["conditions"] is JsonArray children && children.All(child => child is JsonObject nested && PublicUi(nested)),
-                _ => false
-            };
-            if (environment.Profile != "Player" || !PublicUi(scenario.Goal.Success!) || scenario.Setup is { } setup && !PublicUi(setup))
-                throw new InvalidDataException("ScriptedExplorePublicUiRequired");
-        }
+        ValidateLane(scenario, environment, singleClick, sequence, scriptedExplore);
         var targets = options.GetValueOrDefault("--target-id") ?? [];
         if (sequence && targets.Count is < 1 or > 64) throw new InvalidDataException("RuntimeArgumentsInvalid");
         var targetId = singleClick && !sequence ? (targets.Count == 1 ? targets[0] : throw new InvalidDataException("RuntimeArgumentsRequired")) : null;
@@ -377,36 +368,18 @@ internal static class ObservationRunCommand
         environment.Connection.Credential is null && environment.Fixture is null && environment.Navigation is null &&
         environment.Profile is "Player" or "Debug" && !environment.Permissions.RawInput &&
         (singleClick ? environment.Permissions.ActionIds.SequenceEqual(["click"]) :
-            environment.Permissions.ActionIds.Length == 0 && environment.Permissions.Reads.Any(SupportsScalarRead));
+            environment.Permissions.ActionIds.Length == 0 && environment.Permissions.Reads.Any(RuntimeConditionReads.Supported));
 
-    private static bool SupportsScalarRead(JsonObject read) =>
-        read["valueType"]?["type"]?.GetValue<string>() is "bool" or "integer" or "number" or "string";
-
-    internal static void ValidateLane(ScenarioDocument scenario, EnvironmentDocument environment, bool singleClick = false, bool sequence = false)
+    internal static void ValidateLane(ScenarioDocument scenario, EnvironmentDocument environment, bool singleClick = false,
+        bool sequence = false, bool scriptedExplore = false)
     {
-        bool Initial(JsonObject condition) => condition["kind"]?.GetValue<string>() switch
-        {
-            "assertion" => condition["read"] is JsonObject read && environment.Permissions.Reads.Any(allowed => JsonNode.DeepEquals(allowed, read)),
-            "all" or "any" => condition["conditions"] is JsonArray children && children.All(child => child is JsonObject nested && Initial(nested)),
-            _ => false
-        };
-        bool Point(JsonObject condition) => condition["kind"]?.GetValue<string>() switch
-        {
-            "all" => condition["conditions"] is JsonArray children && children.All(x => x is JsonObject item && Point(item)),
-            "assertion" => condition["read"] is JsonObject point && point["target"]?["source"]?.GetValue<string>() == "ui" &&
-                point["region"]?.GetValue<string>() == "standard" && Initial(condition),
-            _ => false
-        };
-        if (sequence && (environment.Profile != "Player" || scenario.Setup is { } setup && !Point(setup)))
-            throw new InvalidDataException("ObservationOnlyCapabilityUnavailable");
-        if (!SupportsEnvironment(environment, singleClick) || (scenario.Setup is not null && (!singleClick || !Initial(scenario.Setup))) ||
-            (singleClick && scenario.Constraints.AllowedActionIds is { } actions && !actions.Contains("click", StringComparer.Ordinal)) ||
-            scenario.Goal.Failure is not null || scenario.Goal.Success is not { } success ||
-            (sequence ? !Point(success) : success["kind"]?.GetValue<string>() != "assertion" || success["read"] is not JsonObject read ||
-            !SupportsScalarRead(read) ||
-            !environment.Permissions.Reads.Any(allowed => JsonNode.DeepEquals(allowed, read))))
+        if (!SupportsEnvironment(environment, singleClick) || scenario.Setup is not null && !singleClick ||
+            sequence && environment.Profile != "Player" ||
+            singleClick && scenario.Constraints.AllowedActionIds is { } actions && !actions.Contains("click", StringComparer.Ordinal) ||
+            !RuntimeConditionReads.Permitted(scenario, environment, sequence, scriptedExplore))
             throw new InvalidDataException("ObservationOnlyCapabilityUnavailable");
     }
+
     internal static Dictionary<string, List<string>> Parse(string[] args, bool singleClick, bool sequence)
     {
         var allowed = new List<string> { "--network-profile", "--allow-root", "--scenario", "--environment", "--executable", "--executable-sha256", "--working-directory", "--output-root", "--argument", "--child-env" };

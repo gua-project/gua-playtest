@@ -133,6 +133,18 @@ Real and condition clock instances are supplied by the trusted execution policy,
 
 ## Budgets and approved work
 
+An unconfirmed sent operation that reaches its own result deadline records
+both `ActionUnconfirmed` and the Host's `WaitExpired` event. The former has
+higher priority. Early cancellation alone supplies no expiry evidence. A
+Run-level `TimedOut / MaxDuration` requires its own real-time deadline.
+See the [lost purchase response](fixture-evidence.md) for the independent checks.
+
+実時間の Timed Segment は、承認時に区間全体が Run・操作・観測のうち最も早い期限より前に終わることを確認する。
+最初の送信時にも、最初のオフセットを差し引いた残りの区間が収まることを再確認する。期限ちょうどの応答は確認できない。
+残り 10ms に対し 11ms の区間は未送信のまま拒否する。Planner には BudgetDenied、
+Replay には ActionFailed / Budget を返す。既に送った要求を返金せず、後続の解除では区間全体を再計上しない。
+simulation の経過時間を実時間に換算しない。実行・通信・cleanup の実時間上限は時計の種類によらず適用する。
+
 `BudgetSnapshot(Actions, ReservedActions, Decisions, ActionDecisions, RecoveryDecisions)` keeps counts distinct. Each Planner request increments Decisions; a recovery request also increments RecoveryDecisions permanently. One operation reservation increments ActionDecisions, regardless of the individual requests in its segment. A segment reserves its whole count before dispatch; insufficient remaining capacity reserves nothing. Each individual request enters Uncertain immediately before transport invocation and consumes an attempt; authoritative sent acknowledgement changes it to Sent without counting again. Only pre-dispatch Reserved entries can become NotSent/refund. A missing response, timeout, abort or possible applied side effect cannot become NotSent or authorize automatic retry. Failure still consumes sent/uncertain attempts.
 
 `RequestPlanner(recovering)` yields one `PlannerPermit`, with a finite deadline and one consumed proposal. Completing a Planner request at its deadline preserves PlannerTimeout and cannot approve transport. The final allowed Planner request can approve one operation even when the decision limit was reached by that request. `ApproveOperation` provides the equivalent Replay/approved work boundary without an AI request. Only one active operation/decision is allowed, so recovery/Planner cannot interrupt an approved segment or wait. New approvals close when a budget limit is reached and cannot reopen after cancellation of reserved requests. The closing exhaustion reason survives a refund and becomes terminal once the final approved opportunity closes, unless its final observation verifies success. Already reserved segment requests can finish under their existing authorization until that operation's deadline; no new operation is added while closing.

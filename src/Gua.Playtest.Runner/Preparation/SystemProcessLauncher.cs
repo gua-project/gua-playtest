@@ -8,6 +8,20 @@ namespace Gua.Playtest.Runner.Preparation;
 /// <summary>Bridge QA's scoped session to the Playtest preparation and ordered cleanup callbacks.</summary>
 public sealed class SystemProcessLauncher : IProcessLauncher
 {
+    // Games inherit ordinary host settings. Planner credentials are host-only,
+    // including when a library caller supplies the same name in the overlay.
+    private static readonly HashSet<string> PlannerCredentialNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "OPENAI_API_KEY", "OPENAI_ADMIN_KEY", "OPENAI_ACCESS_TOKEN", "AZURE_OPENAI_API_KEY",
+        "CODEX_API_KEY", "CODEX_AUTH_TOKEN", "CHATGPT_AUTH_TOKEN"
+    };
+
+    internal static void RemovePlannerCredentials(ProcessStartInfo start)
+    {
+        foreach (var name in start.Environment.Keys.Where(PlannerCredentialNames.Contains).ToArray())
+            start.Environment.Remove(name);
+    }
+
     private readonly Guid deviceId;
     private readonly string? expectedHash;
     internal IOwnedProcessIdentity? Process { get; private set; }
@@ -83,6 +97,7 @@ public sealed class SystemProcessLauncher : IProcessLauncher
                     throw new ArgumentException("LaunchEnvironmentInvalid");
                 foreach (var pair in environment) start.Environment[pair.Key] = pair.Value;
             }
+            RemovePlannerCredentials(start);
             token.ThrowIfCancellationRequested();
             child = System.Diagnostics.Process.Start(start) ?? throw new IOException("ProcessCreationFailed");
             ProcessId = child.Id;

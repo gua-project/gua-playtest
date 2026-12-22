@@ -41,9 +41,12 @@ export function verifyPurchase(caseDefinition, bundle, catalogFixtureVersion, va
   check(trace.resends === expected.resends, 'trace-resends');
   check(trace.completionConfirmed === expected.completionConfirmed, 'trace-confirmation');
   check(result.status === expected.status, 'runner-status');
+  check(result.reason === expected.reason && result.actionStatus === expected.actionStatus, 'operation-outcome');
+  check(result.hostWaitExpired === (expected.actionStatus === 'TimedOut'), 'host-deadline');
   check(result.completionConfirmed === expected.completionConfirmed, 'runner-confirmation');
   check(result.planCompletionPolicy === 'afterPlan', 'completion-policy');
-  check(result.reasonCategory === (caseDefinition.fault ? 'unconfirmed-completion-timeout' : 'goal-verified'), 'reason-category');
+  const categories = { Succeeded: 'goal-verified', TimedOut: 'unconfirmed-completion-timeout', Failed: 'rejected-before-purchase' };
+  check(result.reasonCategory === categories[expected.actionStatus], 'reason-category');
   const receipts = facts.faultReceipts;
   check(Array.isArray(receipts) && equal(receipts, caseDefinition.fault ? [caseDefinition.fault] : []), 'fault-not-fired-or-unexpected');
   check(facts.otherOwnerInputReleased === false, 'other-owner-release');

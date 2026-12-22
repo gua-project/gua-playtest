@@ -24,11 +24,17 @@ $records = @()
 $valid = Join-Path $stage 'valid.json'
 $invalid = Join-Path $stage 'invalid.json'
 $contractRoot = Join-Path $root 'fixtures/contracts'
-$probe = Join-Path $root 'tests/Gua.Playtest.ProcessProbe/Gua.Playtest.ProcessProbe.csproj'
+$probe = Join-Path $root 'tests/Gua.Trace.Smoke/Gua.Trace.Smoke.csproj'
 Invoke-Dotnet @('build', $probe, '-c', 'Release', '--no-restore')
-$probeDll = Join-Path $root 'tests/Gua.Playtest.ProcessProbe/bin/Release/net10.0/Gua.Playtest.ProcessProbe.dll'
-$trace = (& dotnet $probeDll trace (Join-Path $stage 'saved-trace') | Select-Object -Last 1)
-if ($LASTEXITCODE -ne 0) { throw 'Saved Gua Trace fixture creation failed' }
+$probeDirectory = Join-Path (Split-Path -Parent $probe) 'bin/Release/net10.0'
+$dependencies = Get-Content -Raw -LiteralPath (Join-Path $probeDirectory 'Gua.Trace.Smoke.deps.json') | ConvertFrom-Json
+$libraries = @($dependencies.libraries.PSObject.Properties.Name)
+if ('Gua.Testing/1.4.1' -notin $libraries -or ($libraries -match '^Gua\.Playtest[./]')) {
+    throw 'Unexpected Playtest dependency or missing Gua SDK in the Trace consumer'
+}
+$probeDll = Join-Path $probeDirectory 'Gua.Trace.Smoke.dll'
+$trace = (& dotnet $probeDll (Join-Path $stage 'saved-trace') | Select-Object -Last 1)
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($trace)) { throw 'Gua-only Trace creation or readback failed' }
 function Assert-PackagedDashboard([string]$Command, [string]$Label) {
     $dashboardRoot = Join-Path $stage ('dashboard-' + $Label)
     $runRoot = Join-Path $dashboardRoot 'explicit-runs'
@@ -224,6 +230,7 @@ Assert-PackagedDashboard $toolExe 'tool'
     head = (& git rev-parse HEAD)
     sdk = (& dotnet --version)
     guaVersion = '1.4.1'
+    traceConsumer = $libraries
     guaCommit = '909f1f5fbeef5b03bb7358a977477b09e554675f'
     archiveSha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
     checks = $records

@@ -34,6 +34,9 @@ Target と read の `source`、`region`、`selector`、キャッシュの同一�
 
 ## OPEN-07 元Recordingの時刻・host順序保証・simulation能力
 
+実時間の区間の開始可否は、承認時と最初の送信時に [Run の予算](execution.md#budgets-and-approved-work) で検査します。
+応答のない購入では、操作の待機期限と Run 全体の期限を [故障ケース](fixture-evidence.md) で分けて照合します。
+
 [Replay 契約](replay.md#published-gua-adapters-and-timing) で、UI の記録時刻、古い記録の時刻が不明な場合の変換、同一オフセットでの順序、必要な時計とホスト能力、実時間のリースと後処理を扱います。厳密な時間規則を満たせない場合は実行前に拒否します。実エンジンが操作を適用した時刻や、シミュレーション時計とリースの挙動には実測の証拠が必要です。
 
 ## OPEN-08 Replay Planの参照範囲・hash・採用証拠

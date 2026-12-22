@@ -53,7 +53,7 @@ public sealed class StaticContractValidator
         try
         {
             var entry = await ReadAsync(ResolveFile(file, Directory.GetCurrentDirectory()), files, cancellationToken);
-            ContractSchemas.Validate("recording.schema.json", entry.Json);
+            ContractSchemas.ValidateRecording(entry.Json);
             return new("Valid", null, new ReadOnlyDictionary<string, ValidatedFile>(files));
         }
         catch (OperationCanceledException) { return Failed("Interrupted"); }
@@ -146,7 +146,7 @@ public sealed class StaticContractValidator
         if (path.Equals(owner.Path, StringComparison.Ordinal)) throw new ContractException("ReferenceCycle");
         var value = await ReadAsync(path, files, token);
         if (value.Sha256 != reference["sha256"]!.GetValue<string>()) throw new ContractException("HashMismatch");
-        if (kind == "recording") ContractSchemas.Validate("recording.schema.json", value.Json);
+        if (kind == "recording") ContractSchemas.ValidateRecording(value.Json);
         else
         {
             if (ContractSemantics.Text(value.Json, "kind") != kind) throw new ContractException("ReferenceKindMismatch");

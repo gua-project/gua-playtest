@@ -27,9 +27,11 @@ value/secret reference, role/focus/coordinate fallback or existing wait. Timing 
 be `conditionSynchronized`, completion `afterPlan`, with no checkpoints or Plan.initial.
 The existing single relative delay must fit the finite operation window. Unsupported
 plans are rejected before launch without changing timing, coverage or expectations.
-The Goal is one permitted scalar assertion. Optional Scenario.setup is an immediate,
-read-only assertion/all/any over permitted reads in the certified initial boundary.
-Fixture, Navigation, credentials, raw input and failure conditions are unsupported.
+The pinned Scenario supplies the required success and optional failure conditions.
+Both follow the [condition read rules](observation-runtime.md#condition-reads).
+Optional Scenario.setup is an immediate read-only assertion, target search or
+all/any group in the certified initial boundary. Fixture, Navigation,
+credentials and raw input are unsupported.
 All existing limits remain effective. Zero action allowance cannot send. AfterPlan
 requires the complete step even when Goal was already true; completed input alone
 never establishes Goal or trial success.

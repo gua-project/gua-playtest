@@ -898,6 +898,28 @@ public sealed class RealBridgeTests
     }
 
     [Fact]
+    public void AChangedDynamicFieldTypeAndAMissingWorldFieldAreDifferentFacts()
+    {
+        using var runtime = new GuaRuntime();
+        runtime.EnableWorldObjectTreeAdapter();
+        runtime.BeginWorldFrame("combat");
+        runtime.RegisterWorldObject(new("enemy", "enemy", "Enemy", GuaWorldSpace.World2D, new(3, 4),
+            State: new Dictionary<string, object?> { ["phase"] = "attack" }));
+        runtime.EndWorldFrame();
+        using var reader = Reader(Start(runtime));
+        var result = reader.ReadBatch([Read("object", "standard", "state.phase", "bool", "enemy"),
+            Read("object", "standard", "state.missing", "string", "enemy")]);
+        Assert.All(result, collection =>
+        {
+            var item = Assert.Single(collection.Reads);
+            Assert.Equal(ReadAvailability.Unavailable, item.Availability);
+            Assert.Null(item.Value);
+        });
+        Assert.Equal("value-type-changed", result[0].Reads[0].Reason);
+        Assert.Equal("read-unavailable", result[1].Reads[0].Reason);
+    }
+
+    [Fact]
     public void WorldStateSuffixIsOneFlatKeyIncludingDots()
     {
         using var runtime = new GuaRuntime(); runtime.EnableWorldObjectTreeAdapter(); runtime.BeginWorldFrame("combat");
