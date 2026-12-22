@@ -57,11 +57,14 @@ Value v1 uses bool/integer/number/string/enum/list/set; integer range is ±90071
 Validation checks decimal digits before converting time and count controls to
 runtime integers. For example, `100e0` is exactly 100 and `1e-99` is fractional.
 This applies to condition counts and durations, resource limits, Replay
-checkpoints and Planner wait and input timing. An invalid decision is consumed
+checkpoints, Object selector `limit`, Planner wait and input timing, and
+numeric input enums including `semanticValueType`. An invalid decision is consumed
 once and cannot authorize dispatch. Gua Recording step offsets are checked in
 standalone files, pinned references and the timed adapter. The decoded model
 may use a canonical integer spelling for controls. Original file bytes,
 hashes, typed Values and arbitrary input arguments retain their own identity.
+Condition validation follows the declared Goal, Setup, checkpoint, initial and
+wait fields. A vector argument with an extra `kind` member remains input data.
 The exact check is independent of schema evaluation and timing capability.
 
 ## Targets and observation identity

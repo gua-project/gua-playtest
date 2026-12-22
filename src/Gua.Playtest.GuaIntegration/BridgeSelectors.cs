@@ -3,6 +3,8 @@ using System.Text.Json.Nodes;
 using System.Globalization;
 using System.Numerics;
 using Gua.Core;
+using Gua.Playtest.Core.Assertions;
+using Gua.Playtest.Core.Contracts;
 using Gua.Testing;
 
 namespace Gua.Playtest.GuaIntegration;
@@ -47,6 +49,16 @@ internal static class BridgeSelectors
     }
     public static GuaWorldSelector World(JsonObject s)
     {
+        uint? limit = null;
+        if (s["limit"] is { } number)
+        {
+            // The wire schema accepts integer-valued decimals and exponents.
+            // Project exact digits for the native selector without modifying the request.
+            try { limit = checked((uint)ConditionStructure.ReadNonnegativeInteger(number, uint.MaxValue)); }
+            catch (AssertionConfigurationException error) { throw new InvalidOperationException("Invalid selector.", error); }
+            s = s.DeepClone().AsObject();
+            s["limit"] = limit.Value;
+        }
         if (!GuaDistribution.ValidateJson("world-selector.schema.json", s.ToJsonString())) throw new InvalidOperationException("Invalid selector.");
         object? scalar = null;
         if (s["state"]?["value"] is { } v)
@@ -59,7 +71,7 @@ internal static class BridgeSelectors
             Text(s, "tag"), Match(s, "tag"), s["scope"]?["parentId"]?.GetValue<string>(), s["scope"]?["directChild"]?.GetValue<bool>() ?? false,
             Bool(s, "visibleToPlayer"), Bool(s, "active"), s["state"] is null ? null : new(s["state"]!["key"]!.GetValue<string>(), scalar))
         { Near = s["near"] is null ? null : new(s["near"]!["relativeToObjectId"]!.GetValue<string>(), JsonSerializer.SerializeToElement(s["near"]!["maxDistance"]!).GetDouble()),
-            Limit = s["limit"] is null ? null : JsonSerializer.SerializeToElement(s["limit"]!).GetUInt32() };
+            Limit = limit };
     }
     private static object Number(JsonElement number)
     {

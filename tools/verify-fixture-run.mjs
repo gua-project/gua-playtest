@@ -127,6 +127,43 @@ export function checkTraceQuality(manifest) {
     Array.isArray(manifest.quality.issues) && manifest.quality.issues.length === 0, 'trace-quality');
 }
 
+export function checkTraceResult(manifest, events, saved) {
+  const primary = single(events.filter(e => e.type === 'runner.primary'));
+  const post = single(events.filter(e => e.type === 'runner.postprocessing'));
+  const { status, phase, origin, reason } = saved;
+  const outcome = status === 'Passed' ? 'passed' : 'failed';
+  requireFact(['Passed', 'Failed'].includes(status) && manifest.primaryOutcome === outcome &&
+    equal(primary.data, { status, phase, origin, reason }) &&
+    equal(post.data, { complete: true, reasons: [] }) && equal(post.data, saved.postProcessing) &&
+    primary.sequence < post.sequence, 'trace-result');
+
+  function step(event, expected) {
+    const same = events.filter(e => e.stepId === event.stepId);
+    const begin = single(same.filter(e => e.type === 'step.begin'));
+    const end = single(same.filter(e => e.type === 'step.end'));
+    requireFact(begin.sequence < event.sequence && event.sequence < end.sequence &&
+      end.data.outcome === expected, 'trace-step');
+    return { begin: begin.sequence, end: end.sequence };
+  }
+  const confirmation = step(primary, outcome);
+  requireFact(confirmation.end < step(post, 'passed').begin, 'trace-order');
+  for (const event of events.filter(e => e.type === 'runner.ui-replay')) {
+    const receipt = step(event, event.data.receipt.Succeeded === false ? 'failed' : 'passed');
+    requireFact(receipt.end < confirmation.begin, 'trace-order');
+  }
+}
+
+export function checkTraceSnapshots(events, files, prefix, load) {
+  const referenced = new Set(events.filter(e => e.type === 'observation').map(e => e.data.blob));
+  requireFact(referenced.size > 0 && files.length === referenced.size + 2, 'trace-inventory');
+  for (const path of referenced) {
+    const digest = /^snapshots\/([0-9a-f]{64})\.json$/.exec(path)?.[1];
+    requireFact(digest !== undefined, 'trace-snapshot');
+    const file = single(files.filter(f => f.fileName === prefix + path));
+    requireFact(file.sha256 === digest && sha256(load(file)) === digest, 'trace-snapshot');
+  }
+}
+
 export function verifyOriginals(directory, catalogHash, configHash, ownershipHash) {
   requireFact([catalogHash, configHash, ownershipHash].every(h => /^[0-9a-f]{64}$/.test(h)), 'missing-pin');
   const hashes = {};
@@ -190,14 +227,24 @@ export function verifyOriginals(directory, catalogHash, configHash, ownershipHas
     plan.scenario.sha256 === details.scenarioSha256 &&
     plan.recording.sha256 === details.recordingSha256 && plan.timing === 'conditionSynchronized', 'plan-inputs');
   const trace = single(completion.artifacts.filter(a => a.kind === 'Trace' && a.state === 'Saved'));
+  function traceBytes(file) {
+    requireFact(/^[0-9a-f]{64}$/.test(file.sha256), 'trace-hash');
+    const bytes = read(runId + '/' + file.fileName, file.sha256);
+    requireFact(bytes.length === file.bytes, 'trace-size');
+    return bytes;
+  }
   const manifestFile = single(trace.additionalFiles.filter(file => /^trace\/[0-9a-f]{32}\/manifest\.json$/.test(file.fileName)));
-  const manifest = json(runId + '/' + manifestFile.fileName, manifestFile.sha256);
-  requireFact(manifestFile.fileName === 'trace/' + manifest.traceId + '/manifest.json', 'trace-identity');
+  const manifest = JSON.parse(traceBytes(manifestFile));
+  const prefix = 'trace/' + manifest.traceId + '/';
+  requireFact(manifestFile.fileName === prefix + 'manifest.json' && trace.fileName === prefix + 'report.html', 'trace-identity');
+  traceBytes(trace);
   checkTraceQuality(manifest);
-  const eventsFile = single(trace.additionalFiles.filter(file => file.fileName === 'trace/' + manifest.traceId + '/events.jsonl'));
-  const events = parseLines(read(runId + '/' + eventsFile.fileName, eventsFile.sha256));
+  const eventsFile = single(trace.additionalFiles.filter(file => file.fileName === prefix + 'events.jsonl'));
+  const events = parseLines(traceBytes(eventsFile));
   requireFact(events.every((e, index) => e.traceId === manifest.traceId && e.sequence === index + 1) &&
     events.at(-1)?.sequence === manifest.lastSequence, 'trace-identity');
+  checkTraceResult(manifest, events, saved);
+  checkTraceSnapshots(events, trace.additionalFiles, prefix, traceBytes);
   const bundle = extractPurchase(config, definition, facts, saved, primary,
     { ...command, details: { ...details, planCompletionPolicy: plan.completion } },
     events.filter(e => e.type === 'runner.ui-replay'), ownership);

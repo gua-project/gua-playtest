@@ -13,6 +13,41 @@ public sealed class ExchangeContractsTests
     };
 
     [Fact]
+    public async Task TimedSemanticArgumentsCannotBeConfusedWithConditionsOrTypedValues()
+    {
+        using var scope = new Scope();
+        var segment = JsonNode.Parse("""
+            {"schemaVersion":1,"durationMilliseconds":100,"maxLatenessMilliseconds":0,
+             "executionTimeoutMilliseconds":1000,"cleanupTimeoutMilliseconds":1000,
+             "inputs":[{"offsetMilliseconds":0,"kind":1,"operation":2,"target":"move",
+                        "semanticValueType":3,"value":{"x":1,"y":2}}]}
+            """)!;
+        foreach (var extra in new[] {
+            """{"kind":"time","withinMilliseconds":0.5}""",
+            """{"kind":"targets","count":0.5}""",
+            """{"kind":"assertion","tolerance":"argument"}""",
+            """{"type":"integer","value":0.5}""" })
+        {
+            var value = JsonNode.Parse(extra)!.AsObject();
+            value["x"] = 1; value["y"] = 2;
+            segment["inputs"]![0]!["value"] = value;
+            var decision = new JsonObject { ["kind"] = "execute", ["mode"] = "timed", ["segment"] = segment.DeepClone() };
+            var report = await scope.Validate(Envelope(decision));
+            Assert.True(report.IsValid, report.Code);
+            var parsed = Assert.IsType<PlannerDecisionDocument>(report.Document);
+            Assert.True(JsonNode.DeepEquals(value, parsed.Decision["segment"]!["inputs"]![0]!["value"]));
+            Assert.False(report.RuntimeVerified);
+        }
+        var wait = JsonNode.Parse("""
+            {"kind":"wait","timeoutMilliseconds":1000,"condition":{"kind":"time","withinMilliseconds":0.5,
+             "condition":{"kind":"targets","target":{"source":"world"},"operator":"exists"}}}
+            """)!.AsObject();
+        Assert.False((await scope.Validate(Envelope(wait))).IsValid);
+        wait["condition"]!["withinMilliseconds"] = 1;
+        Assert.True((await scope.Validate(Envelope(wait))).IsValid);
+    }
+
+    [Fact]
     public async Task AllDecisionBranchesHaveTypedModelsAndCannotClaimResult()
     {
         using var scope = new Scope();

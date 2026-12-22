@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { verifyPurchase, verifyFiles, sha256 } from './fixture-oracle.mjs';
-import { checkOwnership, checkShopLimits, checkTraceQuality, extractPurchase } from './verify-fixture-run.mjs';
+import { checkOwnership, checkShopLimits, checkTraceQuality, checkTraceResult, checkTraceSnapshots,
+  extractPurchase } from './verify-fixture-run.mjs';
 
 const catalogPath = new URL('../tests/fixtures/playtest/cases.json', import.meta.url);
 const catalogBytes = readFileSync(catalogPath);
@@ -34,6 +35,46 @@ test('a finalized stream with recent step eviction or event loss is insufficient
   for (const change of [{ evictedSteps: 7 }, { droppedEvents: 1 }, { detailStopped: true }, { issues: ['gap'] }]) {
     assert.throws(() => checkTraceQuality({ ...pristine, quality: { ...pristine.quality, ...change } }), /trace-quality/);
   }
+});
+test('trace verdict and postprocessing must confirm the independently saved result in order', () => {
+  const result = { status: 'Failed', phase: 'Execution', origin: 'Host', reason: 'ActionUnconfirmed' };
+  const postProcessing = { complete: true, reasons: [] };
+  const saved = { ...result, postProcessing };
+  const manifest = { primaryOutcome: 'failed' };
+  const steps = [
+    ['runner.ui-replay', { receipt: { Succeeded: null } }, 'passed'],
+    ['runner.primary', result, 'failed'],
+    ['runner.postprocessing', postProcessing, 'passed']
+  ];
+  const events = steps.flatMap(([type, data, outcome], stepId) => [
+    { stepId, type: 'step.begin' }, { stepId, type, data }, { stepId, type: 'step.end', data: { outcome } }
+  ]).map((e, i) => ({ ...e, sequence: i + 1 }));
+  checkTraceResult(manifest, events, saved);
+  assert.throws(() => checkTraceResult({ primaryOutcome: 'passed' }, events, saved), /trace-result/);
+  for (const mutate of [
+    e => e[4].data.status = 'Passed', e => e[4].data.reason = 'ActionFailed',
+    e => e[4].data.origin = 'Condition', e => e[4].data.phase = 'Preparation',
+    e => e[5].data.outcome = 'passed', e => e[7].data.complete = false,
+    e => e[7].data.reasons.push('SaveFailed'), e => e[8].data.outcome = 'failed',
+    e => e[2].sequence = 5, e => e[3].stepId = 9, e => e.splice(4, 1), e => e.push(e[7])
+  ]) {
+    const modified = structuredClone(events);
+    mutate(modified);
+    assert.throws(() => checkTraceResult(manifest, modified, saved), /trace-|ambiguous-or-missing/);
+  }
+});
+test('every referenced snapshot must match its content address and descriptor', () => {
+  const bytes = Buffer.from('{"test":"snapshot"}');
+  const digest = sha256(bytes);
+  const blob = 'snapshots/' + digest + '.json';
+  const file = { fileName: 'trace/id/' + blob, sha256: digest };
+  const observation = { type: 'observation', data: { blob } };
+  const check = (descriptor, content) => checkTraceSnapshots([observation, observation],
+    [{}, {}, descriptor], 'trace/id/', () => content);
+  check(file, bytes);
+  assert.throws(() => check(file, Buffer.from('{}')), /trace-snapshot/);
+  assert.throws(() => check({ ...file, sha256: 'f'.repeat(64) }, bytes), /trace-snapshot/);
+  assert.throws(() => check({ ...file, fileName: '../another.json' }, bytes), /ambiguous-or-missing/);
 });
 function expectedRun(caseId = 'shop-response-lost', catalogHash = sha256(catalogBytes)) {
   return { schemaVersion: 1, buildId: 'synthetic-checker-test', variant: 'contractFake',

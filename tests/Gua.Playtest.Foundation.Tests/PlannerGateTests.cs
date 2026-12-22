@@ -88,6 +88,10 @@ public sealed class PlannerGateTests
     [Theory]
     [InlineData("clock", "1.000000000000000000000000000001", false)]
     [InlineData("clock", "0.0", true)]
+    [InlineData("semanticValueType", "1.000000000000000000000000000001", false)]
+    [InlineData("semanticValueType", "1e0", true)]
+    [InlineData("semanticValueType", "1.0", true)]
+    [InlineData("semanticValueType", "null", true)]
     [InlineData("durationMilliseconds", "100e0", true)]
     [InlineData("durationMilliseconds", "100.000000000000000000000000000001", false)]
     [InlineData("wait", "100.000000000000000000000000000001", false)]
@@ -97,13 +101,15 @@ public sealed class PlannerGateTests
         var setup = new Setup();
         var request = setup.Begin();
         var decision = field == "wait" ? new JsonObject { ["kind"] = "wait", ["durationMilliseconds"] = JsonNode.Parse(number) } : Timed();
-        if (field != "wait") decision["segment"]![field] = JsonNode.Parse(number);
+        if (field == "semanticValueType") decision["segment"]!["inputs"]![0]![field] = JsonNode.Parse(number);
+        else if (field != "wait") decision["segment"]![field] = JsonNode.Parse(number);
         var bytes = Response(request, decision);
         Assert.Equal(approved ? PlannerFeedbackCode.Approved : PlannerFeedbackCode.OutputInvalid, setup.Gate.Adopt(request, bytes).Code);
         Assert.Equal(PlannerFeedbackCode.ResponseClosed, setup.Gate.Adopt(request, bytes).Code);
         Assert.Empty(setup.Run.Exceptions);
         Assert.Null(setup.Run.Primary);
         Assert.Equal(0, setup.Run.Budget.Snapshot.Actions);
+        if (!approved) Assert.Equal(0, setup.Run.Budget.Snapshot.ReservedActions);
     }
 
     [Theory]

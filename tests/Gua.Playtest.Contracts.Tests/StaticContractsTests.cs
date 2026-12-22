@@ -17,6 +17,33 @@ public sealed class StaticContractsTests
     private static StaticContractValidator Validator => new([Fixtures]);
 
     [Theory]
+    [InlineData("1e0", true)]
+    [InlineData("1.0", true)]
+    [InlineData("4294967295.0", true)]
+    [InlineData("4294967296", false)]
+    [InlineData("1.000000000000000000000000000001", false)]
+    public async Task WorldSelectorLimitIsExactForReadsAndTargetSearches(string token, bool valid)
+    {
+        using var scope = new FixtureScope();
+        var path = Path.Combine(scope.Root, "scenario.json");
+        var scenario = JsonNode.Parse(await File.ReadAllBytesAsync(path))!;
+        var read = scenario["goal"]!["success"]!["read"]!;
+        var target = JsonNode.Parse("""{"source":"object","selector":{"near":{"relativeToObjectId":"anchor","maxDistance":10}}}""")!;
+        target["selector"]!["limit"] = JsonNode.Parse(token);
+        read["target"] = target;
+        read["field"] = "active";
+        var validator = new StaticContractValidator([scope.Root]);
+        await File.WriteAllTextAsync(path, scenario.ToJsonString());
+        var comparison = await validator.ValidateFileAsync(path);
+        scenario["goal"]!["success"] = new JsonObject { ["kind"] = "targets", ["target"] = target.DeepClone(), ["operator"] = "exists" };
+        await File.WriteAllTextAsync(path, scenario.ToJsonString());
+        var search = await validator.ValidateFileAsync(path);
+        Assert.Equal(valid, comparison.IsValid);
+        Assert.Equal(valid, search.IsValid);
+        if (valid) Assert.Equal(token, Assert.Single(search.Files.Values).CopyJson()["goal"]!["success"]!["target"]!["selector"]!["limit"]!.ToJsonString());
+    }
+
+    [Theory]
     [InlineData("1e-99", false)]
     [InlineData("1.0000000000000000000000000000001", false)]
     [InlineData("1.0", true)]

@@ -70,7 +70,7 @@ internal static class WireIntegers
         }
 
         static void NormalizeInput(JsonObject input) =>
-            Normalize(input, "offsetMilliseconds", "kind", "operation", "leaseMilliseconds", "deviceIndex");
+            Normalize(input, "offsetMilliseconds", "kind", "operation", "leaseMilliseconds", "deviceIndex", "semanticValueType");
 
         static void Normalize(JsonObject map, params string[] names)
         {

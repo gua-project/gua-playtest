@@ -22,6 +22,16 @@
 | #6 AT-BUDGET-001〜003、AT-CLOCK-002 | [PlannerGateTests](../tests/Gua.Playtest.Foundation.Tests/PlannerGateTests.cs) で区間全件の予約、回復の二重計上先、残り10msで11msの区間の未送信を検査。[ReplayTests](../tests/Gua.Playtest.Foundation.Tests/ReplayTests.cs) で解除までの残り時間、最後の結果確認、simulation 停止中の実時間上限を検査 | 制御時計、実 scheduler と試験 host |
 | #16 AT-FIX-001〜007 | [実行手順と照合表](fixture-evidence.md) に通常購入、取引前拒否、取引後応答欠損、攻撃、移動、再生成、owner と attach、秘密情報、保存故障、固定12例を対応付け | 合成入力、実 Bridge、Godot、Unity を分けて記録 |
 
+## 複数の要件にまたがる回帰試験
+
+- `limit` が `1`、`1.0`、`1e0` の検索で同じ敵を検出し、成功条件と同時に成立した失敗条件を優先します。
+  [RealBridgeTests](../tests/Gua.Playtest.Bridge.Tests/RealBridgeTests.cs) は検索打ち切りと完全検索も区別します。
+- [ExchangeContractsTests](../tests/Gua.Playtest.Contracts.Tests/ExchangeContractsTests.cs) では
+  入力の引数と同名の条件フィールドを区別します。PlannerGateTests は小数を含む数値 enum の拒否と
+  予約数0件を確認します。
+- ReplayTests の `PreflightRetainsClassifiedCauseAndCallerIdentity` は、ホストの事前確認と
+  時計の種類の取得の両方で、実行前の失敗、取消の起因、終了コード、未送信を確認します。
+
 ## 協力要件の接続先
 
 | 項目 | 実装と検査 |

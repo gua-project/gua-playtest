@@ -1098,8 +1098,11 @@ public sealed class RealBridgeTests
         Assert.Equal("query-completeness-unconfirmed", Assert.Single(result.Reads).Reason); Assert.Null(Assert.Single(result.Reads).Value);
     }
 
-    [Fact]
-    public void NativeLimitedWorldQueryPreservesTruncationAndCompleteMatches()
+    [Theory]
+    [InlineData("1", "2")]
+    [InlineData("1e0", "2.0")]
+    [InlineData("1.0", "20e-1")]
+    public void NativeLimitedWorldQueryPreservesTruncationAndCompleteMatches(string one, string two)
     {
         using var runtime = new GuaRuntime(); runtime.EnableWorldObjectTreeAdapter(); runtime.BeginWorldFrame("range");
         runtime.RegisterWorldObject(new("anchor", "landmark", "Anchor", GuaWorldSpace.World2D, new(0, 0)));
@@ -1107,12 +1110,14 @@ public sealed class RealBridgeTests
         runtime.RegisterWorldObject(new("second", "enemy", "Second", GuaWorldSpace.World2D, new(2, 0)));
         runtime.EndWorldFrame(); using var reader = Reader(Start(runtime)); var read = Read("object", "standard", "label", "string", "unused");
         read["target"]!["selector"] = new JsonObject { ["kind"] = new JsonObject { ["value"] = "enemy" },
-            ["near"] = new JsonObject { ["relativeToObjectId"] = "anchor", ["maxDistance"] = 10 }, ["limit"] = 1 };
+            ["near"] = new JsonObject { ["relativeToObjectId"] = "anchor", ["maxDistance"] = 10 }, ["limit"] = JsonNode.Parse(one) };
         var truncated = reader.Read(read); Assert.Equal(ReadAvailability.Truncated, truncated.Availability);
         Assert.Null(Assert.Single(truncated.Reads).Value);
-        read["target"]!["selector"]!["limit"] = 2;
+        Assert.Equal(one, read["target"]!["selector"]!["limit"]!.ToJsonString());
+        read["target"]!["selector"]!["limit"] = JsonNode.Parse(two);
         var complete = reader.Read(read); Assert.Equal(ReadAvailability.Available, complete.Availability);
         Assert.Equal(new[] { "first", "second" }, complete.Reads.Select(r => r.Identity!.RuntimeId));
+        Assert.Equal(two, read["target"]!["selector"]!["limit"]!.ToJsonString());
     }
 
     [Theory]

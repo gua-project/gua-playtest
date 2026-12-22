@@ -76,6 +76,19 @@ public sealed class ObservationRuntimeTests : IDisposable
         }
         environment["permissions"]!["actionIds"] = new JsonArray();
         environment["permissions"]!["reads"] = new JsonArray(read.DeepClone());
+        if (mutation.StartsWith("limit-", StringComparison.Ordinal))
+        {
+            // Both goals hold in the first sample. A lost selector must never
+            // turn the enemy's presence into a passing run.
+            var target = JsonNode.Parse("""
+                {"source":"object","selector":{"id":{"value":"enemy-b"},
+                 "near":{"relativeToObjectId":"enemy-a","maxDistance":10}}}
+                """)!;
+            target["selector"]!["limit"] = JsonNode.Parse(mutation["limit-".Length..]);
+            environment["permissions"]!["reads"]!.AsArray().Add(new JsonObject { ["target"] = target.DeepClone(),
+                ["region"] = "standard", ["field"] = "id", ["valueType"] = new JsonObject { ["type"] = "string" } });
+            scenario["goal"]!["failure"] = new JsonObject { ["kind"] = "targets", ["target"] = target, ["operator"] = "exists" };
+        }
         if (mutation.StartsWith("point-", StringComparison.Ordinal))
         {
             var goal = scenario["goal"]!;
@@ -126,7 +139,8 @@ public sealed class ObservationRuntimeTests : IDisposable
             "--scenario", Path.Combine(root, "scenario.json"), "--environment", Path.Combine(root, "environment.json"),
             "--executable", executable, "--executable-sha256", wrongHash ? new string('0', 64) : hash,
             "--working-directory", Repository, "--output-root", root, "--argument", probe,
-            "--argument", mutation.StartsWith("property-", StringComparison.Ordinal) ? "observation-host-" + mutation :
+            "--argument", mutation.StartsWith("limit-", StringComparison.Ordinal) ? "observation-host-property-mixed" :
+                mutation.StartsWith("property-", StringComparison.Ordinal) ? "observation-host-" + mutation :
                 mutation == "capacity" ? "observation-host-capacity" : mutation == "delayed" ? "observation-host-delayed" : mutation.StartsWith("ambiguous-", StringComparison.Ordinal) ? "observation-host-ambiguous" : "observation-host",
             "--argument", Path.Combine(root, "pid")];
     }
@@ -306,6 +320,9 @@ public sealed class ObservationRuntimeTests : IDisposable
     [InlineData("zero-false", 1)]
     [InlineData("point-success", 0)]
     [InlineData("point-failure", 1)]
+    [InlineData("limit-1", 1)]
+    [InlineData("limit-1.0", 1)]
+    [InlineData("limit-1e0", 1)]
     [InlineData("property-hold", 0)]
     [InlineData("property-mixed", 0)]
     [InlineData("property-mismatch", 2)]
@@ -357,7 +374,8 @@ public sealed class ObservationRuntimeTests : IDisposable
         using var result = JsonDocument.Parse(output.ToString());
         var details = result.RootElement.GetProperty("details");
         if (mode is "ambiguous-one" or "property-mismatch") Assert.Equal("ObservationContractViolation", result.RootElement.GetProperty("code").GetString());
-        if (mode == "point-failure") Assert.Equal("FailureCondition", result.RootElement.GetProperty("code").GetString());
+        if (mode == "point-failure" || mode.StartsWith("limit-", StringComparison.Ordinal))
+            Assert.Equal("FailureCondition", result.RootElement.GetProperty("code").GetString());
         if (mode == "zero-false") Assert.Equal("ActionsExhausted", result.RootElement.GetProperty("code").GetString());
         if (mode == "cancel")
         {

@@ -69,6 +69,7 @@ internal static class ContractSemantics
             }
             if (Text(map, "kind") == "targets")
             {
+                CheckTarget(map["target"]!);
                 bool count = Text(map, "operator").StartsWith("count", StringComparison.Ordinal);
                 if (count != map.ContainsKey("count")) throw new ContractException("ConditionShapeInvalid");
             }
@@ -80,8 +81,16 @@ internal static class ContractSemantics
         else if (node is JsonArray list) foreach (var child in list) if (child is not null) Walk(child);
     }
 
+    private static void CheckTarget(JsonNode target)
+    {
+        if (Text(target, "source") == "object" && target["selector"]?["limit"] is { } limit &&
+            WireIntegers.Read(limit.ToJsonString(), uint.MaxValue) < 1)
+            throw new ContractException("IntegerRange");
+    }
+
     internal static void CheckRead(JsonObject read)
     {
+        CheckTarget(read["target"]!);
         if (Text(read, "region") != "standard") return;
         var source = Text(read["target"]!, "source"); var field = Text(read, "field");
         var declared = Text(read["valueType"]!, "type");
