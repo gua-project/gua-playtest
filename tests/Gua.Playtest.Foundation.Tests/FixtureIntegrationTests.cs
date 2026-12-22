@@ -106,10 +106,12 @@ public sealed partial class FixtureIntegrationTests
         environment["connection"] = new JsonObject { ["endpoint"] = run.Endpoint };
         environment["buildId"] = "sha256-" + run.ImageHash;
         var limits = environment["limits"]!;
-        limits["prepareTimeoutMilliseconds"] = 20000;
-        limits["cleanupTimeoutMilliseconds"] = 5000;
-        limits["waitTimeoutMilliseconds"] = 3000;
-        limits["maxSegmentMilliseconds"] = 3000;
+        // At 25 ms per observation, a single 3 s lost response can exhaust the
+        // default 100 retained steps. Pin enough space for the whole attempt.
+        var pinned = JsonNode.Parse(File.ReadAllBytes(run.FilePath("cases.json")))!["shopLimits"]!;
+        foreach (var name in new[] { "prepareTimeoutMilliseconds", "cleanupTimeoutMilliseconds",
+            "waitTimeoutMilliseconds", "maxSegmentMilliseconds", "traceRecentSteps" })
+            limits[name] = pinned[name]!.GetValue<int>();
         environment["permissions"]!["actionIds"] = new JsonArray("click");
         var check = JsonNode.Parse(File.ReadAllBytes(scenario))!["goal"]!["success"]!["read"]!.DeepClone();
         environment["permissions"]!["reads"] = new JsonArray([check, .. ScriptedUiExplore.PublicReads("purchase")]);

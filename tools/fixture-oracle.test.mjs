@@ -6,11 +6,35 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { verifyPurchase, verifyFiles, sha256 } from './fixture-oracle.mjs';
-import { checkOwnership, extractPurchase } from './verify-fixture-run.mjs';
+import { checkOwnership, checkShopLimits, checkTraceQuality, extractPurchase } from './verify-fixture-run.mjs';
 
 const catalogPath = new URL('../tests/fixtures/playtest/cases.json', import.meta.url);
 const catalogBytes = readFileSync(catalogPath);
 const catalog = JSON.parse(catalogBytes);
+test('all shop variants pin the same attempt and evidence capacity', () => {
+  const pinned = { prepareTimeoutMilliseconds: 20000, cleanupTimeoutMilliseconds: 5000,
+    waitTimeoutMilliseconds: 3000, maxSegmentMilliseconds: 3000, traceRecentSteps: 256 };
+  assert.deepEqual(catalog.shopLimits, pinned);
+  const effective = { limits: { PrepareTimeoutMilliseconds: 20000, CleanupTimeoutMilliseconds: 5000,
+    WaitTimeoutMilliseconds: 3000, MaxSegmentMilliseconds: 3000, TraceRecentSteps: 256 } };
+  const environment = { limits: { ...pinned } };
+  checkShopLimits(catalog.shopLimits, environment, effective);
+  for (const limits of [environment.limits, effective.limits]) {
+    for (const name of Object.keys(limits)) {
+      limits[name]++;
+      assert.throws(() => checkShopLimits(catalog.shopLimits, environment, effective), /shop-limits/);
+      limits[name]--;
+    }
+  }
+});
+test('a finalized stream with recent step eviction or event loss is insufficient', () => {
+  const pristine = { profile: 'player', captureMode: 'streaming', savePolicy: 'always', finalized: true,
+    quality: { detailStopped: false, evictedSteps: 0, droppedEvents: 0, issues: [] } };
+  checkTraceQuality(pristine);
+  for (const change of [{ evictedSteps: 7 }, { droppedEvents: 1 }, { detailStopped: true }, { issues: ['gap'] }]) {
+    assert.throws(() => checkTraceQuality({ ...pristine, quality: { ...pristine.quality, ...change } }), /trace-quality/);
+  }
+});
 function expectedRun(caseId = 'shop-response-lost', catalogHash = sha256(catalogBytes)) {
   return { schemaVersion: 1, buildId: 'synthetic-checker-test', variant: 'contractFake',
     runId: 'synthetic-run', caseId, catalogSha256: catalogHash };

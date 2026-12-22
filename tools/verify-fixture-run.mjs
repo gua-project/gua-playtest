@@ -111,6 +111,22 @@ export function extractPurchase(config, definition, facts, saved, primary, comma
   };
 }
 
+export function checkShopLimits(pinned, environment, effective) {
+  for (const name of ['prepareTimeoutMilliseconds', 'cleanupTimeoutMilliseconds',
+    'waitTimeoutMilliseconds', 'maxSegmentMilliseconds', 'traceRecentSteps']) {
+    const runtimeKey = name[0].toUpperCase() + name.slice(1);
+    requireFact(Number.isSafeInteger(pinned?.[name]) && pinned[name] > 0 &&
+      environment.limits?.[name] === pinned[name] && effective.limits?.[runtimeKey] === pinned[name], 'shop-limits');
+  }
+}
+
+export function checkTraceQuality(manifest) {
+  requireFact(manifest.profile === 'player' && manifest.captureMode === 'streaming' &&
+    manifest.savePolicy === 'always' && manifest.finalized === true && manifest.quality.detailStopped === false &&
+    manifest.quality.evictedSteps === 0 && manifest.quality.droppedEvents === 0 &&
+    Array.isArray(manifest.quality.issues) && manifest.quality.issues.length === 0, 'trace-quality');
+}
+
 export function verifyOriginals(directory, catalogHash, configHash, ownershipHash) {
   requireFact([catalogHash, configHash, ownershipHash].every(h => /^[0-9a-f]{64}$/.test(h)), 'missing-pin');
   const hashes = {};
@@ -150,6 +166,12 @@ export function verifyOriginals(directory, catalogHash, configHash, ownershipHas
   const primary = json(runId + '/primary.json');
   const completion = json(runId + '/completion.json');
   const input = name => single(run.inputs.filter(i => i.name === name));
+  const environment = input('environment');
+  const effective = input('effective-runtime').document;
+  const originalEnvironment = json('environment.json', environment.sha256);
+  requireFact(equal(environment.document, originalEnvironment) &&
+    effective.sourceEnvironmentCopySha256 === environment.sha256, 'environment-input');
+  checkShopLimits(catalog.shopLimits, originalEnvironment, effective);
   const plan = input('plan').document;
   const details = command.details;
   // Stored inputs can be reserialized or redacted. Byte hashes bind the actual
@@ -170,9 +192,8 @@ export function verifyOriginals(directory, catalogHash, configHash, ownershipHas
   const trace = single(completion.artifacts.filter(a => a.kind === 'Trace' && a.state === 'Saved'));
   const manifestFile = single(trace.additionalFiles.filter(file => /^trace\/[0-9a-f]{32}\/manifest\.json$/.test(file.fileName)));
   const manifest = json(runId + '/' + manifestFile.fileName, manifestFile.sha256);
-  requireFact(manifestFile.fileName === 'trace/' + manifest.traceId + '/manifest.json' &&
-    manifest.profile === 'player' && manifest.finalized && !manifest.quality.detailStopped &&
-    manifest.quality.evictedSteps === 0 && manifest.quality.droppedEvents === 0 && manifest.quality.issues.length === 0, 'trace-quality');
+  requireFact(manifestFile.fileName === 'trace/' + manifest.traceId + '/manifest.json', 'trace-identity');
+  checkTraceQuality(manifest);
   const eventsFile = single(trace.additionalFiles.filter(file => file.fileName === 'trace/' + manifest.traceId + '/events.jsonl'));
   const events = parseLines(read(runId + '/' + eventsFile.fileName, eventsFile.sha256));
   requireFact(events.every((e, index) => e.traceId === manifest.traceId && e.sequence === index + 1) &&

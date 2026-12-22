@@ -50,6 +50,11 @@ dotnet test tests/Gua.Playtest.Foundation.Tests -c Release --no-build --no-resto
 公式 Recording と同じ Scenario から `conditionSynchronized`、`afterPlan` の候補を作ります。
 各 Replay は別の Run です。取引の前で拒否する対照ケースと、取引後に応答だけを落とすケースを区別します。
 
+全購入ケースの `shopLimits` は開始前に固定します。25 ms ごとに観測すると、応答を3秒待つ間に
+約120回の観測が生じます。試験では開始・送信・終了を含めて記録できるよう `traceRecentSteps` を
+256に設定し、既定値100は維持します。検証器は元の Environment と実効上限を照合し、
+streaming でも保持枠からの追い出しが1件以上あれば検証を失敗させます。
+
 | ケース | 要求／取引／応答／再送 | 操作の結果 | Run の主結果と理由 |
 | --- | --- | --- | --- |
 | shop-normal | 1／1／1／0 | Succeeded | Passed / GoalSatisfied |

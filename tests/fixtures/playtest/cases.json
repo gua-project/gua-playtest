@@ -1,5 +1,12 @@
 {
   "fixtureVersion": "playtest-fixtures-r2",
+  "shopLimits": {
+    "prepareTimeoutMilliseconds": 20000,
+    "cleanupTimeoutMilliseconds": 5000,
+    "waitTimeoutMilliseconds": 3000,
+    "maxSegmentMilliseconds": 3000,
+    "traceRecentSteps": 256
+  },
   "cases": [
     {
       "id": "shop-normal",
