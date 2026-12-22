@@ -62,7 +62,8 @@ streaming でも保持枠からの追い出しが1件以上あれば検証を失
 | shop-response-lost | 1／1／0／0 | TimedOut、完了未確認 | Failed / ActionUnconfirmed |
 
 r2 では、操作の応答待ち期限と Run 全体の期限を別の欄に記録します。
-応答欠損では `primary.json` に Host の `WaitExpired` も必要です。
+応答欠損では `primary.json` のイベント列に、実行中に Host から生じた
+`ActionUnconfirmed` と `WaitExpired` がそれぞれ1件必要です。
 ゲームの購入数が1で Goal が成立していても、確認済み step は0件で Plan は未完了です。
 早い取消、通信前の拒否、Run の `TimedOut / MaxDuration` でこのケースを代用できません。
 判定の優先順位は [実行契約](execution.md) に従います。
@@ -76,7 +77,10 @@ Trace の欠落や打ち切り、対象 PID を照合し、[期待値との比�
 
 マニフェストの主結果、`runner.primary` の状態・理由・段階・起因、`runner.postprocessing` の
 完了と理由を保存結果と突き合わせます。対応する各ステップの終了結果と順序、レポートと
-観測スナップショットのバイト数・ハッシュも確認します。ハッシュが一致していても、
+観測スナップショットのバイト数・ハッシュも確認します。主結果の観測 ID と Trace の記録を
+同じ順序で一対一に照合し、スナップショットごとに接続元、epoch、Player の購入ボタンを検査します。
+チェック状態と有効状態は同じ UI ツリーで読み、取引の有無とチェック状態の変化を照合します。
+ハッシュが一致していても、
 取引後の応答欠損が Trace で成功として記録されていれば試験は失敗します。
 
 試験では次のコマンドを自動で実行します。ハッシュは実行前に固定した値を渡します。
@@ -95,7 +99,7 @@ node tools/fixture-oracle.mjs <catalog> <catalog-sha256> <config> <config-sha256
 
 | 要件 | 独立した確認方法 |
 | --- | --- |
-| AT-FIX-001、002、005 | [入力試験](../tests/Gua.Playtest.Foundation.Tests/FixtureInputTests.cs) で right と forward の同時保持から連続40 tick を数えます。2D／3D とも壁への衝突、横2・前方4、許容差0.05をゲームの記録と Gua の座標で確認し、両入力を解除します。 |
+| AT-FIX-001、002、005 | [入力試験](../tests/Gua.Playtest.Foundation.Tests/FixtureInputTests.cs) で right と forward の同時保持から連続40 tick を数えます。2D／3D とも壁への衝突と両入力の解除を確認します。目標は横2・前方4です。軸ごとに、ゲームと目標、Gua と目標、ゲームと Gua の差をいずれも0.05以下に制限します。 |
 | AT-FIX-002 | 攻撃を2回送り、calm → angry → calm、同じ ID の敵の owner と登録の交換、gap、再購読、敵2体での one の TargetAmbiguous を確認します。 |
 | AT-ACTION-002 | 最初の攻撃は射程外です。入力の完了、空振り、前後の HP 100、ダメージを期待する Run の Failed / SuccessUnconfirmed を `miss.json` に残します。 |
 | AT-FIX-003、004 | 上の正常購入と2故障に加え、実 getter の失敗、[Planner の不許可 wait](../tests/Gua.Playtest.Foundation.Tests/PlannerGateTests.cs)、[capture・保存の失敗](../tests/Gua.Playtest.Foundation.Tests/GuaRunArtifactsTests.cs)、[cleanup の未確認](../tests/Gua.Playtest.Foundation.Tests/RunTests.cs) で発火と結果を個別に確認します。 |

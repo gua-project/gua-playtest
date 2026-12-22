@@ -26,9 +26,15 @@
 
 - `limit` が `1`、`1.0`、`1e0` の検索で同じ敵を検出し、成功条件と同時に成立した失敗条件を優先します。
   [RealBridgeTests](../tests/Gua.Playtest.Bridge.Tests/RealBridgeTests.cs) は検索打ち切りと完全検索も区別します。
+  ObservationRuntimeTests の `partial-*` は、敵3体のうち1体を取得した場合の `exists` と `any`、
+  2体を取得した場合の `one` の曖昧性を検査します。検索上限に達した状態で総数を確定させません。
 - [ExchangeContractsTests](../tests/Gua.Playtest.Contracts.Tests/ExchangeContractsTests.cs) では
   入力の引数と同名の条件フィールドを区別します。PlannerGateTests は小数を含む数値 enum の拒否と
   予約数0件を確認します。
+  `ActionDefinitionIntegersAreExactInFilesAndPlannerExchange` は、Gua の操作定義 v1／v2 と
+  文字列長の小数が整数に丸められて通過する誤りをファイルと Planner 交換の両方で検出します。
+  [NavigationPreparationTests](../tests/Gua.Playtest.Foundation.Tests/NavigationPreparationTests.cs) は同じ操作定義と
+  空間情報の整数を準備時にも検査し、不正な能力宣言を拒否することを確かめます。
 - ReplayTests の `PreflightRetainsClassifiedCauseAndCallerIdentity` は、ホストの事前確認と
   時計の種類の取得の両方で、実行前の失敗、取消の起因、終了コード、未送信を確認します。
 

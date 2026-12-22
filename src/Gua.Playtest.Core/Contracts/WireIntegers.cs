@@ -36,6 +36,24 @@ internal static class WireIntegers
         return negative ? -value : value;
     }
 
+    // Gua action-map epochs and revisions are not restricted to Playtest's
+    // safe integer range. Check integrality without rewriting their tokens.
+    internal static void CheckFields(JsonObject map, params string[] names)
+    {
+        foreach (var name in names)
+            if (map[name] is JsonValue value && value.GetValueKind() == JsonValueKind.Number)
+                Parts(value.ToJsonString());
+    }
+
+    internal static void CheckActionDefinitions(JsonObject definitions)
+    {
+        CheckFields(definitions, "schemaVersion", "sessionEpoch", "revision");
+        if (definitions["actions"] is JsonArray actions)
+            foreach (var item in actions.OfType<JsonObject>())
+                if (item["valueSchema"] is JsonObject schema)
+                    CheckFields(schema, "minLength", "maxLength");
+    }
+
     // Canonicalize only the contract's integer control fields on the decoded model.
     // Keep source bytes, hashes, opaque input arguments and typed Values intact.
     internal static void NormalizeControls(JsonObject document)
@@ -55,6 +73,7 @@ internal static class WireIntegers
                 if (document["remaining"] is JsonObject remaining) Normalize(remaining, "actions", "decisions", "durationMilliseconds");
                 if (document["observation"] is JsonObject observation && observation["sources"] is JsonArray sources)
                     foreach (var source in sources.OfType<JsonObject>()) Normalize(source, "sessionEpoch", "revision", "frameSequence");
+                if (document["actionDefinitions"] is JsonObject definitions) CheckActionDefinitions(definitions);
                 break;
             case "plannerDecision" when document["decision"] is JsonObject decision:
                 Normalize(decision, "timeoutMilliseconds", "durationMilliseconds");

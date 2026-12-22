@@ -64,9 +64,14 @@ public static class NavigationProfileValidation
         try
         {
             // Fixed-capacity UTF-8 writer refuses growth before allocating a full host copy.
-            ContractSchemas.Validate("game-input-actions.schema.json", BoundedContractJson.Encode(actions));
-            ContractSchemas.Validate("spatial-r1.schema.json", BoundedContractJson.Encode(provider));
-            if (provider["documentType"]?.GetValue<string>() != "provider") return "NavigationCapabilityUnavailable";
+            var map = BoundedContractJson.Encode(actions);
+            ContractSchemas.Validate("game-input-actions.schema.json", map);
+            WireIntegers.CheckActionDefinitions(map);
+            var spatial = BoundedContractJson.Encode(provider);
+            ContractSchemas.Validate("spatial-r1.schema.json", spatial);
+            if (spatial["documentType"]?.GetValue<string>() != "provider") return "NavigationCapabilityUnavailable";
+            WireIntegers.CheckFields(spatial, "spaceEpoch");
+            WireIntegers.CheckFields(spatial["limits"]!.AsObject(), "maxQueriesPerBatch", "maxHitsPerQuery");
             return "Valid";
         }
         catch (Exception e) when (e is ContractException or JsonException or ArgumentException or InvalidOperationException or OverflowException)

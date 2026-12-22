@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { verifyPurchase, verifyFiles, sha256 } from './fixture-oracle.mjs';
-import { checkOwnership, checkShopLimits, checkTraceQuality, checkTraceResult, checkTraceSnapshots,
+import { checkObservationLinks, checkOwnership, checkShopLimits, checkTraceQuality, checkTraceResult, checkTraceSnapshots,
   extractPurchase } from './verify-fixture-run.mjs';
 
 const catalogPath = new URL('../tests/fixtures/playtest/cases.json', import.meta.url);
@@ -50,6 +50,10 @@ test('trace verdict and postprocessing must confirm the independently saved resu
     { stepId, type: 'step.begin' }, { stepId, type, data }, { stepId, type: 'step.end', data: { outcome } }
   ]).map((e, i) => ({ ...e, sequence: i + 1 }));
   checkTraceResult(manifest, events, saved);
+  const late = [
+    { type: 'step.begin' }, { type: 'observation' }, { type: 'step.end', data: { outcome: 'passed' } }
+  ].map((e, i) => ({ ...e, stepId: 4, sequence: events.length + i + 1 }));
+  assert.throws(() => checkTraceResult(manifest, [...events, ...late], saved), /trace-order/);
   assert.throws(() => checkTraceResult({ primaryOutcome: 'passed' }, events, saved), /trace-result/);
   for (const mutate of [
     e => e[4].data.status = 'Passed', e => e[4].data.reason = 'ActionFailed',
@@ -75,6 +79,38 @@ test('every referenced snapshot must match its content address and descriptor', 
   assert.throws(() => check(file, Buffer.from('{}')), /trace-snapshot/);
   assert.throws(() => check({ ...file, sha256: 'f'.repeat(64) }, bytes), /trace-snapshot/);
   assert.throws(() => check({ ...file, fileName: '../another.json' }, bytes), /ambiguous-or-missing/);
+});
+test('shop observations bind ordered Before references, host, UI tree and purchase state', () => {
+  const click = { sourceId: 'shop', sessionEpoch: 3, nodeId: 'purchase' };
+  const observations = ['a','b','c','d'].map(c => ({ boundary: 'Before', observationId: c.repeat(32) }));
+  const events = observations.map(({ observationId }, i) => ({ type: 'observation', data: {
+    observationId, host: { sourceId: 'shop', sessionEpoch: '3' }, availability: 'Available',
+    continuity: 'snapshot', channel: 'gua', reason: 'fresh-read', blob: ['unchecked','enabled','checked','checked'][i]
+  } }));
+  const snapshots = new Map(['unchecked','enabled','checked'].map((blob, i) =>
+    [blob, { Availability: 0, Reads: [{ Availability: 0, Value: { type: 'bool', value: i > 0 },
+      Identity: { SourceId: 'shop', SessionEpoch: 3, Source: 'ui', RuntimeId: 'purchase', Profile: 'player',
+        Revision: i < 2 ? 1 : 2, FrameSequence: i < 2 ? 10 : 11 } }] }]));
+  const sample = [{ observations }, events, snapshots, click, true];
+  checkObservationLinks(...sample);
+  for (const [change, code] of [
+    [([p]) => p.observations.pop(), /observation-count/],
+    [([p]) => p.observations[0].boundary = 'After', /observation-link/],
+    [([p]) => p.observations.reverse(), /observation-link/],
+    [([p,e]) => { p.observations[1] = p.observations[0]; e[1].data.observationId = e[0].data.observationId; }, /observation-link/],
+    [([,e]) => e[0].data.host.sourceId = 'other', /observation-host/],
+    [([,e]) => e[1].data.host.sessionEpoch = '4', /observation-host/],
+    [([,,s]) => s.get('checked').Reads[0].Identity.SessionEpoch++, /observation-snapshot/],
+    [([,,s]) => s.get('checked').Reads[0].Identity.SourceId = 'other', /observation-snapshot/],
+    [([,,s]) => s.get('checked').Reads[0].Identity.Profile = 'debug', /observation-snapshot/],
+    [([,,s]) => s.get('enabled').Reads[0].Identity.Revision++, /observation-pair/],
+    [([,,s]) => s.get('enabled').Reads[0].Value.value = false, /observation-pair/],
+    [data => data[4] = false, /observation-goal/]
+  ]) {
+    const changed = structuredClone(sample);
+    change(changed);
+    assert.throws(() => checkObservationLinks(...changed), code);
+  }
 });
 function expectedRun(caseId = 'shop-response-lost', catalogHash = sha256(catalogBytes)) {
   return { schemaVersion: 1, buildId: 'synthetic-checker-test', variant: 'contractFake',
@@ -293,6 +329,12 @@ for (const [description, change, code] of [
   ['mismatched request', d => d[6][0].data.receipt.RequestId++, /trace-receipts/],
   ['different UI revision', d => d[6][0].data.receipt.Revision++, /trace-receipts/],
   ['different saved outcome origin', d => d[3].origin = 'Condition', /result/],
+  ['missing action event', d => d[4].events.shift(), /primary-events/],
+  ['duplicate action event', d => d[4].events.push(d[4].events[0]), /primary-events/],
+  ['wrong action event', d => d[4].events[0] = { ...d[4].events[0], origin: 'Condition' }, /primary-events/],
+  ['duplicate timeout event', d => d[4].events.push(d[4].events[1]), /primary-events/],
+  ['timeout in another phase', d => d[4].events[1].phase = 'Preparation', /primary-events/],
+  ['timeout attributed to Runner', d => d[4].events[1].origin = 'Runner', /primary-events/],
   ['click dispatch denied', d => d[5].details.click.dispatchBegan = false, /purchase-dispatch/],
   ['non-Host timeout', d => d[4].events.push({ reason: 'MaxDuration' }), /wrong-outcome/]
 ]) test('originals reject ' + description, () => {

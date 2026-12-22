@@ -72,6 +72,11 @@ targets. Other quantifiers evaluate the full available set.
 `ReadConditionBatch` binds the Runner's search to the identified profile, source
 and epoch. It uses one tree for standard UI reads and a common cursor poll
 otherwise. A valid untruncated search can yield zero matches within that profile.
+When the World query explicitly reports truncation, the condition batch keeps
+verified matches with collection availability `Truncated`. These matches may
+prove existence, an `any` witness or ambiguity. They cannot establish a total.
+Public reads discard them. Missing spatial metadata, stale identities and
+exhausted observation budgets provide no matches to either path.
 Hidden and nonexistent targets remain indistinguishable in public projections.
 Mixed readings require stable revisions for the relevant UI, World Object
 and Observe data. A confirmed match with a failing getter retains its getter

@@ -175,7 +175,7 @@ if (args is [var clickMode, var clickPid] && clickMode is "ui-click-host" or "ui
 }
 
 if (args is [var hostMode, var pidFile] && hostMode is "observation-host" or "observation-host-delayed" or "observation-host-capacity" or "observation-host-ambiguous"
-    or "observation-host-property-hold" or "observation-host-property-mismatch" or "observation-host-property-mixed")
+    or "observation-host-property-hold" or "observation-host-property-mismatch" or "observation-host-property-mixed" or "observation-host-partial")
 {
     File.WriteAllText(pidFile, Environment.ProcessId.ToString());
     using var runtime = new GuaRuntime();
@@ -192,12 +192,17 @@ if (args is [var hostMode, var pidFile] && hostMode is "observation-host" or "ob
         runtime.RegisterNode(new("other", "button", "Other", new(0, 20, 10, 10), Checked: false));
         runtime.EndFrame();
     }
-    if (hostMode == "observation-host-property-mixed")
+    if (hostMode is "observation-host-property-mixed" or "observation-host-partial")
     {
         runtime.EnableWorldObjectTreeAdapter();
         runtime.BeginWorldFrame("shop");
         runtime.RegisterWorldObject(new("enemy-a", "enemy", "A", GuaWorldSpace.World2D, new(1, 2)));
         runtime.RegisterWorldObject(new("enemy-b", "enemy", "B", GuaWorldSpace.World2D, new(3, 4)));
+        if (hostMode == "observation-host-partial")
+        {
+            runtime.RegisterWorldObject(new("anchor", "landmark", "Anchor", GuaWorldSpace.World2D, new(0, 0)));
+            runtime.RegisterWorldObject(new("enemy-c", "enemy", "C", GuaWorldSpace.World2D, new(5, 6)));
+        }
         runtime.EndWorldFrame();
     }
     using var inventoryOwner = hostMode.StartsWith("observation-host-property-", StringComparison.Ordinal)

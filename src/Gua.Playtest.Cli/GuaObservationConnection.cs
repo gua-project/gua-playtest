@@ -216,7 +216,11 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IRunObs
     {
         if (collection.Reads.Any(r => r.Reason == "value-type-changed"))
             return new(scope, false, [], unavailable: EvaluationCode.TypeMismatch);
-        if (collection.Reads.Any(r => r.Identity is null) || collection.Availability is ReadAvailability.Gap or ReadAvailability.Stale or ReadAvailability.Truncated)
+        // A bounded World query can prove matches even when more exist. A
+        // missing metadata record or an exhausted batch budget has no identities.
+        bool truncated = collection.Availability == ReadAvailability.Truncated;
+        if (collection.Reads.Any(r => r.Identity is null) || collection.Availability is ReadAvailability.Gap or ReadAvailability.Stale ||
+            truncated && (collection.Changes is null || collection.Reads.Count == 0))
             return new(scope, false, [], unavailable: collection.Availability switch
             {
                 ReadAvailability.Gap => EvaluationCode.Gap, ReadAvailability.Stale => EvaluationCode.Stale,
@@ -239,8 +243,8 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IRunObs
         });
         // A completed, identity-bound batch may contain a failed getter. The
         // matching set is still known. Do not replace its error with Truncated.
-        bool complete = collection.Availability == ReadAvailability.Available ||
-            collection.Changes is not null && collection.Reads.Count > 0;
+        bool complete = !truncated && (collection.Availability == ReadAvailability.Available ||
+            collection.Changes is not null && collection.Reads.Count > 0);
         return new(scope, complete, targets, continuous);
     }
 

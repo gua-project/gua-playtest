@@ -58,7 +58,11 @@ Validation checks decimal digits before converting time and count controls to
 runtime integers. For example, `100e0` is exactly 100 and `1e-99` is fractional.
 This applies to condition counts and durations, resource limits, Replay
 checkpoints, Object selector `limit`, Planner wait and input timing, and
-numeric input enums including `semanticValueType`. An invalid decision is consumed
+numeric input enums including `semanticValueType`. Gua action maps keep their
+own numeric ranges. The schema version, session epoch, revision and string
+length bounds must be exact integers. Navigation readiness also checks the
+provider's space epoch, query count and hit count limits before use.
+An invalid decision is consumed
 once and cannot authorize dispatch. Gua Recording step offsets are checked in
 standalone files, pinned references and the timed adapter. The decoded model
 may use a canonical integer spelling for controls. Original file bytes,

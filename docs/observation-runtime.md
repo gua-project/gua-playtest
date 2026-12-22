@@ -53,6 +53,9 @@ Reads support bool, integer, number, string and their lists and sets where the
 selected Gua region provides them. These commands have no trusted enum catalog
 input. For a UI or Object target search, grant a standard string `id` read on
 that exact selector. Only a confirmed complete search can establish zero.
+For a limited Object search, a returned match can prove `exists` or satisfy
+`any` even when Gua reports more matches. Two returned matches make `one`
+ambiguous. Counts, `all` and `none` require a complete search.
 
 Standard UI conditions share one tree. A mixed batch checks each source's
 revision through the observation boundary. A changed source contributes stale

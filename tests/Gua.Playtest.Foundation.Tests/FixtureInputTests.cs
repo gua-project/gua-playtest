@@ -238,6 +238,22 @@ public sealed partial class FixtureIntegrationTests
         finally { FixtureCase.Stop(process); }
     }
 
+    private static void AssertPosition(double expected, double game, double observed, double tolerance)
+    {
+        Assert.InRange(Math.Abs(expected - game), 0, tolerance);
+        Assert.InRange(Math.Abs(expected - observed), 0, tolerance);
+        Assert.InRange(Math.Abs(game - observed), 0, tolerance);
+    }
+
+    [Fact]
+    public void PositionToleranceCannotAccumulateAcrossTheGameAndObservation()
+    {
+        AssertPosition(2, 2.04, 2.03, 0.05);
+        Assert.Throws<Xunit.Sdk.InRangeException>(() => AssertPosition(2, 2.04, 2.08, 0.05));
+        Assert.Throws<Xunit.Sdk.InRangeException>(() => AssertPosition(4, 3.96, 3.92, 0.05));
+        Assert.Throws<Xunit.Sdk.InRangeException>(() => AssertPosition(2, 2.04, 1.96, 0.05));
+    }
+
     [WindowsFixture]
     public async Task Combined_input_meets_the_fixed_wall_and_tick_expectation_in_both_spaces()
     {
@@ -280,8 +296,7 @@ public sealed partial class FixtureIntegrationTests
                     var value = Assert.Single(observed[index].Reads);
                     Assert.Equal(ReadAvailability.Available, value.Availability);
                     double expected = definition["expected"]![key.ToLowerInvariant()]!.GetValue<double>();
-                    Assert.InRange(Math.Abs(expected - actual), 0, tolerance);
-                    Assert.InRange(Math.Abs(actual - value.Value!.Value.GetProperty("value").GetDouble()), 0, tolerance);
+                    AssertPosition(expected, actual, value.Value!.Value.GetProperty("value").GetDouble(), tolerance);
                 }
                 var controls = game.Facts().Where(f => f["kind"]!.GetValue<string>() == "input").ToArray();
                 Assert.Equal(4, controls.Length);

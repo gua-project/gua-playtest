@@ -86,8 +86,16 @@ export function extractPurchase(config, definition, facts, saved, primary, comma
     (receipts.length === 1 || receipts.length === 2 && receipts[1].State === 2) &&
     receipts.at(-1).State === click.state && receipts.at(-1).Succeeded === click.succeeded, 'trace-receipts');
   const confirmed = progress.completedSteps === 1;
-  const expired = primary.events.some(e => e.reason === 'WaitExpired' && e.origin === 'Host' && e.phase === 'Execution');
+  const causes = primary.events.filter(e => e.reason === saved.reason);
+  const deadlines = primary.events.filter(e => e.reason === 'WaitExpired');
+  // A missing timeout remains visible to the independent host-deadline check.
+  // Reject duplicates, conflicting causes and an expiry on a completed action.
+  requireFact(causes.length === 1 && equal(causes[0], primary.result.cause) &&
+    deadlines.length <= (confirmed ? 0 : 1) && deadlines.every(e => e.origin === 'Host' && e.phase === 'Execution'),
+  'primary-events');
+  const expired = deadlines.length === 1;
   requireFact(!primary.events.some(e => ['Cancelled','MaxDuration','ExecutionError','PreparationTimeout'].includes(e.reason)) &&
+    primary.events.length === 1 + deadlines.length &&
     progress.completedSteps === (confirmed ? 1 : 0) && confirmed === (receipts.length === 2) &&
     (!confirmed || click.reason === 'host-completed' && typeof click.succeeded === 'boolean' &&
       (click.succeeded ? click.guaErrorCode === 0 : Number.isInteger(click.guaErrorCode) && click.guaErrorCode !== 0)) &&
@@ -147,6 +155,9 @@ export function checkTraceResult(manifest, events, saved) {
   }
   const confirmation = step(primary, outcome);
   requireFact(confirmation.end < step(post, 'passed').begin, 'trace-order');
+  for (const event of events.filter(e => e.type === 'observation')) {
+    requireFact(step(event, 'passed').end < confirmation.begin, 'trace-order');
+  }
   for (const event of events.filter(e => e.type === 'runner.ui-replay')) {
     const receipt = step(event, event.data.receipt.Succeeded === false ? 'failed' : 'passed');
     requireFact(receipt.end < confirmation.begin, 'trace-order');
@@ -155,13 +166,56 @@ export function checkTraceResult(manifest, events, saved) {
 
 export function checkTraceSnapshots(events, files, prefix, load) {
   const referenced = new Set(events.filter(e => e.type === 'observation').map(e => e.data.blob));
+  const snapshots = new Map();
   requireFact(referenced.size > 0 && files.length === referenced.size + 2, 'trace-inventory');
   for (const path of referenced) {
     const digest = /^snapshots\/([0-9a-f]{64})\.json$/.exec(path)?.[1];
     requireFact(digest !== undefined, 'trace-snapshot');
     const file = single(files.filter(f => f.fileName === prefix + path));
-    requireFact(file.sha256 === digest && sha256(load(file)) === digest, 'trace-snapshot');
+    const bytes = load(file);
+    requireFact(file.sha256 === digest && sha256(bytes) === digest, 'trace-snapshot');
+    snapshots.set(path, JSON.parse(bytes));
   }
+  return snapshots;
+}
+
+export function checkObservationLinks(primary, events, snapshots, click, goalVerified) {
+  // This shop Replay captures one Player UI read per reference before
+  // confirmation. Identical content can share a blob, never an observation ID.
+  const observed = events.filter(e => e.type === 'observation');
+  const seen = new Set();
+  const reads = [];
+  requireFact(observed.length > 0 && observed.length % 2 === 0 &&
+    observed.length === primary.observations?.length, 'observation-count');
+  for (const [index, { data }] of observed.entries()) {
+    const reference = primary.observations[index];
+    const id = data.observationId;
+    requireFact(reference.boundary === 'Before' && typeof id === 'string' && /^[0-9a-f]{32}$/.test(id) &&
+      reference.observationId === id && !seen.has(id), 'observation-link');
+    seen.add(id);
+    requireFact(data.channel === 'gua' && data.continuity === 'snapshot' && data.reason === 'fresh-read' &&
+      data.host?.sourceId === click.sourceId && data.host.sessionEpoch === String(click.sessionEpoch), 'observation-host');
+    const snapshot = snapshots.get(data.blob);
+    const read = single(snapshot.Reads);
+    const identity = read.Identity;
+    requireFact(data.availability === 'Available' && snapshot.Availability === 0 && read.Availability === 0 &&
+      identity?.SourceId === click.sourceId && identity.SessionEpoch === click.sessionEpoch &&
+      identity.Profile === 'player' && identity.Source === 'ui' && identity.RuntimeId === click.nodeId &&
+      Number.isSafeInteger(identity.Revision) && Number.isSafeInteger(identity.FrameSequence) &&
+      read.Value?.type === 'bool' && typeof read.Value.value === 'boolean', 'observation-snapshot');
+    reads.push(read);
+  }
+  // One UI tree supplies the success (checked) and failure (disabled) reads.
+  // The first purchase starts unchecked and the transaction can occur only once.
+  let purchased = false;
+  for (let i = 0; i < reads.length; i += 2) {
+    const checked = reads[i], enabled = reads[i + 1];
+    requireFact(checked.Identity.Revision === enabled.Identity.Revision &&
+      checked.Identity.FrameSequence === enabled.Identity.FrameSequence &&
+      enabled.Value.value && (i > 0 || !checked.Value.value) && (!purchased || checked.Value.value), 'observation-pair');
+    purchased = checked.Value.value;
+  }
+  requireFact(purchased === goalVerified, 'observation-goal');
 }
 
 export function verifyOriginals(directory, catalogHash, configHash, ownershipHash) {
@@ -218,6 +272,13 @@ export function verifyOriginals(directory, catalogHash, configHash, ownershipHas
   const originalPlan = json(source + 'plan.json', details.planSha256);
   const recording = json(source + 'recording.json', details.recordingSha256);
   const scenario = json(source + 'scenario.json', details.scenarioSha256);
+  for (const [branch, field, expected] of [['success','state.checked',true],['failure','enabled',false]]) {
+    const condition = scenario.goal[branch];
+    requireFact(condition.kind === 'assertion' && condition.quantifier === 'one' && condition.operator === 'equals' &&
+      equal(condition.expected, { type: 'bool', value: expected }) && condition.read.region === 'standard' &&
+      condition.read.field === field && condition.read.target.source === 'ui' &&
+      condition.read.target.selector.id.value === 'purchase', 'purchase-goal');
+  }
   requireFact(run.runId === runId && completion.runId === runId && completion.postProcessing.length === 0 &&
     run.profile === 'player' && run.identity.buildId === config.buildId && input('plan').sha256 === details.planSha256 &&
     input('scenario').sourceSha256 === details.scenarioSha256 && run.identity.scenarioSha256 === details.scenarioSha256 &&
@@ -244,7 +305,8 @@ export function verifyOriginals(directory, catalogHash, configHash, ownershipHas
   requireFact(events.every((e, index) => e.traceId === manifest.traceId && e.sequence === index + 1) &&
     events.at(-1)?.sequence === manifest.lastSequence, 'trace-identity');
   checkTraceResult(manifest, events, saved);
-  checkTraceSnapshots(events, trace.additionalFiles, prefix, traceBytes);
+  const snapshots = checkTraceSnapshots(events, trace.additionalFiles, prefix, traceBytes);
+  checkObservationLinks(primary, events, snapshots, details.click, details.progress.goalVerified);
   const bundle = extractPurchase(config, definition, facts, saved, primary,
     { ...command, details: { ...details, planCompletionPolicy: plan.completion } },
     events.filter(e => e.type === 'runner.ui-replay'), ownership);

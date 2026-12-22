@@ -119,6 +119,29 @@ public sealed class NavigationPreparationTests
         NavigationSample sampleForAction() => Sample with { SampleId = "old-action-sample" };
     }
     [Theory]
+    [InlineData("schemaVersion")]
+    [InlineData("sessionEpoch")]
+    [InlineData("revision")]
+    [InlineData("spaceEpoch")]
+    [InlineData("maxQueriesPerBatch")]
+    [InlineData("maxHitsPerQuery")]
+    public async Task HostDefinitionCannotRoundFractionalIntegers(string field)
+    {
+        var p = await Policy(); var e = Evidence(p.Profile);
+        var target = field switch
+        {
+            "spaceEpoch" => e.SpatialProvider,
+            "maxQueriesPerBatch" or "maxHitsPerQuery" => e.SpatialProvider["limits"]!.AsObject(),
+            _ => e.ActionDefinitions
+        };
+        var number = target[field]!.ToJsonString();
+        target[field] = JsonNode.Parse(number + "e0");
+        Assert.Equal("Valid", NavigationProfileValidation.ValidateHostDefinitions(e.ActionDefinitions, e.SpatialProvider));
+        target[field] = JsonNode.Parse(number + ".000000000000000000000000000001");
+        Assert.Equal("NavigationCapabilityUnavailable", NavigationProfileValidation.ValidateHostDefinitions(e.ActionDefinitions, e.SpatialProvider));
+        Assert.Equal("NavigationCapabilityUnavailable", Check(p, e));
+    }
+    [Theory]
     [InlineData(false)] [InlineData(true)]
     public async Task OversizedHostDefinitionIsRefusedBeforeWholeCopies(bool provider)
     {

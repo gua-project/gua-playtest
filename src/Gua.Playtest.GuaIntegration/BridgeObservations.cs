@@ -195,7 +195,8 @@ public sealed class BridgeObservations : IDisposable
         => ReadBatchCore(reads, uiPoints: true);
 
     /// <summary>Runner-only condition queries. Empty means a complete zero-match search in
-    /// the bound profile, never a global absence claim. Public projections stay opaque.</summary>
+    /// the bound profile, never a global absence claim. A limited World query may
+    /// return verified matches with Truncated. Public projections stay opaque.</summary>
     public IReadOnlyList<BridgeReadCollection> ReadConditionBatch(IReadOnlyList<JsonObject> reads, BridgeSessionIdentity scope)
     {
         if (scope.Profile != ProfileName) throw new ArgumentException("ConditionProfileMismatch");
@@ -245,7 +246,7 @@ public sealed class BridgeObservations : IDisposable
         }
     }
 
-    private BridgeReadCollection ReadCore(JsonObject read, JsonElement changeTransport, ObservationBudget budget, bool completeSearch)
+    private BridgeReadCollection ReadCore(JsonObject read, JsonElement changeTransport, ObservationBudget budget, bool conditionRead)
     {
         lock (gate)
         {
@@ -272,6 +273,7 @@ public sealed class BridgeObservations : IDisposable
                 string source = read["target"]!["source"]!.GetValue<string>();
                 string region = read["region"]!.GetValue<string>();
                 var ids = new List<string>();
+                bool partialSearch = false;
                 JsonElement tree = default;
                 if (source == "ui")
                 {
@@ -288,7 +290,8 @@ public sealed class BridgeObservations : IDisposable
                     if (!result.Valid) return Failure(ReadAvailability.Unavailable, "target-unavailable");
                     if (result.SessionEpoch != before.SessionEpoch || result.Revision != before.WorldRevision)
                         return Failure(ReadAvailability.Stale, "stale-query");
-                    if (result.Spatial?.Truncated == true) return Failure(ReadAvailability.Truncated, "query-truncated");
+                    partialSearch = result.Spatial?.Truncated == true;
+                    if (partialSearch && !conditionRead) return Failure(ReadAvailability.Truncated, "query-truncated");
                     if ((selector.Limit is not null || selector.Near is not null) && result.Spatial is null)
                         return Failure(ReadAvailability.Truncated, "query-completeness-unconfirmed");
                     ids.AddRange(result.Matches.Select(m => m.Id));
@@ -320,8 +323,10 @@ public sealed class BridgeObservations : IDisposable
                 var entriesByKey = region is "observe" or "property" ? snapshot.GetProperty("entries").EnumerateArray()
                     .Select((e, i) => (e, i)).ToLookup(pair => (pair.e.GetProperty("source").GetString(),
                         pair.e.GetProperty("runtimeId").GetString(), pair.e.GetProperty("name").GetString())) : null;
-                var nodesById = region == "standard" && source != "world" ? tree.GetProperty(source == "ui" ? "nodes" : "objects")
+                var nodesById = (region == "standard" && source != "world" || partialSearch) ? tree.GetProperty(source == "ui" ? "nodes" : "objects")
                     .EnumerateArray().ToLookup(n => n.GetProperty("id").GetString()!, StringComparer.Ordinal) : null;
+                if (partialSearch && ids.Any(id => nodesById![id].Count() != 1))
+                    return Failure(ReadAvailability.Stale, "target-changed");
                 var reads = new List<BridgeRead>();
                 foreach (string id in ids)
                 {
@@ -370,7 +375,8 @@ public sealed class BridgeObservations : IDisposable
                 // Public queries keep hidden and nonexistent targets opaque.
                 // Only a trusted valid, untruncated query may finish with zero
                 // matches, after the same final revision checks as other reads.
-                if (reads.Count == 0 && !completeSearch) return Failure(ReadAvailability.Unavailable, "target-unavailable");
+                if (reads.Count == 0 && partialSearch) return Failure(ReadAvailability.Truncated, "query-truncated");
+                if (reads.Count == 0 && !conditionRead) return Failure(ReadAvailability.Unavailable, "target-unavailable");
                 var relevantChanges = new List<BridgeChange>();
                 if (region is "observe" or "property")
                 {
@@ -406,9 +412,11 @@ public sealed class BridgeObservations : IDisposable
                     finalSnapshot.GetProperty("uiRevision").GetUInt64() != after.Revision ||
                     finalSnapshot.GetProperty("worldRevision").GetUInt64() != after.WorldRevision)
                     return Failure(ReadAvailability.Stale, "changed-after-snapshot");
-                return new(DateTimeOffset.UtcNow, reads.All(r => r.Availability == ReadAvailability.Available)
-                    ? ReadAvailability.Available : reads.Any(r => r.Availability == ReadAvailability.Stale)
-                        ? ReadAvailability.Stale : ReadAvailability.Unavailable, reads.AsReadOnly(), relevantChanges.AsReadOnly());
+                var availability = reads.Any(r => r.Availability == ReadAvailability.Stale) ? ReadAvailability.Stale
+                    : partialSearch ? ReadAvailability.Truncated
+                    : reads.All(r => r.Availability == ReadAvailability.Available) ? ReadAvailability.Available
+                    : ReadAvailability.Unavailable;
+                return new(DateTimeOffset.UtcNow, availability, reads.AsReadOnly(), relevantChanges.AsReadOnly());
             }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException or JsonException or FormatException or OverflowException or System.Net.WebSockets.WebSocketException or OperationCanceledException)
             { return Failure(ReadAvailability.Unavailable, "observation-unconfirmed"); }

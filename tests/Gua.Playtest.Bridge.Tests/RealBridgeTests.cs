@@ -1096,6 +1096,13 @@ public sealed class RealBridgeTests
         if (limited) read["target"]!["selector"]!["limit"] = 1;
         var result = reader.Read(read); Assert.Equal(1, injected); Assert.Equal(ReadAvailability.Truncated, result.Availability);
         Assert.Equal("query-completeness-unconfirmed", Assert.Single(result.Reads).Reason); Assert.Null(Assert.Single(result.Reads).Value);
+        var scoped = Assert.Single(reader.ReadConditionBatch([read], reader.Identify()));
+        Assert.Equal(2, injected);
+        Assert.Equal(ReadAvailability.Truncated, scoped.Availability);
+        var missing = Assert.Single(scoped.Reads);
+        Assert.Equal("query-completeness-unconfirmed", missing.Reason);
+        Assert.Null(missing.Identity);
+        Assert.Null(missing.Value);
     }
 
     [Theory]
@@ -1108,16 +1115,33 @@ public sealed class RealBridgeTests
         runtime.RegisterWorldObject(new("anchor", "landmark", "Anchor", GuaWorldSpace.World2D, new(0, 0)));
         runtime.RegisterWorldObject(new("first", "enemy", "First", GuaWorldSpace.World2D, new(1, 0)));
         runtime.RegisterWorldObject(new("second", "enemy", "Second", GuaWorldSpace.World2D, new(2, 0)));
-        runtime.EndWorldFrame(); using var reader = Reader(Start(runtime)); var read = Read("object", "standard", "label", "string", "unused");
+        runtime.EndWorldFrame(); using var reader = Reader(Start(runtime), nodes: 4); var read = Read("object", "standard", "label", "string", "unused");
         read["target"]!["selector"] = new JsonObject { ["kind"] = new JsonObject { ["value"] = "enemy" },
             ["near"] = new JsonObject { ["relativeToObjectId"] = "anchor", ["maxDistance"] = 10 }, ["limit"] = JsonNode.Parse(one) };
         var truncated = reader.Read(read); Assert.Equal(ReadAvailability.Truncated, truncated.Availability);
         Assert.Null(Assert.Single(truncated.Reads).Value);
+        var scope = reader.Identify();
+        var limited = read.DeepClone().AsObject();
+        var partial = Assert.Single(reader.ReadConditionBatch([limited], scope));
+        Assert.Equal(ReadAvailability.Truncated, partial.Availability);
+        var match = Assert.Single(partial.Reads);
+        Assert.Equal(ReadAvailability.Available, match.Availability);
+        Assert.Equal("first", match.Identity!.RuntimeId);
+        Assert.Equal("First", match.Value!.Value.GetProperty("value").GetString());
         Assert.Equal(one, read["target"]!["selector"]!["limit"]!.ToJsonString());
         read["target"]!["selector"]!["limit"] = JsonNode.Parse(two);
         var complete = reader.Read(read); Assert.Equal(ReadAvailability.Available, complete.Availability);
         Assert.Equal(new[] { "first", "second" }, complete.Reads.Select(r => r.Identity!.RuntimeId));
         Assert.Equal(two, read["target"]!["selector"]!["limit"]!.ToJsonString());
+        // Five matches over three requests exceed even the trusted batch's four-node limit.
+        Assert.All(reader.ReadConditionBatch([limited, read, read], scope), item =>
+        {
+            Assert.Equal(ReadAvailability.Truncated, item.Availability);
+            var overflow = Assert.Single(item.Reads);
+            Assert.Equal("observation-limit", overflow.Reason);
+            Assert.Null(overflow.Identity);
+            Assert.Null(overflow.Value);
+        });
     }
 
     [Theory]
