@@ -235,6 +235,22 @@ public sealed class ReplayTests
             plan["recording"] = Ref("recording.json");
             File.WriteAllText(PlanPath, plan.ToJsonString());
         }
+        public void AddScenarioCheckpoint(bool recorded = false, bool timed = false)
+        {
+            var path = Path.Combine(Root, "scenario.json");
+            var scenario = JsonNode.Parse(File.ReadAllText(path))!;
+            var assertion = JsonNode.Parse(Assertion)!;
+            scenario["checkpoints"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "chest", ["name"] = "Chest", ["useForStagnation"] = true,
+                ["condition"] = timed ? new JsonObject { ["kind"] = "time", ["forMilliseconds"] = 100, ["condition"] = assertion } : assertion
+            });
+            File.WriteAllText(path, scenario.ToJsonString());
+            var plan = JsonNode.Parse(File.ReadAllText(PlanPath))!;
+            plan["scenario"] = Ref("scenario.json");
+            if (recorded) plan["timing"] = "recorded";
+            File.WriteAllText(PlanPath, plan.ToJsonString());
+        }
         private JsonObject Ref(string name) => new() { ["path"] = name, ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(Root, name)))) };
         public ValueTask<ResolvedReplay> Load() => ResolvedReplay.LoadAsync(PlanPath, [Root], new(10, 1000));
         public void Dispose() => Directory.Delete(Root, true);
@@ -247,10 +263,14 @@ public sealed class ReplayTests
         public Func<CancellationToken, ValueTask>? WaitForChange { get; set; }
         public ConditionObservationUnit? PointOverride { get; set; }
         public Func<ReplayObservation, ReplayObservation>? EnvelopeOverride { get; set; }
+        public Func<CheckpointObservation>? Scenario { get; set; }
         public Func<PreparedCondition, CancellationToken, ValueTask>? BeforeCheckpointCapture { get; set; }
         public int CheckpointCaptures;
         public ValueTask<RunObservation> CaptureAsync(CancellationToken token)
-        { OnCapture?.Invoke(); return ValueTask.FromResult(new RunObservation(clock.Elapsed, Unit(Goal), Unit(Failure))); }
+        {
+            OnCapture?.Invoke();
+            return ValueTask.FromResult(new RunObservation(clock.Elapsed, Unit(Goal), Unit(Failure)) { Checkpoints = Scenario?.Invoke() });
+        }
         public async ValueTask<ReplayObservation> CaptureAsync(PreparedCondition point, CancellationToken token)
         { CheckpointCaptures++; if (BeforeCheckpointCapture is { } wait) await wait(point, token); var unit = new ReplayObservation(await CaptureAsync(token), PointOverride ?? Unit(Checkpoint)); return EnvelopeOverride?.Invoke(unit) ?? unit; }
         public ValueTask WaitForChangeAsync(CancellationToken token)
@@ -920,6 +940,147 @@ public sealed class ReplayTests
         Assert.Equal([0, 1], playback.Order);
         Assert.Equal(1, result.Progress.CompletedCheckpoints);
         Assert.True(result.Progress.PlanCompleted);
+        var point = Assert.Single(result.Run.Checkpoints);
+        Assert.Equal(CheckpointStatus.NotEvaluated, point.Status);
+        Assert.True(point.MissingSamples > 0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScenarioCheckpointViolationSurvivesPlanInitialDecision(bool ready)
+    {
+        using var files = new Fixture(completion: "onGoal", initial: true);
+        files.AddScenarioCheckpoint();
+        var clock = new MonotonicClock();
+        var malformed = new ConditionObservationUnit([KeyValuePair.Create("$", new ConditionLeafObservation("scope", true,
+            [new ConditionTargetObservation("chest", """{"type":"bool","value":"bad"}""")], true))]);
+        var feed = new Feed(clock) { Scenario = () => new([new("chest", malformed)]) };
+        var playback = new Playback();
+        var outcome = await Run(await files.Load(), feed, playback, clock, initial: ready);
+        Assert.Equal(ResultStatus.Invalid, outcome.Run.Primary.Status);
+        Assert.Equal(new RunEvent(RunReason.ObservationContractViolation, ready ? RunPhase.Execution : RunPhase.Preparation,
+            RunOrigin.Contract), outcome.Run.Primary.Cause);
+        Assert.Single(outcome.Run.Events, item => item.Reason == RunReason.ObservationContractViolation);
+        Assert.Equal(!ready, outcome.Run.Events.Any(item => item.Reason == RunReason.GoalImpossible));
+        Assert.Equal(ready ? CheckpointStatus.Indeterminate : CheckpointStatus.NotEvaluated, Assert.Single(outcome.Run.Checkpoints).Status);
+        Assert.Equal(0, playback.Plays);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ScenarioCheckpointIsFrozenEvenWhenInitialGoalOrPreparationStopsPlayback(bool ready)
+    {
+        using var files = new Fixture(completion: "onGoal", initial: true);
+        files.AddScenarioCheckpoint();
+        var clock = new MonotonicClock();
+        var feed = new Feed(clock) { Scenario = () => new([new("chest", Unit(true), ["initial-state"])]) };
+        var playback = new Playback();
+        RunSnapshot? primary = null;
+        var outcome = await Run(await files.Load(), feed, playback, clock, initial: ready,
+            confirmPrimary: (snapshot, _) => { primary = snapshot; return ValueTask.FromResult(true); });
+        Assert.Equal(ready ? RunReason.GoalSatisfied : RunReason.GoalImpossible, outcome.Run.Primary.Cause.Reason);
+        Assert.Equal(0, playback.Plays);
+        Assert.Same(primary!.Checkpoints, outcome.Run.Checkpoints);
+        var point = Assert.Single(outcome.Run.Checkpoints);
+        Assert.Equal(ready ? CheckpointStatus.InitiallyReached : CheckpointStatus.NotEvaluated, point.Status);
+        Assert.Equal(0, point.ReachCount); Assert.Empty(point.Reaches);
+        if (ready)
+        {
+            Assert.Equal(TimeSpan.Zero, point.Initial!.RunElapsed);
+            Assert.Equal("initial-state", Assert.Single(point.Initial.TraceObservationIds));
+        }
+    }
+
+    [Fact]
+    public async Task ScenarioCheckpointAtAPlanBoundaryAndFinalGoalKeepsTwoIndependentReaches()
+    {
+        using var files = new Fixture(checkpoints: [1]);
+        files.AddScenarioCheckpoint();
+        var clock = new MonotonicClock();
+        var feed = new Feed(clock) { Goal = false };
+        var playback = new Playback();
+        feed.Scenario = () => new([new("chest", Unit(feed.Goal))]);
+        feed.EnvelopeOverride = point => point with
+        {
+            Run = point.Run with { Checkpoints = new([new("chest", Unit(true), ["plan-boundary"])]) }
+        };
+        feed.OnWait = () => { if (playback.Sends == 2) feed.Goal = true; };
+        var outcome = await Run(await files.Load(), feed, playback, clock);
+        Assert.Equal(ResultStatus.Passed, outcome.Run.Primary.Status);
+        Assert.Equal([0, 1], playback.Order);
+        Assert.Equal(1, outcome.Progress.CompletedCheckpoints);
+        Assert.Equal(2, outcome.Progress.CompletedSteps);
+        Assert.Collection(Assert.Single(outcome.Run.Checkpoints).Reaches,
+            first => { Assert.Equal(1, first.PreviousActionNumber); Assert.Equal("plan-boundary", Assert.Single(first.TraceObservationIds)); },
+            last => Assert.Equal(2, last.PreviousActionNumber));
+    }
+
+    private sealed class CheckpointTimer : IClock
+    {
+        public TimeSpan Elapsed { get; private set; }
+        public ValueTask DelayAsync(TimeSpan duration, CancellationToken token)
+        {
+            Assert.Equal(TimeSpan.FromMilliseconds(100), duration);
+            token.ThrowIfCancellationRequested();
+            Elapsed += duration;
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task ScenarioCheckpointWakesForHoldCompletionWhileReplayWaitsForGoalWithoutNotifications()
+    {
+        using var files = new Fixture(steps: 0);
+        files.AddScenarioCheckpoint(timed: true);
+        var clock = new CheckpointTimer();
+        var held = new ConditionObservationUnit([KeyValuePair.Create("$/condition", Unit(true).Leaves["$"])]);
+        var feed = new Feed(clock) { Scenario = () => new([new("chest", held)]) };
+        feed.OnCapture = () => feed.Goal = clock.Elapsed >= TimeSpan.FromMilliseconds(100);
+        var outcome = await Run(await files.Load(), feed, new Playback(), new MonotonicClock(), conditionClock: clock);
+        Assert.Equal(ResultStatus.Passed, outcome.Run.Primary.Status);
+        var point = Assert.Single(outcome.Run.Checkpoints);
+        Assert.False(point.InitiallyReached);
+        Assert.Equal(TimeSpan.FromMilliseconds(100), Assert.Single(point.Reaches).ConditionElapsed);
+        Assert.Equal(0, feed.CheckpointCaptures);
+    }
+
+    [Fact]
+    public async Task ScenarioCheckpointDuringRecordedHoldDoesNotChangeGuaScheduleOrAddPlanWaits()
+    {
+        using var files = new Fixture(gameInput: true);
+        files.SetOffsets(0, 120);
+        files.AddScenarioCheckpoint(recorded: true);
+        var replay = await files.Load();
+        var clock = new MonotonicClock();
+        var simulationAtSend = new List<double>();
+        var host = new SimulationHost();
+        host.OnSend = () => simulationAtSend.Add(host.SimulationMilliseconds);
+        var feed = new Feed(clock)
+        {
+            Scenario = () =>
+            {
+                bool held = host.Sends == 1;
+                // Let the scheduler check the press's send deadline before advancing the
+                // simulation. The Recording alone determines both dispatch offsets.
+                if (held && host.OrdinaryReceipts == 1) host.SimulationMilliseconds = 120;
+                return new([new("chest", Unit(held), ["while-held"])]);
+            }
+        };
+        var playback = new GuaTimedReplay(host, (_, _) => ReplayCheck.Approved,
+            new(1000, 100, 100, GuaSegmentClock.Simulation, false, false));
+        var outcome = await Run(replay, feed, playback, clock);
+        Assert.True(outcome.Run.Primary.Status == ResultStatus.Passed,
+            $"{outcome.Run.Primary}, sends={host.Sends}, playback={JsonSerializer.Serialize(playback.LastResult)}");
+        Assert.Equal(2, host.Sends); Assert.Equal(1, host.Begins); Assert.Equal(1, host.Ends);
+        Assert.Equal([0L, 120L], playback.LastResult!.Inputs.Select(input => input.ScheduledMilliseconds));
+        Assert.Equal([0d, 120d], simulationAtSend);
+        Assert.True(playback.LastResult.NeutralConfirmed);
+        Assert.Equal(0, feed.CheckpointCaptures); Assert.Equal(0, outcome.Progress.CompletedCheckpoints);
+        var reach = Assert.Single(Assert.Single(outcome.Run.Checkpoints).Reaches);
+        Assert.Equal(1, reach.PreviousActionNumber);
+        Assert.Equal("while-held", Assert.Single(reach.TraceObservationIds));
     }
 
     [Fact]

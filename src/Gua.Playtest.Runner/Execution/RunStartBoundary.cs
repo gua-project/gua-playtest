@@ -30,6 +30,7 @@ public sealed class RunStartCapture
         owner.ValidateStartTimes(capturedRealAt, initialObservation.CapturedAt);
         if (maxObservationAge is { } age && (age <= TimeSpan.Zero || age > TimeSpan.FromDays(1)))
             throw new ArgumentOutOfRangeException(nameof(maxObservationAge));
+        owner.ValidateCertifiedCheckpoints(initialObservation.Checkpoints, capturedRealAt);
         certified = true;
         return new(owner, capturedRealAt, initialObservation, synchronizationEvidence,
             maxObservationAge is { } maximumAge ? capturedRealAt + maximumAge : null);

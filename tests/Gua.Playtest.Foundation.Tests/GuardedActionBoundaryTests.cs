@@ -582,7 +582,7 @@ public sealed partial class GuaRunArtifactsTests
                 var prepared = new PreparedHost(new(run, clock.Elapsed, initial, "test"), clock, false);
                 var limits = new ResourceLimits(5000, 4, 2, 5000, 5000, 5000, 3000, 1000, 0, 100, 65536, 100, 1024,
                     8, 3, 1, 100000, 1024, 1024, 100000);
-                var driver = explore.ExecuteAsync(run, prepared, limits, capture.RunId, "Start", null, false,
+                var driver = explore.ExecuteAsync(run, prepared, limits, capture.RunId, "Start", null, new([], []), false,
                     new OwnedCleanup(), deadline.Token).AsTask();
                 await Task.WhenAny(accepted.Task, driver).WaitAsync(deadline.Token);
                 if (driver.IsCompleted) await driver;

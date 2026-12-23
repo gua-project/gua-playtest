@@ -11,6 +11,7 @@ using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Artifacts;
 using Gua.Playtest.Runner.Conditions;
 using Gua.Playtest.Runner.Execution;
+using Gua.Playtest.Runner.Exploration;
 using Gua.Playtest.Runner.Preparation;
 
 namespace Gua.Playtest.Cli;
@@ -84,10 +85,12 @@ internal static class ObservationRunCommand
             var success = scenario.Goal.Success is { } goal ? PreparedCondition.Create(goal, assertion) : null;
             var failure = scenario.Goal.Failure is { } fail ? PreparedCondition.Create(fail, assertion) : null;
             var precondition = scenario.Setup is null ? null : PreparedCondition.Create(scenario.Setup, assertion);
+            var progress = ProgressDefinitions.FromScenarioCheckpoints(scenario, assertion);
             var clock = new Clock();
             var run = new RunSession(new(Ms(limits.MaxDurationMilliseconds), Ms(limits.PrepareTimeoutMilliseconds), Ms(limits.CleanupTimeoutMilliseconds),
                 Ms(limits.PlannerTimeoutMilliseconds), Ms(limits.WaitTimeoutMilliseconds), Ms(limits.MaxSegmentMilliseconds),
-                limits.MaxActions, limits.MaxDecisions, limits.RecoveryDecisionLimit, checked((int)Math.Min(100000, limits.TraceMaxEvents))), clock, clock, success, failure);
+                limits.MaxActions, limits.MaxDecisions, limits.RecoveryDecisionLimit, checked((int)Math.Min(100000, limits.TraceMaxEvents))),
+                clock, clock, success, failure, scenarioProgress: progress);
             // The existing writer reserves a second file plus 64KiB for manifest/summaries.
             // Reduce, never raise the Environment's aggregate ceiling.
             int fileBytes = checked((int)Math.Min(16 * 1024 * 1024, (limits.TraceMaxBytes - 65536) / 2));
@@ -200,21 +203,24 @@ internal static class ObservationRunCommand
                         // and cannot append Before evidence once the primary snapshot begins.
                         lock (captureGate)
                         {
-                            if (capturesClosed || capturesDisabled) return;
+                            if (capturesClosed || capturesDisabled) return null;
+                            string? observation = null;
                             capturesDisabled = !CaptureWithoutPrimaryAuthority(() =>
                             {
                                 var step = artifacts.Trace.BeginStep(GuaTraceStepKind.Mark, "Observation capture");
                                 if (string.IsNullOrEmpty(step)) throw new InvalidOperationException("TraceCapacityReached");
-                                var observation = artifacts.Observe("capture-" + (++captureSequence).ToString(CultureInfo.InvariantCulture),
+                                observation = artifacts.Observe("capture-" + (++captureSequence).ToString(CultureInfo.InvariantCulture),
                                     ObservationBoundary.Before, step, "gua", "fresh-read", collection.Availability.ToString(),
                                     new(host.SourceId, host.Epoch), JsonSerializer.SerializeToElement(collection), "snapshot");
                                 if (string.IsNullOrEmpty(observation)) throw new InvalidOperationException("TraceCapacityReached");
                                 artifacts.Trace.EndStep(step, GuaTraceOutcome.Passed);
                             }, artifacts.MarkCaptureFailure);
+                            return capturesDisabled ? null : observation;
                         }
                     }, singleClick && !scriptedExplore, precondition, scriptedExplore, target.Network, target.Profile)
                 {
                     Timing = observationTiming,
+                    ScenarioCheckpoints = progress.Checkpoints,
                     Dispatch = artifacts.Dispatch,
                     CreateInput = presses is null ? null : source => presses.CreateOwner(source, store.RunId)
                 };
@@ -267,7 +273,7 @@ internal static class ObservationRunCommand
                 {
                     if (explore is not null)
                         return await explore.ExecuteAsync(session, prepared!, limits, store.RunId,
-                            scenario.Goal.Objective, scenario.GetPlannerCheckpoints(), success is not null, cleanup, token);
+                            scenario.Goal.Objective, scenario.GetPlannerCheckpoints(), progress, success is not null, cleanup, token);
                     if (presses is not null)
                         return await presses.ExecuteAsync(session, clock, connector.Connection!, prepared!.Feed, RecordInput, token, cancel);
                     if (sequence)
@@ -311,6 +317,7 @@ internal static class ObservationRunCommand
                     currentRestorable = prepared?.CurrentRestorable ?? false,
                     effectiveEnvironmentSha256 = runtimeHash,
                     driver = driverName, click = lastClick, inputs = input ? inputReceipts.Values.ToArray() : null, actions = run.Budget.Snapshot.Actions,
+                    checkpoints = CommandOutput.Checkpoints(outcome, redactor),
                     decisions = run.Budget.Snapshot.Decisions, plannerRequests = explore?.Requests ?? 0,
                     plannerDecision = explore?.DecisionReference,
                     pollsStarted = explore?.PollsStarted ?? 0, pollsCompleted = explore?.PollsCompleted ?? 0,

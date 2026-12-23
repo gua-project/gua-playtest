@@ -16,8 +16,14 @@ registers fallback input cleanup, and returns an `IReplayObservationFeed`. The o
 initial condition must be established in the same certified boundary unit. An arbitrary
 earlier snapshot cannot substitute for it. Replay never restores Trace snapshots.
 
-The feed captures success, failure and the requested checkpoint together at one trusted
-condition-clock boundary. Each checkpoint starts a fresh condition session when playback
+The feed captures success, failure, all [Scenario Checkpoints](scenario-checkpoints.md)
+and any requested Plan checkpoint at one trusted condition-clock boundary.
+`ResolvedReplay.ScenarioProgress` contains the retained Scenario conditions.
+Supply their private units in `RunObservation.Checkpoints` on both feed overloads.
+Their sessions span Running, including input holds. They add no Plan boundary,
+dispatch, timeout or change to scheduled input offsets.
+
+Each Plan checkpoint starts a fresh condition session when playback
 reaches it. Repeated boundaries run in file order. Each reached checkpoint receives fresh
 observation authority under its own timeout, WaitTimeout and the original Run deadline;
 it must settle before `onGoal` can pass. Boundary-zero authority is registered before

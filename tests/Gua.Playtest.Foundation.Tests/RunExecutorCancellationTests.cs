@@ -1,6 +1,7 @@
 using Gua.Playtest.Core;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Execution;
+using Gua.Playtest.Runner.Exploration;
 using Xunit;
 
 namespace Gua.Playtest.Foundation.Tests;
@@ -205,10 +206,26 @@ public sealed partial class RunTests
     }
 
     [Theory] [InlineData(false)] [InlineData(true)]
-    public async Task CompletedPreparationSurvivesBlockedTokenCancellation(bool certified)
+    [InlineData(true, true)]
+    [InlineData(true, false, true)] [InlineData(true, true, true)]
+    public async Task CompletedPreparationSurvivesBlockedTokenCancellation(bool certified, bool invalidCheckpoint = false,
+        bool slowCheckpoint = false)
     {
         var clock = new CancellationArbitrationClock();
-        var run = new RunSession(Limits(), clock, clock, failure: certified ? Condition() : null);
+        var progress = invalidCheckpoint ? CheckpointTests.Definitions("A") : null;
+        CheckpointObservation? points = invalidCheckpoint ? new([new("A", Unit("1"))]) : null;
+        if (slowCheckpoint)
+        {
+            // This comparison would exceed the entire one-second cleanup allowance.
+            var regex = CheckpointTests.SlowComparison();
+            progress = ProgressDefinitions.FromScenarioCheckpoints(new ScenarioDocument("collect", "v1", "Collect", new("Explore", null, null),
+                new(5000, 10, null), null) { Checkpoints = [new("slow", "Text", regex), new("A", "Other", regex)] }, new(1500, 100));
+            var value = CheckpointTests.SlowValue();
+            points = invalidCheckpoint ? new([new("slow", value), new("A", Unit())]) : new([new("slow", value)]);
+        }
+        var run = new RunSession(Limits(), clock, clock, failure: certified ? Condition() : null,
+            scenarioProgress: progress);
+        RunSnapshot? saved = null;
         using var caller = new CancellationTokenSource(); using var resume = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -222,9 +239,10 @@ public sealed partial class RunTests
             {
                 var capture = owner.ArmRunningBoundary();
                 var boundary = capture.Certify(capture.RequestId, clock.Elapsed,
-                    new(TimeSpan.Zero, Unit("false"), Unit()), "source/completed-preparation", true);
+                    new(TimeSpan.Zero, Unit("false"), Unit())
+                    { Checkpoints = points }, "source/completed-preparation", true);
                 Register(token); return ValueTask.FromResult(boundary);
-            }, Execute, caller.Token).AsTask()
+            }, Execute, caller.Token, (snapshot, _) => { saved = snapshot; return ValueTask.FromResult(true); }).AsTask()
             : RunExecutor.ExecuteAsync(run, clock, cleanup, (_, token) =>
                 { Register(token); return ValueTask.FromResult(false); }, Execute, caller.Token).AsTask();
         try
@@ -232,7 +250,16 @@ public sealed partial class RunTests
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
             var cancelling = RunBlockingFixture(caller.Cancel);
             var outcome = await executing.WaitAsync(TimeSpan.FromSeconds(1));
-            Assert.Equal(certified ? RunReason.FailureCondition : RunReason.ExecutionError, outcome.Primary.Cause.Reason);
+            Assert.Equal(invalidCheckpoint ? RunReason.ObservationContractViolation :
+                certified ? RunReason.FailureCondition : RunReason.ExecutionError, outcome.Primary.Cause.Reason);
+            if (certified)
+            {
+                Assert.Same(outcome.Checkpoints, saved!.Checkpoints);
+                Assert.Equal(slowCheckpoint ? 2 : invalidCheckpoint ? 1 : 0, outcome.Checkpoints.Count);
+                Assert.All(outcome.Checkpoints, point => Assert.Equal(CheckpointStatus.NotEvaluated, point.Status));
+                Assert.Contains(outcome.Events, item => item.Reason == RunReason.FailureCondition);
+                Assert.Null(run.RunningOrigin);
+            }
             Assert.Equal(RunPhase.Preparation, outcome.Primary.Cause.Phase);
             Assert.Contains(outcome.Events, item => item.Reason == RunReason.Cancelled);
             Assert.Equal(1, releases); Assert.False(executed); Assert.False(ended.Task.IsCompleted);

@@ -228,13 +228,37 @@ public sealed class BridgeObservations : IDisposable
     public IReadOnlyList<BridgeReadCollection> ReadConditionBatch(IReadOnlyList<JsonObject> reads, BridgeSessionIdentity scope)
     {
         if (scope.Profile != ProfileName) throw new ArgumentException("ConditionProfileMismatch");
-        bool uiPoints = reads.All(read => read["target"]?["source"]?.GetValue<string>() == "ui" &&
-            read["region"]?.GetValue<string>() == "standard");
-        return ReadBatchCore(reads, uiPoints, (scope.SourceId, scope.SessionEpoch));
+        if (reads.Count == 0 || reads.Count > maxNodes) throw new ArgumentOutOfRangeException(nameof(reads));
+        static bool Ui(JsonObject read) => read["target"]?["source"]?.GetValue<string>() == "ui" &&
+            read["region"]?.GetValue<string>() == "standard";
+        var bound = (scope.SourceId, scope.SessionEpoch);
+        var ui = reads.Where(Ui).ToArray();
+        if (ui.Length == 0 || ui.Length == reads.Count) return ReadBatchCore(reads, ui.Length != 0, bound);
+
+        // Cursor loss says nothing about a fresh standard UI tree. Read both
+        // groups under one connection lock and one aggregate observation limit.
+        // There is still exactly one poll for all history-dependent reads.
+        lock (gate)
+        {
+            var budget = new ObservationBudget(maxNodes, maxBytes);
+            try
+            {
+                budget.TakeNodes(reads.Count);
+                var points = ReadBatchCore(ui, true, bound, budget);
+                var cursor = ReadBatchCore(reads.Where(read => !Ui(read)).ToArray(), false, bound, budget);
+                int i = 0, j = 0;
+                return Array.AsReadOnly(reads.Select(read => Ui(read) ? points[i++] : cursor[j++]).ToArray());
+            }
+            catch (ObservationLimitException)
+            { return TruncatedBatch(reads); }
+        }
     }
 
+    private static IReadOnlyList<BridgeReadCollection> TruncatedBatch(IReadOnlyList<JsonObject> reads) =>
+        Array.AsReadOnly(reads.Select(_ => Failure(ReadAvailability.Truncated, "observation-limit")).ToArray());
+
     private IReadOnlyList<BridgeReadCollection> ReadBatchCore(IReadOnlyList<JsonObject> reads, bool uiPoints,
-        (string SourceId, ulong Epoch)? conditionScope = null)
+        (string SourceId, ulong Epoch)? conditionScope = null, ObservationBudget? shared = null)
     {
         lock (gate)
         {
@@ -248,29 +272,38 @@ public sealed class BridgeObservations : IDisposable
                     if (conditionScope is { } expected && expected != (snapshot.Identity.SourceId, snapshot.Identity.SessionEpoch))
                         throw new InvalidOperationException("UiConditionScopeChanged");
                     var points = snapshot.Collections;
-                    var pointBudget = new ObservationBudget(maxNodes, maxBytes);
-                    foreach (var point in points) pointBudget.TakeBytes(JsonSerializer.Serialize(point));
+                    var pointBudget = shared ?? new ObservationBudget(maxNodes, maxBytes);
+                    foreach (var point in points)
+                    {
+                        shared?.TakeNodes(Math.Max(0, point.Reads.Count - 1));
+                        pointBudget.TakeBytes(JsonSerializer.Serialize(point));
+                    }
                     return points;
                 }
                 if (subscription is null) Resubscribe();
                 if (conditionScope is { } bound && bound != (cursorSourceId, cursorEpoch))
                     throw new InvalidOperationException("ConditionScopeChanged");
                 var changes = ParseTransport(ObservationCallDiagnostics.Call("poll", subscription!.PollJson));
-                var budget = new ObservationBudget(maxNodes, maxBytes);
+                var budget = shared ?? new ObservationBudget(maxNodes, maxBytes);
                 var results = new List<BridgeReadCollection>();
                 foreach (var read in reads)
                 {
-                    budget.TakeNodes(1);
+                    if (shared is null) budget.TakeNodes(1);
                     var result = ReadCore(read, changes, budget, conditionScope.HasValue);
                     budget.TakeBytes(JsonSerializer.Serialize(result));
                     results.Add(result);
                 }
                 return results.AsReadOnly();
             }
-            catch (ObservationLimitException)
-            { return Array.AsReadOnly(reads.Select(_ => Failure(ReadAvailability.Truncated, "observation-limit")).ToArray()); }
+            catch (ObservationLimitException) when (shared is null)
+            { return TruncatedBatch(reads); }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException or JsonException or FormatException or OverflowException or System.Net.WebSockets.WebSocketException or OperationCanceledException)
-            { return Array.AsReadOnly(reads.Select(_ => Failure(ReadAvailability.Unavailable, "observation-unconfirmed")).ToArray()); }
+            {
+                var failures = reads.Select(_ => Failure(ReadAvailability.Unavailable, "observation-unconfirmed")).ToArray();
+                if (shared is not null)
+                    foreach (var failure in failures) shared.TakeBytes(JsonSerializer.Serialize(failure));
+                return Array.AsReadOnly(failures);
+            }
         }
     }
 

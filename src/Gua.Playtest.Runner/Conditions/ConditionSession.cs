@@ -126,19 +126,44 @@ public sealed class ConditionSession
             null, false, Earliest(new[] { wake, child.Next }));
     }
 
-    private static Sample Leaf(PreparedCondition.Node node, ConditionLeafObservation? observation)
+    // Check the immutable capture at certification without observing a clock,
+    // comparing values (in particular, running a regex), or starting a hold.
+    internal static bool HasObservationViolation(PreparedCondition condition, ConditionObservationUnit unit)
     {
-        if (observation is null) return Plain(EvaluationResult.Unknown(EvaluationCode.Missing));
+        return Visit(condition.Root);
+
+        bool Visit(PreparedCondition.Node node)
+        {
+            if (node.Kind is not ("assertion" or "targets")) return node.Children.Any(Visit);
+            if (unit.Leaves.GetValueOrDefault(node.Path) is not { } leaf) return false;
+            if (UnavailableOrInvalid(leaf) is { } result) return result.Error != EvaluationError.None;
+            if (node.Kind == "targets") return false;
+            if (node.Quantifier == "one" && leaf.Targets.Count > 1) return true;
+            return leaf.Targets.Any(target => target.ValueJson is { } wire
+                ? node.Comparison!.ValidateObservationJson(wire, target.Catalog) != EvaluationCode.None
+                : !IsUnavailable(target.Unavailable));
+        }
+    }
+
+    private static EvaluationResult? UnavailableOrInvalid(ConditionLeafObservation observation)
+    {
         if (string.IsNullOrWhiteSpace(observation.ScopeIdentity) || observation.Targets.Any(t => t is null || string.IsNullOrWhiteSpace(t.Identity) || t.ConflictingAvailability)
             || observation.Targets.Select(t => t.Identity).Distinct(StringComparer.Ordinal).Count() != observation.Targets.Count)
-            return Plain(EvaluationResult.Violation(EvaluationCode.InvalidObservation));
+            return EvaluationResult.Violation(EvaluationCode.InvalidObservation);
         if (observation.Unavailable is { } unavailable)
         {
             if (unavailable == EvaluationCode.TypeMismatch && observation.Targets.Count == 0)
-                return Plain(EvaluationResult.Violation(EvaluationCode.TypeMismatch));
-            if (!IsUnavailable(unavailable) || observation.Targets.Count != 0) return Plain(EvaluationResult.Violation(EvaluationCode.InvalidObservation));
-            return Plain(EvaluationResult.Unknown(unavailable));
+                return EvaluationResult.Violation(EvaluationCode.TypeMismatch);
+            if (!IsUnavailable(unavailable) || observation.Targets.Count != 0) return EvaluationResult.Violation(EvaluationCode.InvalidObservation);
+            return EvaluationResult.Unknown(unavailable);
         }
+        return null;
+    }
+
+    private static Sample Leaf(PreparedCondition.Node node, ConditionLeafObservation? observation)
+    {
+        if (observation is null) return Plain(EvaluationResult.Unknown(EvaluationCode.Missing));
+        if (UnavailableOrInvalid(observation) is { } unavailable) return Plain(unavailable);
         EvaluationResult result;
         string[] provingTargets = [];
         var count = observation.Targets.Count;

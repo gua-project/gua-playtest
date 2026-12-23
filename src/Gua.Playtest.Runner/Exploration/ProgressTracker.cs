@@ -11,12 +11,30 @@ namespace Gua.Playtest.Runner.Exploration;
 /// Call on the serialized owner, after whole approved work and its observation/release boundary.</summary>
 public sealed class ProgressTracker
 {
-    private sealed class MilestoneState(MilestoneDefinition definition, IClock clock, TimeSpan origin)
+    // Shared by private progress definitions and the Run's Scenario checkpoint monitor.
+    // Unavailable evidence breaks a timed hold in ConditionSession, but cannot arm a new reach.
+    internal sealed class MilestoneState(MilestoneDefinition definition, IClock clock, TimeSpan origin)
     {
         public readonly MilestoneDefinition Definition = definition;
-        public readonly ConditionSession Session = definition.Condition.Start(clock, origin);
-        public bool Reached, SeenFalse;
+        private readonly ConditionSession session = definition.Condition.Start(clock, origin);
+        private bool reached, seenFalse;
+
+        internal MilestoneSample Evaluate(ConditionObservationUnit? unit, TimeSpan at)
+        {
+            var evaluation = session.EvaluateAt(unit ?? Empty, at);
+            var value = evaluation.Evaluation;
+            if (unit is null || value.Error != EvaluationError.None) return new(evaluation, false, false);
+            if (value.Truth == TruthValue.False) seenFalse = true;
+            if (value.Truth != TruthValue.True || reached && !seenFalse) return new(evaluation, false, false);
+            // A first True without a known False is a baseline, never proven progress.
+            var improved = !reached && seenFalse;
+            reached = true;
+            seenFalse = false;
+            return new(evaluation, true, improved);
+        }
+        private static readonly ConditionObservationUnit Empty = new([]);
     }
+    internal readonly record struct MilestoneSample(ConditionEvaluation Condition, bool Arrived, bool Improved);
     private sealed class MetricState(MetricDefinition definition)
     {
         public readonly MetricDefinition Definition = definition;
@@ -24,6 +42,7 @@ public sealed class ProgressTracker
     }
     private sealed record Repetition(JsonObject Before, JsonObject Decision, JsonObject After);
     private readonly MilestoneState[] milestones;
+    private readonly CheckpointMonitor? checkpoints;
     private readonly MetricState[] metrics;
     private readonly long actionLimit, repeatLimit;
     private readonly int maxHistory, maxObservationBytes, maxObservationNodes;
@@ -39,6 +58,10 @@ public sealed class ProgressTracker
 
     public ProgressTracker(ProgressDefinitions definitions, ResourceLimits limits, IClock conditionClock,
         ProgressObservation initial)
+        : this(definitions, limits, conditionClock, initial, null) { }
+
+    internal ProgressTracker(ProgressDefinitions definitions, ResourceLimits limits, IClock conditionClock,
+        ProgressObservation initial, CheckpointMonitor? checkpoints)
     {
         if (limits.StagnationActionLimit <= 0 || limits.StagnationRepeatLimit <= 0 ||
             limits.StagnationActionLimit > 100000 || limits.StagnationRepeatLimit > 100000 ||
@@ -51,7 +74,12 @@ public sealed class ProgressTracker
         actionLimit = limits.StagnationActionLimit; repeatLimit = limits.StagnationRepeatLimit;
         maxHistory = 1000;
         maxObservationBytes = (int)limits.MaxObservationBytes; maxObservationNodes = (int)limits.MaxObservationNodes;
-        milestones = definitions.Milestones.Select(x => new MilestoneState(x, clock, initial.CapturedAt)).ToArray();
+        this.checkpoints = checkpoints;
+        // The same prepared Scenario is already sampled once per certified Run capture.
+        if (checkpoints is not null && definitions.Checkpoints.Count != 0 && !ReferenceEquals(definitions, checkpoints.Definitions))
+            throw new ArgumentException("ExploreHistoryCannotBeReplaced");
+        milestones = checkpoints is not null && definitions.Checkpoints.Count != 0 ? [] :
+            definitions.Milestones.Select(x => new MilestoneState(x, clock, initial.CapturedAt)).ToArray();
         metrics = definitions.Metrics.Select(x => new MetricState(x)).ToArray();
         Initial = Evaluate(initial, null, initial: true);
     }
@@ -76,25 +104,32 @@ public sealed class ProgressTracker
         if (observation.CapturedAt < lastCapture || observation.CapturedAt > clock.Elapsed)
             throw new ArgumentException("ProgressCaptureInvalid");
         lastCapture = observation.CapturedAt;
-        bool defined = milestones.Length + metrics.Length != 0, known = defined, improved = false, violation = false;
+        // Feed validation runs before the owner accepts this capture. At that stage
+        // only the separate ProgressObservation is current, never the preceding
+        // checkpoint verdict. Accepted checkpoints accumulate until the boundary.
+        bool defined = milestones.Length + metrics.Length != 0 || !sampleOnly && checkpoints?.ProgressDefined == true;
+        bool known = defined, improved = false, violation = false;
+        if (!sampleOnly && checkpoints is { ProgressDefined: true })
+        {
+            known &= checkpoints.ProgressKnown;
+            if (!initial)
+            {
+                var progress = checkpoints.TakeProgress();
+                improved = progress.Improved;
+                if (progress.Missing) { known = false; sinceProgress = 0; }
+            }
+        }
         NextEvaluationAt = null;
         foreach (var state in milestones)
         {
-            var unit = observation.Milestones.GetValueOrDefault(state.Definition.Id) ?? new ConditionObservationUnit([]);
-            var evaluation = state.Session.EvaluateAt(unit, observation.CapturedAt);
+            var sample = state.Evaluate(observation.Milestones.GetValueOrDefault(state.Definition.Id), observation.CapturedAt);
+            var evaluation = sample.Condition;
             if (evaluation.NextEvaluationAt is { } next && (!NextEvaluationAt.HasValue || next < NextEvaluationAt.Value))
                 NextEvaluationAt = next;
             var result = evaluation.Evaluation;
             violation |= result.Error != EvaluationError.None;
             known &= result.Error == EvaluationError.None && result.Truth != TruthValue.Unknown;
-            if (result.Error != EvaluationError.None || result.Truth == TruthValue.Unknown) continue;
-            if (result.Truth == TruthValue.False) state.SeenFalse = true;
-            if (result.Truth == TruthValue.True && !state.Reached)
-            {
-                improved |= !initial && state.SeenFalse;
-                // An initially true or first unknown-to-true milestone is a baseline, not proven forward motion.
-                state.Reached = true;
-            }
+            improved |= sample.Improved;
         }
         foreach (var state in metrics)
         {
@@ -135,7 +170,7 @@ public sealed class ProgressTracker
         }
         if (sampleOnly)
         {
-            if (!known) sinceProgress = 0;
+            if (defined && !known) sinceProgress = 0;
             if (current is null) { history.Clear(); situation = null; }
             return new(defined, known, improved, violation, Signal, Phase);
         }

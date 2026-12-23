@@ -53,10 +53,16 @@ public enum PostProcessingReason
 }
 public sealed record ExceptionEvidence(string Type, string? StackTrace);
 public sealed record PostProcessingIssue(PostProcessingReason Reason, ExceptionEvidence? Exception = null);
-public sealed record RunSnapshot(PrimaryResult Primary, IReadOnlyList<RunEvent> Events, IReadOnlyList<ExceptionEvidence> Exceptions);
+public sealed record RunSnapshot(PrimaryResult Primary, IReadOnlyList<RunEvent> Events, IReadOnlyList<ExceptionEvidence> Exceptions)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<CheckpointResult> Checkpoints { get; internal init; } = [];
+}
 public sealed record RunOutcome(PrimaryResult Primary, IReadOnlyList<RunEvent> Events,
     IReadOnlyList<PostProcessingIssue> PostProcessing, IReadOnlyList<ExceptionEvidence> Exceptions)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<CheckpointResult> Checkpoints { get; internal init; } = [];
     public bool PostProcessingComplete => PostProcessing.All(x => x.Reason == PostProcessingReason.Cancelled);
     public int ExitCode => Primary.Status == ResultStatus.Passed && !PostProcessingComplete ? 11 : Primary.ExitCode;
 }

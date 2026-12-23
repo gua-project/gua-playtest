@@ -35,6 +35,7 @@ public sealed class ReplayPlanRuntimeTests
     [InlineData("no-step", 0, 0, 1)]
     [InlineData("unapproved-initial", 2, 0, 0)]
     [InlineData("unapproved-point", 2, 0, 0)]
+    [InlineData("unapproved-scenario-point", 2, 0, 0)]
     [InlineData("unapproved-wait", 2, 0, 0)]
     [InlineData("unapproved-suffix", 2, 0, 0)]
     [InlineData("invalid-suffix-selector", 2, 0, 0)]
@@ -73,6 +74,14 @@ public sealed class ReplayPlanRuntimeTests
         constraints["allowedActionIds"] = mode == "role-focus" ? new JsonArray("click", "focus") : new JsonArray("click");
         scenario["setup"] = Condition("finish", false);
         scenario["goal"]!["success"] = Condition("start", true);
+        if (mode is "full" or "no-step" or "initially-owned" or "unapproved-scenario-point")
+            scenario["checkpoints"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "started", ["name"] = "Start", ["condition"] = Condition(mode == "unapproved-scenario-point" ? "other" : "start", true)
+            }, new JsonObject
+            {
+                ["id"] = "finished", ["name"] = "Finish", ["condition"] = Condition("finish", true)
+            });
         if (mode == "later-failure") scenario["goal"]!["failure"] = Condition("finish", true);
         environment["profile"] = "Player";
         environment["permissions"]!["actionIds"] = empty ? new JsonArray() : new JsonArray("click", "focus");
@@ -148,6 +157,8 @@ public sealed class ReplayPlanRuntimeTests
             {
                 if (mode == "invalid-suffix-selector")
                     Assert.Equal("ReplayLaneUnsupported", result.GetProperty("code").GetString());
+                if (mode == "unapproved-scenario-point")
+                    Assert.Equal("ObservationOnlyCapabilityUnavailable", result.GetProperty("code").GetString());
                 Assert.False(File.Exists(pid));
                 Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(plan)!, "trial-*"));
                 return default;
@@ -156,6 +167,24 @@ public sealed class ReplayPlanRuntimeTests
             var progress = details.GetProperty("progress");
             Assert.Equal(actions, progress.GetProperty("dispatchedSteps").GetInt32());
             Assert.Equal(points, progress.GetProperty("completedCheckpoints").GetInt32());
+            if (mode is "full" or "no-step" or "initially-owned")
+            {
+                var reached = details.GetProperty("checkpoints");
+                Assert.Equal(["started", "finished"], reached.EnumerateArray().Select(p => p.GetProperty("id").GetString()));
+                if (mode == "initially-owned") // Plan.initial refused this host before Running.
+                    Assert.All(reached.EnumerateArray(), point => Assert.Equal("NotEvaluated", point.GetProperty("status").GetString()));
+                else if (mode == "no-step")
+                {
+                    Assert.Equal("InitiallyReached", reached[0].GetProperty("status").GetString());
+                    Assert.Equal("NotReached", reached[1].GetProperty("status").GetString());
+                }
+                else
+                {
+                    Assert.All(reached.EnumerateArray(), point => Assert.Equal("Reached", point.GetProperty("status").GetString()));
+                    Assert.Equal([1, 2], reached.EnumerateArray().Select(p =>
+                        Assert.Single(p.GetProperty("reaches").EnumerateArray()).GetProperty("previousActionNumber").GetInt32()));
+                }
+            }
             Assert.Equal(actions switch { 0 => "", 1 => "start", _ => "start,finish" }, File.ReadAllText(pid));
             Assert.True(details.GetProperty("postProcessingComplete").GetBoolean());
             var directory = details.GetProperty("artifactDirectory").GetString()!;

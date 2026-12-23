@@ -7,7 +7,11 @@ namespace Gua.Playtest.Runner.Execution;
 
 /// <summary>Trusted capture time is the condition-clock boundary, not polling delivery time.
 /// Both tree maps must come from that boundary; continuity remains the provider's evidence obligation.</summary>
-public sealed record RunObservation(TimeSpan CapturedAt, ConditionObservationUnit Success, ConditionObservationUnit Failure);
+public sealed record RunObservation(TimeSpan CapturedAt, ConditionObservationUnit Success, ConditionObservationUnit Failure)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CheckpointObservation? Checkpoints { get; init; }
+}
 public interface IRunObservationFeed
 {
     /// <summary>Produce a new synchronized unit covering source state through this invocation.
@@ -63,7 +67,8 @@ public static class RunMonitor
             else
             {
                 ObservationEvaluationDiagnostics.Notify(captured, 0);
-                run.Evaluate(captured.Success, captured.CapturedAt, readyEvents, cancelled, failureUnit: captured.Failure);
+                run.Evaluate(captured.Success, captured.CapturedAt, readyEvents, cancelled,
+                    failureUnit: captured.Failure, checkpoints: captured.Checkpoints);
                 ObservationEvaluationDiagnostics.Notify(captured, 1);
             }
         }

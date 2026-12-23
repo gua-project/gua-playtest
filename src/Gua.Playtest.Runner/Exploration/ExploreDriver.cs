@@ -102,7 +102,7 @@ public static class ExploreDriver
                 initial.Progress.CapturedAt > run.AuthoritativeConditionClock.Elapsed)
                 throw new ArgumentException("ProgressCaptureInvalid");
             state = States.GetValue(run, _ => new(definitions, limits,
-                new ProgressTracker(definitions, limits, run.AuthoritativeConditionClock, initial.Progress)));
+                new ProgressTracker(definitions, limits, run.AuthoritativeConditionClock, initial.Progress, run.CheckpointMonitor)));
         }
         catch (ArgumentException exception) when (exception.Message == "ProgressCaptureInvalid")
         { throw new RunFailureException(new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract), exception); }
@@ -115,7 +115,8 @@ public static class ExploreDriver
             try { sample = tracker.ObserveSample(progress); }
             catch (ArgumentException exception) when (exception.Message == "ProgressCaptureInvalid")
             { throw new RunFailureException(new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract), exception); }
-            recordProgress?.Invoke(sample);
+            if (sample.Defined || run.CheckpointMonitor?.ProgressDefined != true)
+                recordProgress?.Invoke(sample);
             if (sample.ObservationViolation)
                 run.PostProviderException(new RunFailureException(new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract)));
         }, () => tracker.NextEvaluationAt) { Latest = initial };

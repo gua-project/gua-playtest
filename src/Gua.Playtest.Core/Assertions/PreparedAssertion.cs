@@ -84,8 +84,28 @@ public sealed class PreparedAssertion
     public EvaluationResult EvaluateJson(string observedValueJson, EnumCatalogSnapshot? observedCatalog = null)
     {
         ArgumentNullException.ThrowIfNull(observedValueJson);
-        try { return Evaluate(ContractDecoder.Decode(new UTF8Encoding(false, true).GetBytes(observedValueJson), ".json"), observedCatalog); }
+        try { return Evaluate(DecodeObservation(observedValueJson), observedCatalog); }
         catch (Exception ex) when (ValueReader.IsValueException(ex)) { return EvaluationResult.Violation(EvaluationCode.InvalidObservation); }
+    }
+
+    /// <summary>Check the original wire Value and host catalog without running a comparison.
+    /// None confirms only the observation contract, never a match.</summary>
+    public EvaluationCode ValidateObservationJson(string observedValueJson, EnumCatalogSnapshot? observedCatalog = null)
+    {
+        ArgumentNullException.ThrowIfNull(observedValueJson);
+        try { return ReadObservation(DecodeObservation(observedValueJson), observedCatalog, out _); }
+        catch (Exception ex) when (ValueReader.IsValueException(ex)) { return EvaluationCode.InvalidObservation; }
+    }
+
+    private static JsonObject DecodeObservation(string wire)
+        => ContractDecoder.Decode(new UTF8Encoding(false, true).GetBytes(wire), ".json");
+
+    private EvaluationCode ReadObservation(JsonObject observedValue, EnumCatalogSnapshot? observedCatalog, out AssertionValue actual)
+    {
+        actual = ValueReader.Read(observedValue, observedCatalog);
+        if (actual.Type != type) return EvaluationCode.TypeMismatch;
+        if (type.EnumType.Length != 0 && !catalog!.HasSameDefinition(observedCatalog, type.EnumType)) return EvaluationCode.EnumCatalogChanged;
+        return EvaluationCode.None;
     }
 
     /// <summary>Pass the original parsed wire Value and current approved host catalog; never round wire integers first.</summary>
@@ -94,10 +114,8 @@ public sealed class PreparedAssertion
         ArgumentNullException.ThrowIfNull(observedValue);
         try
         {
-            var actual = ValueReader.Read(observedValue, observedCatalog);
-            if (actual.Type != type) return EvaluationResult.Violation(EvaluationCode.TypeMismatch);
-            if (type.EnumType.Length != 0 && !catalog!.HasSameDefinition(observedCatalog, type.EnumType)) return EvaluationResult.Violation(EvaluationCode.EnumCatalogChanged);
-            return EvaluationResult.Known(Compare(actual));
+            var error = ReadObservation(observedValue, observedCatalog, out var actual);
+            return error == EvaluationCode.None ? EvaluationResult.Known(Compare(actual)) : EvaluationResult.Violation(error);
         }
         catch (RegexMatchTimeoutException) { return EvaluationResult.Unknown(EvaluationCode.RegexTimeout); }
         catch (Exception ex) when (ValueReader.IsValueException(ex)) { return EvaluationResult.Violation(EvaluationCode.InvalidObservation); }

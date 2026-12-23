@@ -28,7 +28,7 @@ public sealed class ReplayDriver
         // including an omitted onGoal plan; it must never be increased by composition.
         if ((scenario.Constraints.MaxActions != 0 && limits.MaxActions > scenario.Constraints.MaxActions) || limits.MaxDuration.TotalMilliseconds > scenario.Constraints.MaxDurationMilliseconds)
             throw new ArgumentException("ReplayLimitsMismatch");
-        var run = new RunSession(limits, realClock, conditionClock, replay.Success, replay.Failure, replay.Completion);
+        var run = new RunSession(limits, realClock, conditionClock, replay.Success, replay.Failure, replay.Completion, replay.ScenarioProgress);
         trialStore?.BindReplay(replay);
         IReplayObservationFeed? feed = null;
         RunSession.ApprovedOperation? active = null;

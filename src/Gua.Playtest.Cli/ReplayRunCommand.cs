@@ -147,20 +147,23 @@ internal static class ReplayRunCommand
                         // and cannot append Before evidence once the primary snapshot begins.
                         lock (captureGate)
                         {
-                            if (capturesClosed || capturesDisabled) return;
+                            if (capturesClosed || capturesDisabled) return null;
+                            string? observation = null;
                             capturesDisabled = !ObservationRunCommand.CaptureWithoutPrimaryAuthority(() =>
                             {
                                 var step = artifacts.Trace.BeginStep(GuaTraceStepKind.Mark, "Observation capture");
                                 if (string.IsNullOrEmpty(step)) throw new InvalidOperationException("TraceCapacityReached");
-                                var observation = artifacts.Observe("capture-" + (++captureSequence).ToString(CultureInfo.InvariantCulture),
+                                observation = artifacts.Observe("capture-" + (++captureSequence).ToString(CultureInfo.InvariantCulture),
                                     ObservationBoundary.Before, step, "gua", "fresh-read", collection.Availability.ToString(),
                                     new(host.SourceId, host.Epoch), JsonSerializer.SerializeToElement(collection), "snapshot");
                                 if (string.IsNullOrEmpty(observation)) throw new InvalidOperationException("TraceCapacityReached");
                                 artifacts.Trace.EndStep(step, GuaTraceOutcome.Passed);
                             }, artifacts.MarkCaptureFailure);
+                            return capturesDisabled ? null : observation;
                         }
                     }, replay.StepCount != 0, precondition, false, target.Network, target.Profile)
-                { Timing = observationTiming, ReplayInitial = replay.Initial, Dispatch = artifacts.Dispatch };
+                { Timing = observationTiming, ReplayInitial = replay.Initial, Dispatch = artifacts.Dispatch,
+                    ScenarioCheckpoints = replay.ScenarioProgress.Checkpoints };
             });
             var cleanup = new OwnedCleanup();
             cleanup.Register(CleanupStage.InputRelease, connector.Pending.ReleaseAsync);
@@ -216,6 +219,7 @@ internal static class ReplayRunCommand
                     phase = outcome.Run.Primary.Cause.Phase.ToString(), origin = outcome.Run.Primary.Cause.Origin.ToString(),
                     effectiveEnvironmentSha256 = runtimeHash, driver = driverName, click = lastClick,
                     progress = outcome.Progress, completion = plan.Completion, timing = replay.Timing,
+                    checkpoints = CommandOutput.Checkpoints(outcome.Run, redactor),
                     planSha256 = replay.PlanSha256, scenarioSha256 = replay.ScenarioSha256, recordingSha256 = replay.RecordingSha256,
                     trialId, trialState, acceptedAtStart = accepted, observationTiming = includeTimingDiagnostics ? observationTiming.Snapshot() : null,
                     lifecycleTiming = includeTimingDiagnostics ? lifecycleTiming?.Snapshot() : null,

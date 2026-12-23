@@ -2,6 +2,7 @@ using Gua.Playtest.Core;
 using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Conditions;
+using Gua.Playtest.Runner.Exploration;
 
 namespace Gua.Playtest.Runner.Execution;
 
@@ -55,7 +56,12 @@ public sealed class RunSession
             catch (Exception exception) { throw new ClockProviderException(exception); }
         }
     }
-    private sealed record CapturedUnit(ConditionObservationUnit? Success, TimeSpan At, ConditionObservationUnit? Failure);
+    private sealed record CapturedUnit(ConditionObservationUnit? Success, TimeSpan At, ConditionObservationUnit? Failure,
+        CheckpointObservation? Checkpoints);
+    internal CheckpointMonitor? CheckpointMonitor { get; }
+    private bool certifiedCheckpointViolation;
+    private TimeSpan conditionOrigin;
+    private IReadOnlyList<CheckpointResult> frozenCheckpoints = [];
     private readonly IClock realClock, conditionClock;
     private readonly IClock validatedRealClock, validatedConditionClock;
     private readonly PreparedCondition? success, failure;
@@ -188,14 +194,17 @@ public sealed class RunSession
     public bool ActionsClosing => State != ExecutionState.Running || executorClosing || callerCancellation.IsCancellationRequested || IsConfirmingWork || HasPendingTerminalEvidence || approvalsClosing || Budget.Exhaustion.HasValue;
     public RunSession(RunLimits limits, IClock realClock, IClock conditionClock,
         PreparedCondition? success = null, PreparedCondition? failure = null,
-        CompletionPolicy policy = CompletionPolicy.OnGoal)
+        CompletionPolicy policy = CompletionPolicy.OnGoal, ProgressDefinitions? scenarioProgress = null)
     {
         ArgumentNullException.ThrowIfNull(limits); ArgumentNullException.ThrowIfNull(realClock);
         ArgumentNullException.ThrowIfNull(conditionClock);
         if (!Enum.IsDefined(policy)) throw new ArgumentOutOfRangeException(nameof(policy));
-        Limits = limits; Budget = new(limits); this.realClock = realClock; this.conditionClock = conditionClock;
+        Limits = limits; this.realClock = realClock; this.conditionClock = conditionClock;
         validatedRealClock = new ValidatedClock(this, false); validatedConditionClock = new ValidatedClock(this, true);
         this.success = success; this.failure = failure; this.policy = policy;
+        if (scenarioProgress is { Checkpoints.Count: > 0 })
+            CheckpointMonitor = new(scenarioProgress, limits.MaxEvidenceItems);
+        Budget = new(limits, trackDispatchTimes: CheckpointMonitor is not null);
         lastReal = ReadReal();
         lastCondition = ReadCondition();
     }
@@ -336,7 +345,7 @@ public sealed class RunSession
         {
             Require(ExecutionState.Preparing);
             if (lastReal - preparationOrigin >= Limits.PreparationTimeout) throw FiniteOperation.DeadlineReached("PreparationDeadlineReached");
-            lastCapture = sharedConditionOrigin; successSession = preparedSuccess; failureSession = preparedFailure;
+            conditionOrigin = lastCapture = sharedConditionOrigin; successSession = preparedSuccess; failureSession = preparedFailure;
             RunningOrigin = lastReal; State = ExecutionState.Running;
         }
     }
@@ -382,11 +391,12 @@ public sealed class RunSession
             if (lastReal - preparationOrigin >= Limits.PreparationTimeout) throw FiniteOperation.DeadlineReached("PreparationDeadlineReached");
             if (boundary.ObservationExpiresRealAt is { } expires && lastReal > expires)
                 RejectStartObservation("RunningBoundaryObservationExpired");
-            lastCapture = boundary.InitialObservation.CapturedAt;
+            conditionOrigin = lastCapture = boundary.InitialObservation.CapturedAt;
             successSession = preparedSuccess; failureSession = preparedFailure;
             initialLifecycleFailure = boundary.InitialLifecycleFailure; boundary.Used = true;
             RunningOrigin = boundary.RealCapturedAt; State = ExecutionState.Running;
         }
+        RetainCertifiedInitialFacts(boundary.InitialObservation);
     }
     public PlannerPermit? RequestPlanner(bool recovering = false)
     {
@@ -413,7 +423,7 @@ public sealed class RunSession
     // BeginRunning has already validated this certificate's clocks and copied
     // immutable observation maps. Classify those ready data before cancellation
     // can win the bounded provider-validation/lifecycle stage. No provider calls.
-    internal void RetainCertifiedInitialFacts(RunObservation initial)
+    private void RetainCertifiedInitialFacts(RunObservation initial)
     {
         Require(ExecutionState.Running);
         var previous = certifiedConditionSnapshot.Value; certifiedConditionSnapshot.Value = lastCondition;
@@ -436,6 +446,45 @@ public sealed class RunSession
             var wakes = new[] { failed?.NextEvaluationAt, passed?.NextEvaluationAt }.Where(value => value.HasValue).ToArray();
             nextConditionEvaluationAt = wakes.Length == 0 ? null : wakes.Min();
         }
+        EvaluateCheckpoints(initial.Checkpoints, initial.CapturedAt, RunningOrigin!.Value, initial: true);
+    }
+    // Only validated capture units reach this point. Use the already sampled clock for all trees,
+    // and never execute a comparison or call a provider while holding the publication gate.
+    private void EvaluateCheckpoints(CheckpointObservation? observation, TimeSpan at, TimeSpan now, bool initial)
+    {
+        if (CheckpointMonitor is not { } monitor) return;
+        var realOrigin = RunningOrigin!.Value;
+        TimeSpan? captured = initial ? realOrigin : ReferenceEquals(realClock, conditionClock) ? at : observation?.RealCapturedAt;
+        if (observation?.RealCapturedAt is { } paired && paired != captured ||
+            captured is { } time && (time < (monitor.LastRealCapture ?? realOrigin) || time > now))
+        {
+            QueuePending(new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract));
+            return;
+        }
+        var previous = certifiedConditionSnapshot.Value;
+        certifiedConditionSnapshot.Value = at;
+        try
+        {
+            CheckpointMonitor.Capture capture;
+            lock (arbitrationGate)
+            {
+                if (AbandonedEvaluation || State != ExecutionState.Running) return;
+                capture = monitor.BeginCapture(captured, now, realOrigin, at - conditionOrigin, Budget.PreviousActionAt(captured), initial);
+            }
+            foreach (var sample in monitor.Evaluate(observation, validatedConditionClock, conditionOrigin, at))
+            {
+                lock (arbitrationGate)
+                {
+                    if (AbandonedEvaluation || State != ExecutionState.Running) return;
+                    monitor.Commit(capture, sample);
+                    var error = sample.Value.Condition.Evaluation.Error;
+                    if (error != EvaluationError.None)
+                        QueuePending(new(error == EvaluationError.InvalidConfiguration ? RunReason.InvalidContract :
+                            RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract));
+                }
+            }
+        }
+        finally { certifiedConditionSnapshot.Value = previous; }
     }
     internal IReadOnlyList<RunEvent> KnownInterruptedBoundaryEvents(RunStartBoundary boundary)
     {
@@ -508,6 +557,17 @@ public sealed class RunSession
             { RecordException(failure); retained.Add(failure.Cause with { Phase = RunPhase.Preparation }); }
         }
         return retained;
+    }
+    // The adapter can still reject the Plan or block before returning this certificate.
+    // Retain only violations. Interruption must not run comparisons in the cleanup budget.
+    internal void ValidateCertifiedCheckpoints(CheckpointObservation? observation, TimeSpan capturedRealAt)
+    {
+        if (CheckpointMonitor is not { } monitor || observation is null) return;
+        if (observation.RealCapturedAt is { } paired && paired != capturedRealAt ||
+            monitor.Definitions.Checkpoints.Any(definition => observation.Units.TryGetValue(definition.Id, out var unit) &&
+                ConditionSession.HasObservationViolation(definition.Condition, unit.Condition)))
+            lock (arbitrationGate)
+                if (State == ExecutionState.Preparing) certifiedCheckpointViolation = true;
     }
     /// <summary>Replay/approved non-Planner work. The complete segment reserves before any transport.</summary>
     public ApprovedOperation? ApproveOperation(int actionCount, TimeSpan observationWindow)
@@ -747,7 +807,8 @@ public sealed class RunSession
                 }
                 if (index == 0 && remaining <= segment.AfterFirstInput)
                     throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
-                Actions!.BeginDispatch(index);
+                // Reuse the last validated real clock. No provider may intervene after the schedule guard.
+                Actions!.BeginDispatch(index, owner.lastReal);
             }
         }
     }
@@ -755,11 +816,11 @@ public sealed class RunSession
     /// Null units are timer/cancel/budget cycles and never manufacture or reuse observations.</summary>
     public PrimaryResult? Evaluate(ConditionObservationUnit? unit = null, TimeSpan? capturedAt = null,
         IEnumerable<RunEvent>? candidates = null, bool cancelled = false, bool executionComplete = false,
-        ConditionObservationUnit? failureUnit = null)
+        ConditionObservationUnit? failureUnit = null, CheckpointObservation? checkpoints = null)
     {
         if (State is ExecutionState.Completing or ExecutionState.Finished) return Primary;
-        CapturedUnit[] units = unit is not null || failureUnit is not null
-            ? [new(unit, capturedAt ?? throw new ArgumentException("CaptureTimeRequired", nameof(capturedAt)), failureUnit)] : [];
+        CapturedUnit[] units = unit is not null || failureUnit is not null || checkpoints is not null
+            ? [new(unit, capturedAt ?? throw new ArgumentException("CaptureTimeRequired", nameof(capturedAt)), failureUnit, checkpoints)] : [];
         return EvaluateCore(units, candidates, cancelled, executionComplete);
     }
     internal PrimaryResult? EvaluateCapturedUnits(IReadOnlyList<RunObservation?> observations, IEnumerable<RunEvent> candidates, bool cancelled)
@@ -769,7 +830,7 @@ public sealed class RunSession
         {
             if (observation is null || observation.Success is null || observation.Failure is null)
                 invalid.Add(new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract));
-            else units.Add(new(observation.Success, observation.CapturedAt, observation.Failure));
+            else units.Add(new(observation.Success, observation.CapturedAt, observation.Failure, observation.Checkpoints));
         }
         return EvaluateCore(units, candidates.Concat(invalid), cancelled, false);
     }
@@ -940,6 +1001,7 @@ public sealed class RunSession
                         cycle.Add(new(RunReason.GoalImpossible, Phase, RunOrigin.Condition));
                     if (currentEvaluation.Value is { } frame) frame.Evidence = cycle.ToArray();
                 }
+                EvaluateCheckpoints(captured.Checkpoints, captured.At, now, initial: false);
             }
             if (now >= RunningOrigin!.Value + Limits.MaxDuration) cycle.Add(new(RunReason.MaxDuration, Phase, RunOrigin.Clock));
             foreach (var operation in operations.Where(x => x.IsOpen && now >= x.NextDeadline))
@@ -991,6 +1053,7 @@ public sealed class RunSession
     private void CollectLatchedInterruptions(List<RunEvent> cycle)
     {
         void Add(RunEvent cause) { if (!cycle.Contains(cause)) cycle.Add(cause); }
+        if (certifiedCheckpointViolation) Add(new(RunReason.ObservationContractViolation, Phase, RunOrigin.Contract));
         if (callerCancellation.IsCancellationRequested) Add(new(RunReason.Cancelled, Phase, RunOrigin.User));
         if (State == ExecutionState.Running && lastReal >= RunningOrigin!.Value + Limits.MaxDuration)
             Add(new(RunReason.MaxDuration, RunPhase.Execution, RunOrigin.Clock));
@@ -1016,6 +1079,7 @@ public sealed class RunSession
         if (chosen is not null)
         {
             frozenGoalVerified = goalVerified;
+            frozenCheckpoints = CheckpointMonitor?.Snapshot() ?? [];
             Primary = new(Status(chosen.Reason), chosen); State = ExecutionState.Completing;
             Budget.Settle(); foreach (var operation in operations) operation.CompleteAt(now);
         }
@@ -1055,7 +1119,8 @@ public sealed class RunSession
                 cycle.Add(new(RunReason.ObservationContractViolation, Phase, RunOrigin.Contract));
     }
     private static bool IsTrue(ConditionEvaluation? value) => value?.Evaluation.Error == EvaluationError.None && value.Evaluation.Truth == TruthValue.True;
-    public TimeSpan? NextConditionEvaluationAt => new[] { successSession, failureSession }.Any(x => x is not null) ? nextConditionEvaluationAt : null;
+    public TimeSpan? NextConditionEvaluationAt => CheckpointMonitor?.NextEvaluationAt is { } point &&
+        (nextConditionEvaluationAt is null || point < nextConditionEvaluationAt) ? point : nextConditionEvaluationAt;
     private TimeSpan? nextConditionEvaluationAt;
     internal void PostException(Exception exception)
         => PostEvidence(exception, null);
@@ -1217,12 +1282,14 @@ public sealed class RunSession
     internal RunOutcome Finish(IReadOnlyList<PostProcessingIssue> postProcessing)
     {
         Require(ExecutionState.Completing); State = ExecutionState.Finished;
-        return new(Primary!, Array.AsReadOnly(events.ToArray()), Array.AsReadOnly(postProcessing.ToArray()), Array.AsReadOnly(exceptions.ToArray()));
+        return new(Primary!, Array.AsReadOnly(events.ToArray()), Array.AsReadOnly(postProcessing.ToArray()), Array.AsReadOnly(exceptions.ToArray()))
+            { Checkpoints = frozenCheckpoints };
     }
     public RunSnapshot CapturePrimary()
     {
         Require(ExecutionState.Completing);
-        return new(Primary!, Array.AsReadOnly(events.ToArray()), Array.AsReadOnly(exceptions.ToArray()));
+        return new(Primary!, Array.AsReadOnly(events.ToArray()), Array.AsReadOnly(exceptions.ToArray()))
+            { Checkpoints = frozenCheckpoints };
     }
     private RunPhase Phase => State is ExecutionState.Created or ExecutionState.Preparing ? RunPhase.Preparation : RunPhase.Execution;
     private void Require(ExecutionState expected) { if (State != expected) throw new InvalidOperationException("RunStateInvalid"); }

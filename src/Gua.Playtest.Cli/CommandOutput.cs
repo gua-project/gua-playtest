@@ -1,10 +1,44 @@
 using System.Text.Json;
 using Gua.Playtest.Runner.Artifacts;
+using Gua.Playtest.Runner.Execution;
 
 namespace Gua.Playtest.Cli;
 
 internal static class CommandOutput
 {
+    // Local CLI projection only. No labels, raw Values, scoring expressions or Planner settings.
+    internal static IEnumerable<object> Checkpoints(RunOutcome outcome, PersistenceRedactor redactor)
+    {
+        object? Reach(CheckpointReach? item)
+        {
+            if (item is null) return null;
+            var ids = redactor.IsSensitiveField("traceObservationIds") ? [] :
+                item.TraceObservationIds.Where(id => redactor.Redact(id) == id).ToArray();
+            return new
+            {
+                runMilliseconds = item.RunElapsed.TotalMilliseconds,
+                conditionMilliseconds = item.ConditionElapsed.TotalMilliseconds,
+                item.UsesConfirmationTime, item.ObservationNumber, item.PreviousActionNumber, item.ActionReferenceIncomplete,
+                traceObservationIds = ids, traceReferencesIncomplete = item.TraceReferencesIncomplete || ids.Length != item.TraceObservationIds.Count
+            };
+        }
+        return outcome.Checkpoints.Select(point => new
+        {
+            id = !redactor.IsSensitiveField("id") && redactor.Redact(point.Id) == point.Id ? point.Id : null,
+            status = point.Status.ToString(), point.InitiallyReached, initial = Reach(point.Initial),
+            firstConfirmedMilliseconds = point.FirstConfirmedAt?.TotalMilliseconds,
+            lastConfirmedMilliseconds = point.LastConfirmedAt?.TotalMilliseconds,
+            point.ReachCount, reaches = point.Reaches.Select(Reach), point.HistoryTruncated, point.OmittedReaches,
+            point.MissingSamples, point.UnknownSamples, lastUnknownCode = point.LastUnknownCode?.ToString(), point.HadGap,
+            point.LossHistoryTruncated, point.OmittedLosses,
+            losses = point.Losses.Select(loss => new
+            {
+                runMilliseconds = loss.RunElapsed.TotalMilliseconds, conditionMilliseconds = loss.ConditionElapsed.TotalMilliseconds,
+                loss.UsesConfirmationTime, loss.ObservationNumber, loss.Missing, loss.Gap, unknownCode = loss.UnknownCode?.ToString()
+            })
+        });
+    }
+
     internal static string Serialize(string status, string code, object? details = null)
         => JsonSerializer.Serialize(new { status, code, details }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
     internal static string PolicyFailureDocument(PersistenceRedactor redactor)
