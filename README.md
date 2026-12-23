@@ -11,6 +11,8 @@
 
 C#/.NET 10 のゲーム外 Playtest 基盤。五つのプロジェクトで文書検証、ゲームの起動・接続、シナリオ実行と結果保存を扱う。
 
+[Scenario の表示情報と Checkpoint](docs/scenario-checkpoints.md) では、宝箱を任意の順に回収する例で、レビュー用の説明、Planner に渡す目的、合否条件の書き分けを紹介する。
+
 Windowsの明示的な固定1クリックと公式Recording保存は [click-run](docs/single-ui-runtime.md)、読取専用実行は [observe-run](docs/observation-runtime.md) を参照する。
 保存済みの UI 操作列を再生し、初期条件・途中の検証点・Goal を確認するには [replay / replay-run](docs/replay-runtime.md) を参照する。
 Player の公開 UI を使う台本型 Planner／ExploreDriver 接続は [scripted-explore-run](docs/scripted-explore-runtime.md) を参照する。外部 LLM や一般探索戦略は使わない。

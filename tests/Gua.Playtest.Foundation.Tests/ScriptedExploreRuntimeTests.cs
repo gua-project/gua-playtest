@@ -92,6 +92,20 @@ public sealed class ScriptedExploreRuntimeTests
             read["target"]!["selector"] = new JsonObject { ["role"] = new JsonObject { ["value"] = "button", ["match"] = "regex" } };
             scenario["goal"]!["success"]!["read"] = read.DeepClone(); environment["permissions"]!["reads"]!.AsArray()[0] = read.DeepClone();
         }
+        if (mode is "objective-only" or "roundtrip")
+        {
+            scenario["name"] = "宝箱回収テスト";
+            scenario["description"] = "REVIEW_SCENARIO\n一回だけクリック";
+            scenario["goal"]!["name"] = "宝箱を開く";
+            scenario["goal"]!["description"] = "<b>REVIEW_GOAL</b>";
+            var optional = scenario["goal"]!["success"]!.DeepClone();
+            optional["expected"]!["value"] = mode == "objective-only";
+            scenario["checkpoints"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "chest", ["name"] = "宝箱", ["description"] = "REVIEW_CHECKPOINT",
+                ["condition"] = optional, ["exposeToPlanner"] = true
+            });
+        }
         if (mode == "objective-only") scenario["goal"]!.AsObject().Remove("success");
         if (mode == "condition-roundtrip")
         {
@@ -160,6 +174,7 @@ public sealed class ScriptedExploreRuntimeTests
         { Assert.Contains("ScriptedExplorePublicUiRequired", output.ToString()); Assert.False(File.Exists(pid)); return; }
         using var result = JsonDocument.Parse(output.ToString()); var details = result.RootElement.GetProperty("details");
         Assert.Equal("scripted-ui-explore", details.GetProperty("driver").GetString());
+        Assert.DoesNotContain("REVIEW_", output.ToString());
         if (mode == "objective-only")
         {
             Assert.Equal("Unverified", result.RootElement.GetProperty("status").GetString());

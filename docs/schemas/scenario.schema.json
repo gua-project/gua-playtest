@@ -21,7 +21,18 @@
     "name": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 4096
+      "maxLength": 4096,
+      "description": "Required Scenario title for local review."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "[^\\s\\uFEFF]",
+      "not": {
+        "pattern": "[\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+      },
+      "description": "Local review text only. Use LF for line breaks. No HTML interpretation."
     },
     "goal": {
       "type": "object",
@@ -30,7 +41,28 @@
         "objective": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 4096
+          "maxLength": 4096,
+          "description": "Planner objective. Never used as a fallback display name."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "[^\\s\\uFEFF]",
+          "not": {
+            "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+          },
+          "description": "Local Goal title. Defaults to 最終目標."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "[^\\s\\uFEFF]",
+          "not": {
+            "pattern": "[\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+          },
+          "description": "Local review text only. Use LF for line breaks. No HTML interpretation."
         },
         "success": {
           "$ref": "common.schema.json#/$defs/condition"
@@ -42,6 +74,65 @@
       "required": [
         "objective"
       ]
+    },
+    "checkpoints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "not": {
+              "pattern": "[^A-Za-z0-9._-]"
+            },
+            "description": "Stable, case-sensitive ID unique within this Scenario. Do not use a display name as the ID."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "[^\\s\\uFEFF]",
+            "not": {
+              "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+            },
+            "description": "Single-line checkpoint label."
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "pattern": "[^\\s\\uFEFF]",
+            "not": {
+              "pattern": "[\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+            },
+            "description": "Local review text only. Use LF for line breaks. No HTML interpretation."
+          },
+          "condition": {
+            "$ref": "common.schema.json#/$defs/condition",
+            "description": "Use the existing condition language. Required outcomes belong in goal.success."
+          },
+          "exposeToPlanner": {
+            "type": "boolean",
+            "default": false,
+            "description": "Share only this id and name with the Planner. Grants no read or Cloud access."
+          },
+          "useForStagnation": {
+            "type": "boolean",
+            "default": false,
+            "description": "Select this milestone for stagnation detection independently of Planner visibility."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "condition"
+        ]
+      },
+      "minItems": 0,
+      "maxItems": 100,
+      "description": "Optional intermediate conditions in display order only. No enforced route, waits or verdicts."
     },
     "setup": {
       "$ref": "common.schema.json#/$defs/condition"

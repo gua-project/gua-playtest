@@ -78,6 +78,18 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
             pendingTurnEvents.Clear(); pendingBytes = 0;
             var projected = JsonNode.Parse(ContractJson.Serialize(input)) ?? throw new ProtocolException();
             RedactInput(projected);
+            // A redactor may suppress a whole string. Never publish a changed ID or an unusable label.
+            if (projected["checkpoints"] is JsonArray labels)
+            {
+                for (int i = labels.Count - 1; i >= 0; i--)
+                {
+                    var label = labels[i]!;
+                    if (label["id"]?.GetValue<string>() != input.Checkpoints![i].Id ||
+                        !ScenarioReview.IsValidLabel(label["name"]?.GetValue<string>()))
+                        labels.RemoveAt(i);
+                }
+                if (labels.Count == 0) projected.AsObject().Remove("checkpoints");
+            }
             var publicInput = projected.ToJsonString();
             // Observation/game text is data in a user message, never developer/system instructions.
             if (threadId is null)

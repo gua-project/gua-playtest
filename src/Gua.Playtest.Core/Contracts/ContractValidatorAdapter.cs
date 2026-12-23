@@ -13,6 +13,7 @@ public sealed class ContractValidatorAdapter : IStaticValidator
     public async ValueTask<ValidationResult> ValidateAsync(string document, CancellationToken cancellationToken)
     {
         var result = await validator.ValidateFileAsync(document, cancellationToken);
-        return new(result.IsValid ? ValidationStatus.Valid : result.Code == "Interrupted" ? ValidationStatus.Interrupted : ValidationStatus.Invalid, result.Code);
+        return new(result.IsValid ? ValidationStatus.Valid : result.Code == "Interrupted" ? ValidationStatus.Interrupted : ValidationStatus.Invalid, result.Code)
+        { Pointer = result.Pointer };
     }
 }

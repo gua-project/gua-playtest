@@ -24,6 +24,7 @@ public sealed record DashboardRun(string Key, string RunId, string? ScenarioId, 
     string? ScenarioSha256, string? BuildId, string? EnvironmentSha256, DateTimeOffset? StartedAt,
     string State, ResultDocument? Result, IReadOnlyList<DashboardDetail> Details)
 {
+    public ScenarioReview? Review { get; init; }
     // Fixed-width decimal string preserves .NET 100 ns precision through JavaScript JSON.
     public string? StartedOrder => StartedAt?.UtcTicks.ToString("D19", System.Globalization.CultureInfo.InvariantCulture);
 }
@@ -95,7 +96,7 @@ public sealed class DashboardIndex
                 var file = report.Files.Values.Single(x => x.Sha256 == entry.File.Sha256 &&
                     x.CopyJson()["scenarioId"]?.GetValue<string>() == entry.ScenarioId);
                 scenarios.Add(new(entry.ScenarioId, entry.DefinitionVersion, entry.File.Sha256,
-                    file.CopyJson()["name"]!.GetValue<string>()));
+                    ScenarioReview.ScenarioNameOrDefault(file.CopyJson()["name"]!.GetValue<string>())));
             }
         }
         catch (OperationCanceledException) { throw; }
@@ -179,6 +180,7 @@ public sealed class DashboardIndex
     {
         var runId = Path.GetFileName(directory);
         RunIdentity? identity = null; string? scenarioId = null; DateTimeOffset? started = null;
+        ScenarioReview? review = null;
         var metadataState = "Ready";
         try
         {
@@ -230,6 +232,10 @@ public sealed class DashboardIndex
                         }
                         if (identity is not null && (scenarioId != identity.ScenarioId ||
                             Text(copy, "definitionVersion") != identity.DefinitionVersion)) throw new InvalidDataException();
+                        // Review the hash-checked, sanitized Run copy, never today's registry or the Planner objective.
+                        if (identity is not null && includeDetails && copy.TryGetProperty("goal", out var goal))
+                            review = ScenarioReview.Create(Text(copy, "name"), Text(copy, "description"),
+                                Text(goal, "name"), Text(goal, "description"));
                     }
                 }
                 if (identity is not null && scenarioCopyHash is null) throw new InvalidDataException();
@@ -244,6 +250,9 @@ public sealed class DashboardIndex
                 if (!validation.IsValid || validation.Document is not RunDocument wire) throw new InvalidDataException();
                 CheckValidationAuthority(validation, token);
                 identity = wire.Identity; started = wire.StartedAt;
+                if (includeDetails)
+                    review = validation.Files.Values.First(file => file.Sha256 == wire.Scenario.Sha256)
+                        .CopyJson().Deserialize<ScenarioDocument>(Json)!.GetReview();
             }
             else throw new InvalidDataException();
         }
@@ -272,7 +281,8 @@ public sealed class DashboardIndex
         if (metadataState == "RunUnreadable") { identity = null; scenarioId = null; state = "RunUnreadable"; }
         var displayedRunId = result?.RunId ?? (metadataState == "Ready" ? runId : "Unknown-" + key);
         return new(key, displayedRunId, identity?.ScenarioId ?? scenarioId, identity?.DefinitionVersion, identity?.ScenarioSha256,
-            identity?.BuildId, identity?.EnvironmentSha256, started, state, result, details);
+            identity?.BuildId, identity?.EnvironmentSha256, started, state, result, details)
+            { Review = identity is null ? null : review };
     }
 
     private IReadOnlyList<DashboardDetail> ReadDetails(string directory, string key, ResultDocument? result, CancellationToken token,
