@@ -50,7 +50,11 @@ public enum CheckpointStatus { NotEvaluated, Indeterminate, NotReached, Initiall
 /// RunElapsed is the owner confirmation time.</summary>
 public sealed record CheckpointReach(TimeSpan RunElapsed, TimeSpan ConditionElapsed, bool UsesConfirmationTime,
     long ObservationNumber, long? PreviousActionNumber, IReadOnlyList<string> TraceObservationIds,
-    bool TraceReferencesIncomplete);
+    bool TraceReferencesIncomplete)
+{
+    /// <summary>The previous attempt could not be identified at the source capture time.</summary>
+    public bool ActionReferenceIncomplete { get; init; }
+}
 
 /// <summary>When a loss was observed. A resubscription may only become known at the next
 /// accepted unit. No inference is made about an unseen event's exact time or value.</summary>

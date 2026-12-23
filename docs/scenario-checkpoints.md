@@ -69,7 +69,8 @@ Explore と Replay では、開始時の同期が済んだ観測から主結果�
 各到達から次の手掛かりを得られます。
 
 - `runMilliseconds` は Running 開始からの実時間、`conditionMilliseconds` は条件時計での経過時間です。別時計で対になる実時刻がない場合や、それが直前の確認より古い場合は Runner の確認時刻を使い、`usesConfirmationTime` を真にします。
-- `observationNumber` は Run 内の観測の通し番号です。`previousActionNumber` は直前の Action の通し番号で、未送信なら `null` です。ともに 1 始まりです。送信の試行には到達が不確かなものも含み、ゲームへの適用や因果関係を保証しません。
+- `observationNumber` は Run 内の観測の通し番号です。`previousActionNumber` は観測の取得時刻までに送信を試みた最後の Action の通し番号です。ともに 1 始まりです。同時刻の試行を含め、取得後に送った Action は除きます。送信の試行には到達が不確かなものも含み、ゲームへの適用や因果関係を保証しません。
+- 取得時点で送信がなければ `previousActionNumber` は `null` です。送信時刻や対になる実時刻が不明な場合や、遅延した観測に必要な送信履歴が上限を超えた場合も `null` にし、`actionReferenceIncomplete` を真にします。送信時刻は直近の `RunLimits.MaxEvidenceItems` と 1,024 の小さい方の件数まで保持します。
 - `traceObservationIds` は同じ観測で条件に使った Game State の Gua Trace 参照です。参照は到達ごとに先頭 16 件までです。取得できなかった参照や省略、秘匿があれば `traceReferencesIncomplete` が真になります。参照先を後から開けるかは Trace の保存設定と保存結果によります。
 
 履歴には Run 全体で `RunLimits.MaxEvidenceItems` と 1,024 の小さい方まで、観測順に記録します。同じ観測内では定義順です。

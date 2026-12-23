@@ -20,7 +20,13 @@ public sealed class RunBudget
     private readonly RunLimits limits;
     private long actions, reserved, decisions, actionDecisions, recovery;
     private readonly List<ActionReservation> reservations = [];
-    internal RunBudget(RunLimits limits) => this.limits = limits;
+    private readonly TimeSpan?[]? dispatchTimes;
+    internal RunBudget(RunLimits limits, bool trackDispatchTimes)
+    {
+        this.limits = limits;
+        if (trackDispatchTimes && limits.MaxActions > 0)
+            dispatchTimes = new TimeSpan?[(int)Math.Min(limits.MaxActions, Math.Min(limits.MaxEvidenceItems, 1024))];
+    }
     public BudgetSnapshot Snapshot => new(actions, reserved, decisions, actionDecisions, recovery);
     internal bool Closed { get; private set; }
     internal IReadOnlyList<RunReason> Exhaustions => new[] {
@@ -52,10 +58,27 @@ public sealed class RunBudget
         Close();
         foreach (var item in reservations) item.CancelUnsent();
     }
-    internal void Resolve(DeliveryState state)
+    internal void Resolve(DeliveryState state, TimeSpan? dispatchedAt = null)
     {
         reserved--;
-        if (state is DeliveryState.Sent or DeliveryState.Uncertain) actions++;
+        if (state is not (DeliveryState.Sent or DeliveryState.Uncertain)) return;
+        if (dispatchTimes is not null) dispatchTimes[actions % dispatchTimes.Length] = dispatchedAt;
+        actions++;
+    }
+
+    // The source capture can precede one or more already-dispatched attempts.
+    // A missing guard time or overwritten history cannot establish a reference.
+    internal (long? Number, bool Incomplete) PreviousActionAt(TimeSpan? realCapture)
+    {
+        if (actions == 0) return (null, false);
+        if (realCapture is null || dispatchTimes is null) return (null, true);
+        var omitted = Math.Max(0, actions - dispatchTimes.Length);
+        for (var number = actions; number > omitted; number--)
+        {
+            if (dispatchTimes[(number - 1) % dispatchTimes.Length] is not { } sent) return (null, true);
+            if (sent <= realCapture.Value) return (number, false);
+        }
+        return (null, omitted > 0);
     }
 }
 
@@ -68,12 +91,12 @@ public sealed class ActionReservation
     internal bool IsSettled => states.All(x => x != DeliveryState.Reserved);
     /// <summary>Called at the transport boundary before invoking a potentially side-effecting request.
     /// Until authoritative acknowledgement, delivery is uncertain and consumes an attempt.</summary>
-    internal void BeginDispatch(int index)
+    internal void BeginDispatch(int index, TimeSpan dispatchedAt)
     {
         if (budget.Closed) throw new InvalidOperationException("RunActionsClosed");
         if (states[index] != DeliveryState.Reserved) throw new InvalidOperationException("ActionAlreadySettled");
         states[index] = DeliveryState.Uncertain;
-        budget.Resolve(DeliveryState.Uncertain);
+        budget.Resolve(DeliveryState.Uncertain, dispatchedAt);
     }
     public void ConfirmSent(int index)
     {

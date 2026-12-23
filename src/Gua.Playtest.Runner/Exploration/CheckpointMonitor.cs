@@ -53,10 +53,10 @@ internal sealed class CheckpointMonitor(ProgressDefinitions definitions, int evi
     }
 
     internal readonly record struct Capture(TimeSpan Confirmed, TimeSpan Elapsed, TimeSpan ConditionElapsed,
-        bool UsesConfirmationTime, long Number, long? PreviousAction, bool Initial);
+        bool UsesConfirmationTime, long Number, (long? Number, bool Incomplete) PreviousAction, bool Initial);
 
     internal Capture BeginCapture(TimeSpan? realCapture, TimeSpan now, TimeSpan realOrigin,
-        TimeSpan conditionElapsed, long actions, bool initial)
+        TimeSpan conditionElapsed, (long? Number, bool Incomplete) previousAction, bool initial)
     {
         if (realCapture.HasValue) LastRealCapture = realCapture;
         // A late pair may predate the previous unpaired delivery, even with ordered
@@ -66,7 +66,7 @@ internal sealed class CheckpointMonitor(ProgressDefinitions definitions, int evi
         NextEvaluationAt = null;
         ProgressKnown = ProgressDefined;
         return new(confirmed, confirmed - realOrigin, conditionElapsed, useConfirmationTime,
-            ++observations, actions == 0 ? null : actions, initial);
+            ++observations, previousAction, initial);
     }
 
     internal readonly record struct Sample(int Index, CheckpointUnit? Unit, ProgressTracker.MilestoneSample Value, bool Gap);
@@ -126,7 +126,8 @@ internal sealed class CheckpointMonitor(ProgressDefinitions definitions, int evi
         if (!sample.Value.Arrived || unit is null) return;
         lastEvidence = capture.Confirmed;
         var reach = new CheckpointReach(capture.Elapsed, capture.ConditionElapsed, capture.UsesConfirmationTime,
-            capture.Number, capture.PreviousAction, unit.TraceObservationIds, unit.TraceReferencesIncomplete);
+            capture.Number, capture.PreviousAction.Number, unit.TraceObservationIds, unit.TraceReferencesIncomplete)
+            { ActionReferenceIncomplete = capture.PreviousAction.Incomplete };
         point.First ??= capture.Elapsed;
         point.Last = capture.Elapsed;
         if (capture.Initial) point.Initial = reach;

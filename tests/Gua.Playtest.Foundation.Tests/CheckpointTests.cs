@@ -322,13 +322,106 @@ public sealed class CheckpointTests
             run.Evaluate(Empty, simulation.Elapsed, checkpoints: new([new("A", Unit(value))],
                 captured.HasValue ? Ms(captured.Value) : null));
         }
-        Capture(600, null, true); Capture(610, 580, false); Capture(620, 590, true);
+        Capture(600, null, true);
+        var action = run.ApproveOperation(1, Ms(1000))!;
+        action.BeginDispatch(0); action.Actions!.ConfirmSent(0);
+        Assert.True(action.ConfirmResult()); action.Complete();
+        Capture(610, 580, false); Capture(620, 590, true);
         Capture(630, 610, false); Capture(700, 650, true);
         Capture(710, 640, false); // The paired clock itself regressed.
         Assert.Equal(RunReason.ObservationContractViolation, run.Primary!.Cause.Reason);
         var point = Assert.Single(run.CapturePrimary().Checkpoints);
         Assert.Equal([Ms(100), Ms(120), Ms(150)], point.Reaches.Select(reach => reach.RunElapsed));
         Assert.Equal([true, true, false], point.Reaches.Select(reach => reach.UsesConfirmationTime));
+        // The second arrival uses confirmation time for display but its own real
+        // pair still places it before the dispatch at 600 ms.
+        Assert.Equal(new long?[] { null, null, 1 }, point.Reaches.Select(reach => reach.PreviousActionNumber));
+        Assert.All(point.Reaches, reach => Assert.False(reach.ActionReferenceIncomplete));
+    }
+
+    [Theory]
+    [InlineData(false, false)] [InlineData(true, false)]
+    [InlineData(false, true)] [InlineData(true, true)]
+    public void DelayedReachUsesOnlyDispatchesAtOrBeforeTheCapture(bool prior, bool separate)
+    {
+        var real = new Clock(100);
+        var condition = separate ? new Clock(1000) : real;
+        var run = Create(real, Definitions("A"), condition);
+        Begin(run, real, Sample(new CheckpointUnit("A", Unit(false))), condition);
+        void Send(int at)
+        {
+            real.Elapsed = Ms(at);
+            var action = run.ApproveOperation(1, Ms(1000))!;
+            action.BeginDispatch(0);
+            action.Actions!.ConfirmSent(0);
+            Assert.True(action.ConfirmResult());
+            action.Complete();
+        }
+        if (prior) Send(105);
+        var evidence = new CheckpointObservation([new("A", Unit(true))], separate ? Ms(110) : null);
+        Send(120);
+        real.Elapsed = Ms(130);
+        if (separate) condition.Elapsed = Ms(1020);
+        run.Evaluate(Empty, separate ? Ms(1010) : Ms(110), checkpoints: evidence, executionComplete: true);
+        var reach = Assert.Single(Assert.Single(run.CapturePrimary().Checkpoints).Reaches);
+        Assert.Equal(Ms(10), reach.RunElapsed);
+        Assert.False(reach.UsesConfirmationTime);
+        Assert.Equal(prior ? 2 : 1, run.Budget.Snapshot.Actions);
+        Assert.False(reach.ActionReferenceIncomplete);
+        if (prior) Assert.Equal(1, reach.PreviousActionNumber);
+        else Assert.Null(reach.PreviousActionNumber);
+    }
+
+    [Fact]
+    public void DispatchHistoryIsBoundedAndDoesNotInventAnActionAfterWraparound()
+    {
+        var clock = new Clock();
+        var run = new RunSession(new(Ms(5000), Ms(2000), Ms(1000), Ms(1000), Ms(1000), Ms(1000), 50, 10, 2, 32),
+            clock, clock, scenarioProgress: Definitions("early", "middle", "late"));
+        Begin(run, clock, Sample(new("early", Unit(false)), new("middle", Unit(false)), new("late", Unit(false))));
+        var batch = run.ApproveOperation(36, Ms(1000))!;
+        batch.Actions!.ConfirmNotSent(0);
+        for (var i = 1; i <= 35; i++)
+        {
+            clock.Elapsed = Ms(i * 5);
+            batch.BeginDispatch(i);
+            batch.Actions.ConfirmSent(i);
+        }
+        Assert.True(batch.ConfirmResult()); batch.Complete();
+        Assert.Equal(35, run.Budget.Snapshot.Actions);
+        void Read(int at) => run.Evaluate(Empty, Ms(at), checkpoints: Sample(
+            new("early", Unit(true)), new("middle", Unit(at >= 20)), new("late", Unit(at >= 175))));
+        Read(5); Read(20); Read(175);
+        run.Evaluate(executionComplete: true);
+        var outcome = run.Finish([]);
+        var reaches = outcome.Checkpoints.Select(point => Assert.Single(point.Reaches)).ToArray();
+        Assert.Equal(new long?[] { null, 4, 35 }, reaches.Select(reach => reach.PreviousActionNumber));
+        Assert.Equal([true, false, false], reaches.Select(reach => reach.ActionReferenceIncomplete));
+        var output = JsonNode.Parse(CommandOutput.Serialize("Unverified", "ExplorationFinished",
+            CommandOutput.Checkpoints(outcome, new([], []))))!["details"]!.AsArray();
+        Assert.True(output[0]!["reaches"]![0]!["actionReferenceIncomplete"]!.GetValue<bool>());
+        Assert.Null(output[0]!["reaches"]![0]!["previousActionNumber"]);
+    }
+
+    [Theory]
+    [InlineData(true, true)] [InlineData(true, false)] [InlineData(false, true)]
+    public void UncertainDispatchNeedsBothAGuardTimestampAndAPairedCapture(bool guarded, bool paired)
+    {
+        var real = new Clock();
+        var condition = new Clock();
+        var run = Create(real, Definitions("A"), condition);
+        Begin(run, real, Sample(new CheckpointUnit("A", Unit(false))), condition);
+        var action = run.ApproveOperation(1, Ms(1000))!;
+        real.Elapsed = Ms(15);
+        if (guarded) action.BeginDispatch(0);
+        else { action.RecordUnconfirmedSend(0); action.RecordUnconfirmedSend(0); }
+        real.Elapsed = Ms(30); condition.Elapsed = Ms(80);
+        run.Evaluate(Empty, Ms(50), checkpoints: new([new("A", Unit(true))], paired ? Ms(20) : null), cancelled: true);
+        var reach = Assert.Single(Assert.Single(run.CapturePrimary().Checkpoints).Reaches);
+        Assert.Equal(RunReason.ActionUnconfirmed, run.Primary!.Cause.Reason);
+        Assert.Equal(1, run.Budget.Snapshot.Actions);
+        Assert.Equal(guarded && paired ? 1L : null, reach.PreviousActionNumber);
+        Assert.Equal(!guarded || !paired, reach.ActionReferenceIncomplete);
     }
 
     [Fact]

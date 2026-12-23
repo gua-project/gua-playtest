@@ -199,11 +199,12 @@ public sealed class RunSession
         ArgumentNullException.ThrowIfNull(limits); ArgumentNullException.ThrowIfNull(realClock);
         ArgumentNullException.ThrowIfNull(conditionClock);
         if (!Enum.IsDefined(policy)) throw new ArgumentOutOfRangeException(nameof(policy));
-        Limits = limits; Budget = new(limits); this.realClock = realClock; this.conditionClock = conditionClock;
+        Limits = limits; this.realClock = realClock; this.conditionClock = conditionClock;
         validatedRealClock = new ValidatedClock(this, false); validatedConditionClock = new ValidatedClock(this, true);
         this.success = success; this.failure = failure; this.policy = policy;
         if (scenarioProgress is { Checkpoints.Count: > 0 })
             CheckpointMonitor = new(scenarioProgress, limits.MaxEvidenceItems);
+        Budget = new(limits, trackDispatchTimes: CheckpointMonitor is not null);
         lastReal = ReadReal();
         lastCondition = ReadCondition();
     }
@@ -454,7 +455,7 @@ public sealed class RunSession
             lock (arbitrationGate)
             {
                 if (AbandonedEvaluation || State != ExecutionState.Running) return;
-                capture = monitor.BeginCapture(captured, now, realOrigin, at - conditionOrigin, Budget.Snapshot.Actions, initial);
+                capture = monitor.BeginCapture(captured, now, realOrigin, at - conditionOrigin, Budget.PreviousActionAt(captured), initial);
             }
             foreach (var sample in monitor.Evaluate(observation, validatedConditionClock, conditionOrigin, at))
             {
@@ -792,7 +793,8 @@ public sealed class RunSession
                 }
                 if (index == 0 && remaining <= segment.AfterFirstInput)
                     throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
-                Actions!.BeginDispatch(index);
+                // Reuse the last validated real clock. No provider may intervene after the schedule guard.
+                Actions!.BeginDispatch(index, owner.lastReal);
             }
         }
     }

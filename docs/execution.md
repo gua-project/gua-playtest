@@ -211,7 +211,13 @@ interrupted cleanup. Reaches, holds and progress begin only in Running.
 
 The owner evaluates each tree at the same validated condition timestamp as Goal.
 All trees in a capture share one observation number, real timestamp and previous
-Action. The owner publishes each completed tree before evaluating the next.
+Action. For a delayed capture, select the latest attempt whose validated dispatch
+time is at or before the capture's real timestamp. Use the original real pair
+even when the displayed elapsed time falls back to confirmation time. The
+dispatch guard records its existing clock sample. It performs no extra clock
+read. If the capture or attempt lacks a timestamp or the needed dispatch history
+was evicted, omit the reference and set `ActionReferenceIncomplete`.
+The owner publishes each completed tree before evaluating the next.
 If a later comparison is interrupted, prior reaches, losses and violations survive.
 An abandoned comparison cannot add evidence after primary publication.
 The earliest pending time condition can request another capture. Reaching or

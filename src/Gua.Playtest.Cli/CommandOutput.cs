@@ -18,7 +18,7 @@ internal static class CommandOutput
             {
                 runMilliseconds = item.RunElapsed.TotalMilliseconds,
                 conditionMilliseconds = item.ConditionElapsed.TotalMilliseconds,
-                item.UsesConfirmationTime, item.ObservationNumber, item.PreviousActionNumber,
+                item.UsesConfirmationTime, item.ObservationNumber, item.PreviousActionNumber, item.ActionReferenceIncomplete,
                 traceObservationIds = ids, traceReferencesIncomplete = item.TraceReferencesIncomplete || ids.Length != item.TraceObservationIds.Count
             };
         }
