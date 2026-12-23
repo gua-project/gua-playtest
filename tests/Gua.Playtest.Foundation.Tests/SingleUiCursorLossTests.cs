@@ -11,6 +11,7 @@ using Gua.Playtest.Core;
 using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.GuaIntegration;
 using Gua.Playtest.Runner.Conditions;
+using Gua.Playtest.Runner.Execution;
 using Xunit;
 
 namespace Gua.Playtest.Foundation.Tests;
@@ -18,6 +19,54 @@ namespace Gua.Playtest.Foundation.Tests;
 [Collection("Preparation owner timing")]
 public sealed class SingleUiCursorLossTests
 {
+    [Fact]
+    public async Task OneLiveReadFeedsIndependentPlanGoalAndScenarioConditionsWithoutRecording()
+    {
+        using var host = new GuaRuntime();
+        void Publish(bool value)
+        {
+            host.BeginFrame("title");
+            host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10), Checked: value));
+            host.EndFrame();
+        }
+        Publish(false);
+        using var port = new TcpListener(IPAddress.Loopback, 0); port.Start();
+        int number = ((IPEndPoint)port.LocalEndpoint).Port; port.Stop();
+        Assert.True(host.StartInspectorBridge(number));
+        var clock = new MonotonicClock();
+        var json = JsonNode.Parse("""{"kind":"assertion","read":{"target":{"source":"ui","selector":{"id":{"value":"start"}}},"region":"standard","field":"state.checked","valueType":{"type":"bool"}},"quantifier":"one","operator":"equals","expected":{"type":"bool","value":true}}""")!.AsObject();
+        var positive = PreparedCondition.Create(json, new(100, 1024));
+        json["expected"]!["value"] = false;
+        var negative = PreparedCondition.Create(json, new(100, 1024));
+        int reads = 0;
+        var connection = new GuaObservationConnection(new(host.InspectorBridgeUrl), "fixture-build", "Debug", clock,
+            positive, null, 100, 100000, TimeSpan.FromSeconds(2), () => { }, (_, _) => "read-" + ++reads,
+            enableClick: false, precondition: null, scopedSnapshots: false)
+        { ReplayInitial = positive, ScenarioCheckpoints = [new("private", negative), new("another", positive)] };
+        void Verify(RunObservation capture, ConditionObservationUnit plan, TruthValue expected, int count)
+        {
+            Assert.Equal(count, reads);
+            var points = capture.Checkpoints!;
+            Assert.Equal(capture.CapturedAt, points.RealCapturedAt);
+            Assert.All(points.Units.Values, unit => Assert.Equal("read-" + count, Assert.Single(unit.TraceObservationIds)));
+            foreach (var unit in new[] { capture.Success, plan, points.Units["another"].Condition })
+                Assert.Equal(expected, positive.Start(clock, TimeSpan.Zero).EvaluateAt(unit, capture.CapturedAt).Evaluation.Truth);
+            Assert.Equal(expected == TruthValue.True ? TruthValue.False : TruthValue.True,
+                negative.Start(clock, TimeSpan.Zero).EvaluateAt(points.Units["private"].Condition, capture.CapturedAt).Evaluation.Truth);
+        }
+        try
+        {
+            await connection.IdentifyAsync(default);
+            var initial = await connection.SynchronizeAsync("fixture-initial", default);
+            Verify(initial.Observation, connection.InitialUnit!, TruthValue.False, 1);
+            Publish(true);
+            var boundary = await connection.CaptureAsync(positive, default);
+            Verify(boundary.Run, boundary.Checkpoint, TruthValue.True, 2);
+            Assert.Null(connection.Click);
+        }
+        finally { Assert.True(await connection.ReleaseAsync(default)); }
+    }
+
     [Theory]
     [InlineData(false, true, TruthValue.True)]
     [InlineData(true, true, TruthValue.True)]

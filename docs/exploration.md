@@ -61,6 +61,16 @@ counts once, including transient attainment observed between decision boundaries
 Private temporal deadlines join the existing RunMonitor condition clock wakes;
 each wake requests fresh capture without interrupting approved work or granting
 result authority.
+
+For [Scenario Checkpoints](scenario-checkpoints.md), pass the same prepared
+`ProgressDefinitions` instance to the Run and the driver. Supply the private
+trees on `RunObservation.Checkpoints`, including the initial boundary. The Run
+owns one condition session per definition. The driver consumes the accumulated
+first improvements and gaps at the next work boundary. Only `useForStagnation`
+selects a milestone. Initial True, first True without prior False, and later
+reacquisition contribute no progress. The public Planner projection and feedback
+carry no history. Other private milestones and metrics use `ProgressObservation`.
+
 Metrics have a stable configured ID, direction and positive `MinImprovement`.
 Only a certified change from the best value reaching that threshold replaces the
 best. Small changes accumulate against that best; deterioration, recovery and

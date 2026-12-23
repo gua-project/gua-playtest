@@ -45,9 +45,52 @@ Codex へ送る前の秘匿処理で ID が変わるか、名前が表示の制�
 通常の公開観測から分かる情報は、観測の権限で別に制御します。どちらの設定も読み取り権限や Cloud 共有を許可しません。
 現行の Cloud 送信用サマリーには表示情報と Checkpoint を含めません。
 
-`ProgressDefinitions.FromScenarioCheckpoints` は対象の条件だけを用意します。ホストが許可された観測を供給する必要があります。
-この定義だけでは CLI が新たな観測を購読したり、到達履歴を記録したりすることはありません。
-Replay Plan の `beforeStep` による待機、Setup の再開地点、Visual の撮影点はそれぞれ別の用途です。
+## 実行結果の読み方
+
+Explore と Replay では、開始時の同期が済んだ観測から主結果が確定するまで、Runner が全項目を監視します。
+実行コマンドで `--json` を指定し、手元の `details.checkpoints` を確認してください。
+一覧は定義順です。A、B、C と定義して C → A の順に取得した場合、行の順は A、B、C のままで、C の到達時刻が A より早くなります。
+同じ観測で A と C がそろった場合は両者の取得順を推定しません。
+
+| `status` | 意味 |
+| --- | --- |
+| `InitiallyReached` | 開始時点で達成済み。後で再取得しても `initiallyReached` は真のままです。 |
+| `Reached` | 実行中に初めて成立を確認しました。 |
+| `NotReached` | 評価できたすべての観測で未達成で、条件の判定に欠損はありません。 |
+| `NotEvaluated` | 未評価。準備中に終了した場合や、この項目の観測が一度も渡されなかった場合です。 |
+| `Indeterminate` | 判定不能。評価したものの成立を確認できず、観測の欠落や Unknown がありました。 |
+
+開始時の成立は `initial` に時刻 0 で残します。`reachCount` と `reaches` は実行中に確認した到達だけを数えます。
+たとえば、開始時の True → 欠測 → True → False → True なら、実行中の再達成は最後の 1 回です。
+直前に False を確認できていない最初の True も、初めて確認できた時点で記録します。実際にいつ入手したかまでは分かりません。
+以後は False の確認で次の到達を数えられるようになります。中止や欠測で過去の到達を取り消しません。
+`firstConfirmedMilliseconds` と `lastConfirmedMilliseconds` は初期成立も含む最初と最後の到達時刻です。True の継続中には更新しません。未確認なら両方とも `null` です。
+
+各到達から次の手掛かりを得られます。
+
+- `runMilliseconds` は Running 開始からの実時間、`conditionMilliseconds` は条件時計での経過時間です。別時計で対になる実時刻がない場合や、それが直前の確認より古い場合は Runner の確認時刻を使い、`usesConfirmationTime` を真にします。
+- `observationNumber` は Run 内の観測の通し番号です。`previousActionNumber` は直前の Action の通し番号で、未送信なら `null` です。ともに 1 始まりです。送信の試行には到達が不確かなものも含み、ゲームへの適用や因果関係を保証しません。
+- `traceObservationIds` は同じ観測で条件に使った Game State の Gua Trace 参照です。参照は到達ごとに先頭 16 件までです。取得できなかった参照や省略、秘匿があれば `traceReferencesIncomplete` が真になります。参照先を後から開けるかは Trace の保存設定と保存結果によります。
+
+履歴には Run 全体で `RunLimits.MaxEvidenceItems` と 1,024 の小さい方まで、観測順に記録します。同じ観測内では定義順です。
+超過した項目では `historyTruncated` と `omittedReaches` を確認してください。回数と初回・最終時刻は上限に達した後も更新します。初期成立はこの上限に含みません。
+映像や Gua Recording がなくても結果は残ります。CLI の出力には条件式、表示名、説明、観測値を載せません。
+非公開の ID を含むため、この出力はローカルで扱ってください。保存済み Run のレポートや Dashboard への履歴表示は別の機能です。
+
+## 観測できる範囲と進捗
+
+各項目の読み取りには [Environment の許可](observation-runtime.md#condition-reads) が必要です。権限不足や、履歴を確認できない読み取りに対する正の保持時間は CLI が起動前に拒否します。
+Goal と同じ観測を使い、Planner の応答待ちや入力の保持中にも評価します。[時間条件](conditions.md) の満了時には新しい観測を要求します。
+Replay Plan の `beforeStep` は独立した待機です。Scenario の Checkpoint に待機時間や送信枠はなく、記録済みの入力順、予定時刻、許容遅延、`details.progress.completedCheckpoints` は変わりません。
+
+CLI の Gua 接続は通常 25 ms のポーリング待ちを使います。読み取り、通信、処理の時間もかかるため、25 ms ごとの観測を保証しません。
+隣り合う観測の間だけ成立した条件や、その間の消失と再取得は確認できません。すべてのフレームが届いたとはみなしません。
+`missingSamples` は項目の観測がなかった回数、`unknownSamples` は条件全体が Unknown になった回数、`lastUnknownCode` はその最後の理由です。
+`hadGap` は読み取り元が報告した途切れを示します。欠測は False を意味しません。継続を証明できない区間では未完了の保持時間を引き継ぎません。
+未達成や欠測だけで Goal 判定は変わりません。型違反や時刻の逆行など、観測契約の違反は通常のエラーとして扱います。
+
+停滞検知には `useForStagnation: true` の項目だけが参加します。開始時の成立や、False を一度も確認しないままの初回成立は進捗に数えません。
+False を確認してから初めて成立したときだけ前進とし、[回復](exploration.md) に入っても再取得を前進として数え直しません。
 
 ### 過去の達成と現在値
 

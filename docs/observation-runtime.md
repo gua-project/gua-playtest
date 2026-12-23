@@ -46,6 +46,11 @@ input before launching. Player and Debug require the actual host profile to matc
 
 ## Condition reads
 
+The CLI prepares [Scenario Checkpoints](scenario-checkpoints.md) alongside Goal.
+Each additional distinct read must fit the same observation limits at the initial
+boundary and at every Plan checkpoint. The scripted Explore lane also requires
+its approved Player UI reads. Planner visibility grants no read permission.
+
 Both Goal trees may use `assertion`, `targets`, `all`, `any` and `time`. All
 branches are prepared before launch, even when another branch can decide the
 result. Each assertion needs its complete read in Environment.permissions.reads.

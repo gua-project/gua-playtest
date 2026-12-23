@@ -38,11 +38,20 @@ public sealed class ProgressDefinitions
 {
     public IReadOnlyList<MilestoneDefinition> Milestones { get; }
     public IReadOnlyList<MetricDefinition> Metrics { get; }
+    /// <summary>All Scenario conditions in display order. Only the opted-in subset belongs to Milestones.</summary>
+    public IReadOnlyList<MilestoneDefinition> Checkpoints { get; private init; } = [];
     /// <summary>Private definitions only. The host still owns read authorization and observation coverage.</summary>
     public static ProgressDefinitions FromScenarioCheckpoints(ScenarioDocument scenario, AssertionOptions options,
         EnumCatalogSnapshot? catalog = null)
-        => new((scenario.Checkpoints ?? []).Where(point => point.UseForStagnation)
-            .Select(point => new MilestoneDefinition(point.Id, PreparedCondition.Create(point.Condition, options, catalog))), []);
+    {
+        var points = scenario.Checkpoints ?? [];
+        if (points.Length > 100 || points.Any(p => p is null || string.IsNullOrWhiteSpace(p.Id) ||
+                p.Id.Length > 128 || p.Condition is null) ||
+            points.Select(p => p.Id).Distinct(StringComparer.Ordinal).Count() != points.Length)
+            throw new ArgumentException("CheckpointDefinitionInvalid");
+        var all = points.Select(p => new MilestoneDefinition(p.Id, PreparedCondition.Create(p.Condition, options, catalog))).ToArray();
+        return new(all.Where((_, index) => points[index].UseForStagnation), []) { Checkpoints = Array.AsReadOnly(all) };
+    }
 
     public ProgressDefinitions(IEnumerable<MilestoneDefinition> milestones, IEnumerable<MetricDefinition> metrics)
     {

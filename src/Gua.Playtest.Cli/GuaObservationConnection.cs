@@ -7,6 +7,7 @@ using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.GuaIntegration;
 using Gua.Playtest.Runner.Conditions;
 using Gua.Playtest.Runner.Execution;
+using Gua.Playtest.Runner.Exploration;
 using Gua.Playtest.Runner.Preparation;
 using Gua.Playtest.Runner.Replay;
 
@@ -27,12 +28,13 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
     private long observationGeneration;
     private readonly string build, profile;
     private readonly Action verifyOwner;
-    private readonly Action<BridgeReadCollection, HostIdentity> recordCapture;
+    private readonly Func<BridgeReadCollection, HostIdentity, string?> recordCapture;
     private readonly object gate = new();
     private bool closed;
     private readonly bool enableClick;
     internal bool BindClickSequence { get; init; }
     internal PreparedCondition? ReplayInitial { get; init; }
+    internal IReadOnlyList<MilestoneDefinition> ScenarioCheckpoints { get; init; } = [];
     internal ConditionObservationUnit? InitialUnit { get; private set; }
     private (string Source, ulong Epoch)? sequenceIdentity;
     internal static void RequireSameSequenceHost((string Source, ulong Epoch) expected, string source, ulong epoch)
@@ -59,6 +61,12 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
     internal GuaObservationConnection(Uri endpoint, string build, string profile, IClock clock,
         PreparedCondition? success, PreparedCondition? failure, int maxNodes, int maxBytes, TimeSpan timeout, Action verifyOwner,
         Action<BridgeReadCollection, HostIdentity> recordCapture, bool enableClick, PreparedCondition? precondition, bool scopedSnapshots, GuaNetworkBridgeEndpoint? network = null, RuntimeNetworkProfile? networkProfile = null)
+        : this(endpoint, build, profile, clock, success, failure, maxNodes, maxBytes, timeout, verifyOwner,
+            (collection, host) => { recordCapture(collection, host); return null; },
+            enableClick, precondition, scopedSnapshots, network, networkProfile) { }
+    internal GuaObservationConnection(Uri endpoint, string build, string profile, IClock clock,
+        PreparedCondition? success, PreparedCondition? failure, int maxNodes, int maxBytes, TimeSpan timeout, Action verifyOwner,
+        Func<BridgeReadCollection, HostIdentity, string?> recordCapture, bool enableClick, PreparedCondition? precondition, bool scopedSnapshots, GuaNetworkBridgeEndpoint? network = null, RuntimeNetworkProfile? networkProfile = null)
     {
         this.build = build; this.profile = profile; this.clock = clock; this.success = success; this.failure = failure;
         this.verifyOwner = verifyOwner;
@@ -160,28 +168,39 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             }
         }
     }
-    private ReplayObservation Capture(PreparedCondition? checkpoint, bool includePrecondition = false)
+    // Cache only immutable request bindings, never observations or cursor evidence.
+    // Replay can switch Plan conditions between captures, including at step zero.
+    private sealed record Layout(PreparedCondition? Setup, PreparedCondition? Plan, List<JsonObject> Requests,
+        int[] Slots, bool UiOnly);
+    private Layout? layout;
+    private Layout BindReads(PreparedCondition? setup, PreparedCondition? plan)
     {
-        var identity = Identify(out var before);
-        var setup = includePrecondition ? precondition : null;
-        // A single cursor poll and one timestamp cover the Goal, Setup and the
-        // reached Plan condition. A separate read could consume a Goal change.
+        if (layout is { } cached && cached.Setup == setup && cached.Plan == plan) return cached;
         var requests = new List<JsonObject>();
         var slots = new List<int>();
-        foreach (var condition in new[] { success, failure, setup, checkpoint }.OfType<PreparedCondition>())
+        void Add(PreparedCondition? condition, bool reuse = false)
         {
+            if (condition is null) return;
             foreach (var leaf in condition.Leaves)
             {
                 var read = RuntimeConditionReads.Read(JsonNode.Parse(leaf.DefinitionJson)!.AsObject());
-                // An identical point read is one observation even when the Plan
-                // and Goal compare it to different expected values. Keep the
-                // condition scopes, paths and temporal sessions independent.
-                var slot = condition == checkpoint ? requests.FindIndex(existing => JsonNode.DeepEquals(existing, read)) : -1;
+                var slot = reuse ? requests.FindIndex(existing => JsonNode.DeepEquals(existing, read)) : -1;
                 if (slot < 0) { slot = requests.Count; requests.Add(read); }
                 slots.Add(slot);
             }
         }
-        bool oneTree = requests.All(RuntimeConditionReads.UiPoint);
+        Add(success); Add(failure); Add(setup); Add(plan, reuse: true);
+        foreach (var point in ScenarioCheckpoints) Add(point.Condition, reuse: true);
+        return layout = new(setup, plan, requests, slots.ToArray(), requests.All(RuntimeConditionReads.UiPoint));
+    }
+
+    private ReplayObservation Capture(PreparedCondition? checkpoint, bool includePrecondition = false)
+    {
+        var setup = includePrecondition ? precondition : null;
+        // One cursor poll and one timestamp cover all active trees. A separate
+        // Checkpoint read could consume a Goal change or delay the next send.
+        var (_, _, requests, slots, oneTree) = BindReads(setup, checkpoint);
+        var identity = Identify(out var before);
         IReadOnlyList<BridgeReadCollection> collections = requests.Count == 0 ? [] : observations.ReadConditionBatch(requests, before);
         if (collections.Any(c => c.Availability == ReadAvailability.Gap))
         {
@@ -195,14 +214,17 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         var capturedAt = clock.Elapsed;
         var after = Identify(out var end);
         if (after.SourceId != identity.SourceId || after.Epoch != identity.Epoch) throw new InvalidOperationException("ObservationIdentityChanged");
-        foreach (var collection in collections)
+        var traceIds = new string?[collections.Count];
+        for (var i = 0; i < collections.Count; i++)
         {
+            var collection = collections[i];
             if (collection.Reads.Any(r => r.Identity is { } i && (i.SourceId != before.SourceId ||
                 i.SessionEpoch != before.SessionEpoch || i.Profile != before.Profile)))
                 throw new InvalidOperationException("ObservationIdentityChanged");
-            recordCapture(collection, identity);
+            traceIds[i] = recordCapture(collection, identity);
         }
         int index = 0;
+        var projected = ScenarioCheckpoints.Count == 0 ? null : new Dictionary<(int, string), ConditionLeafObservation>();
         ConditionObservationUnit Unit(PreparedCondition? condition)
         {
             if (condition is null) return new([]);
@@ -210,6 +232,11 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             foreach (var leaf in condition.Leaves)
             {
                 var slot = slots[index++];
+                if (projected is not null && projected.TryGetValue((slot, leaf.DefinitionJson), out var shared))
+                {
+                    leaves.Add(new(leaf.ConditionPath, shared));
+                    continue;
+                }
                 var read = requests[slot];
                 var collection = collections[slot];
                 string scope = JsonSerializer.Serialize(new { before.SourceId, before.SessionEpoch, before.Profile, observationGeneration, leaf.DefinitionJson });
@@ -218,6 +245,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
                 // change. Do not join values across that change in one unit.
                 if (!oneTree && requests.Count > 1 && sample.Unavailable is null && !SameBoundary(before, end, read))
                     sample = new(scope, false, [], unavailable: EvaluationCode.Stale);
+                projected?.Add((slot, leaf.DefinitionJson), sample);
                 leaves.Add(new(leaf.ConditionPath, sample));
             }
             return new(leaves);
@@ -229,7 +257,20 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             // Immediate ordinary conditions report Open, not the temporal Satisfied latch.
             initialReady = evaluated.Evaluation.Truth == TruthValue.True && evaluated.Evaluation.Error == EvaluationError.None;
         }
-        return new(new(capturedAt, s, f), Unit(checkpoint));
+        var plan = Unit(checkpoint);
+        var run = new RunObservation(capturedAt, s, f);
+        if (ScenarioCheckpoints.Count > 0)
+        {
+            var points = new List<CheckpointUnit>(ScenarioCheckpoints.Count);
+            foreach (var point in ScenarioCheckpoints)
+            {
+                var first = index;
+                var unit = Unit(point.Condition);
+                points.Add(new(point.Id, unit, slots.Skip(first).Take(index - first).Select(slot => traceIds[slot])));
+            }
+            run = run with { Checkpoints = new(points, capturedAt) };
+        }
+        return new(run, plan);
     }
     internal static bool SameBoundary(BridgeSessionIdentity before, BridgeSessionIdentity end, JsonObject read) =>
         (read["target"]!["source"]!.GetValue<string>() switch

@@ -297,11 +297,13 @@ public sealed class ExploreTests
     private sealed class Planner(Func<int, JsonObject> proposal) : IPlanner<PlannerInputDocument, PlannerReply>
     {
         public readonly List<PlannerInputDocument> Inputs = [];
-        public ValueTask<PlannerReply> DecideAsync(PlannerInputDocument input, CancellationToken token)
+        public Func<CancellationToken, ValueTask>? BeforeReply;
+        public async ValueTask<PlannerReply> DecideAsync(PlannerInputDocument input, CancellationToken token)
         {
             Inputs.Add(input);
-            return ValueTask.FromResult(new PlannerReply(PlannerReplyStatus.Completed,
-                Encoding.UTF8.GetBytes(ContractJson.Serialize(new PlannerDecisionDocument(input.RunId, input.DecisionRequestId, input.BasedOnObservationId, proposal(Inputs.Count))))));
+            if (BeforeReply is { } wait) await wait(token);
+            return new PlannerReply(PlannerReplyStatus.Completed,
+                Encoding.UTF8.GetBytes(ContractJson.Serialize(new PlannerDecisionDocument(input.RunId, input.DecisionRequestId, input.BasedOnObservationId, proposal(Inputs.Count)))));
         }
     }
     private sealed class Work(Func<JsonObject, IExploreCalls, CancellationToken, ValueTask<ExploreReceipt>> body) : IExploreWork
@@ -488,6 +490,118 @@ public sealed class ExploreTests
         Assert.Equal(3, planner.Inputs.Count);
         Assert.All(planner.Inputs, input => Assert.DoesNotContain("milestone", ContractJson.Serialize(input), StringComparison.OrdinalIgnoreCase));
         Assert.Equal(0, work.Calls);
+    }
+
+    private static ProgressDefinitions CheckpointDefinitions(bool selected)
+    {
+        var condition = new JsonObject
+        {
+            ["kind"] = "assertion", ["read"] = Read("bool"), ["quantifier"] = "one", ["operator"] = "equals",
+            ["expected"] = new JsonObject { ["type"] = "bool", ["value"] = true }
+        };
+        return ProgressDefinitions.FromScenarioCheckpoints(new ScenarioDocument("collect", "v1", "Collect",
+            new("Explore", null, null), new(5000, 10, null), null)
+        {
+            Checkpoints = [new("hidden-id", "hidden-label", condition, UseForStagnation: selected),
+                new("review-id", "review-label", condition)]
+        }, new(100, 1024));
+    }
+
+    private static async Task<(RunOutcome Outcome, BudgetSnapshot Budget)> ExploreCheckpoints(Setup s, Planner planner,
+        Work work, Func<CheckpointObservation> sample, Action<ProgressSummary> record)
+    {
+        var run = new RunSession(s.Run.Limits, s.Clock, s.Clock, scenarioProgress: s.Definitions);
+        ExploreObservation WithCheckpoints(ExploreObservation frame)
+            => frame with { Run = frame.Run with { Checkpoints = sample() } };
+        s.Feed.TransformCapture = WithCheckpoints;
+        var initial = WithCheckpoints(s.Feed.Frame());
+        var outcome = await RunExecutor.ExecuteAsync(run, s.Clock, s.Cleanup, (owner, _, _) =>
+        {
+            var capture = owner.ArmRunningBoundary();
+            return ValueTask.FromResult(capture.Certify(capture.RequestId, s.Clock.Elapsed, initial.Run, "synchronized", true));
+        }, (owner, token) => ExploreDriver.ExecuteRunningAsync(owner, new(owner, s.Clock, new Authority(), "run-1", "objective", s.Limits),
+            planner, s.Feed, work, s.Definitions, s.Limits, initial, _ => ValueTask.FromResult(true), s.Cleanup, token, record));
+        return (outcome, run.Budget.Snapshot);
+    }
+
+    [Fact]
+    public async Task ScenarioCheckpointCatchesTransientPlannerAndHeldInputUnitsBeforeRelease()
+    {
+        var s = new Setup(definitions: CheckpointDefinitions(true));
+        var timed = JsonNode.Parse("""{"kind":"execute","mode":"timed","segment":{"schemaVersion":1,"durationMilliseconds":100,"maxLatenessMilliseconds":0,"executionTimeoutMilliseconds":1000,"cleanupTimeoutMilliseconds":1000,"inputs":[{"offsetMilliseconds":0,"kind":1,"operation":1,"target":"attack"},{"offsetMilliseconds":50,"kind":1,"operation":3,"target":"attack"}]}}""")!.AsObject();
+        var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seenHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var planner = new Planner(i => i == 1 ? timed : Finish()) { BeforeReply = token => new(reply.Task.WaitAsync(token)) };
+        bool thinking = false, held = false;
+        int waits = 0;
+        s.Feed.WaitOverride = token =>
+        {
+            if (++waits == 1) { s.Clock.At(10); thinking = true; return ValueTask.CompletedTask; }
+            if (waits == 2) { s.Clock.At(20); thinking = false; return ValueTask.CompletedTask; }
+            reply.TrySetResult();
+            return new(Task.Delay(Timeout.Infinite, token));
+        };
+        CheckpointObservation Sample()
+        {
+            if (held) seenHeld.TrySetResult();
+            return new([new("hidden-id", Unit(thinking || held), ["state-" + s.Clock.Elapsed.Ticks]),
+                new("review-id", Unit(held))]);
+        }
+        var work = new Work(async (_, calls, token) =>
+        {
+            await calls.SendAsync(0, before => { before(); held = true; s.Clock.At(30); return new ExploreSend<bool>(true, true); }, token);
+            await seenHeld.Task.WaitAsync(token);
+            await calls.SendAsync(1, before => { before(); held = false; s.Clock.At(80); return new ExploreSend<bool>(true, true); }, token);
+            return new(ExploreWorkStatus.Completed, true);
+        });
+        var progress = new List<ProgressSummary>();
+        var (outcome, budget) = await ExploreCheckpoints(s, planner, work, Sample, progress.Add).WaitAsync(TimeSpan.FromSeconds(6));
+        Assert.Equal(ResultStatus.Unverified, outcome.Primary.Status);
+        Assert.Equal(2, budget.Actions); Assert.Equal(0, budget.RecoveryDecisions);
+        Assert.False(held); Assert.Equal(1, work.Calls); Assert.Equal(2, planner.Inputs.Count);
+        Assert.Collection(outcome.Checkpoints[0].Reaches,
+            first => { Assert.Equal(TimeSpan.FromMilliseconds(10), first.RunElapsed); Assert.Null(first.PreviousActionNumber); },
+            again => { Assert.Equal(TimeSpan.FromMilliseconds(30), again.RunElapsed); Assert.Equal(1, again.PreviousActionNumber); });
+        Assert.Single(outcome.Checkpoints[1].Reaches);
+        Assert.Single(progress, entry => entry.Improved);
+    }
+
+    [Theory]
+    [InlineData(false, false, 0, 0)]
+    [InlineData(true, false, 1, 2)]
+    [InlineData(true, true, 0, 3)]
+    [InlineData(true, null, 0, 3)]
+    public async Task ScenarioCheckpointProgressIsOptInOnceAndPrivateThroughRecovery(bool selected, bool? initial,
+        int improvements, int recoveries)
+    {
+        var s = new Setup(limits: Limits(stagnation: 1, repeats: 99, recovery: 5), definitions: CheckpointDefinitions(selected));
+        var planner = new Planner(i => i <= 3 ? Action() : Finish());
+        int sent = 0;
+        CheckpointObservation Sample() => new([new("hidden-id", sent == 0
+            ? initial.HasValue ? Unit(initial.Value) : new ConditionObservationUnit([]) : Unit(sent != 2)),
+            new("review-id", Unit(sent == 2))]);
+        var work = new Work(async (_, calls, token) =>
+        {
+            await calls.SendAsync(0, before =>
+            {
+                before(); s.Clock.At(++sent * 10); return new ExploreSend<bool>(true, true);
+            }, token);
+            return new(ExploreWorkStatus.Completed, true);
+        });
+        var progress = new List<ProgressSummary>();
+        var (outcome, budget) = await ExploreCheckpoints(s, planner, work, Sample, progress.Add);
+        Assert.Equal(ResultStatus.Unverified, outcome.Primary.Status);
+        Assert.Equal(improvements, progress.Count(p => p.Improved));
+        Assert.Equal(recoveries, budget.RecoveryDecisions);
+        Assert.Equal(initial == true ? 1 : 2, outcome.Checkpoints[0].ReachCount);
+        Assert.Equal(3, outcome.Checkpoints[0].Reaches[^1].PreviousActionNumber);
+        Assert.Equal(2, Assert.Single(outcome.Checkpoints[1].Reaches).PreviousActionNumber);
+        Assert.All(planner.Inputs, input =>
+        {
+            var wire = ContractJson.Serialize(input);
+            Assert.DoesNotContain("hidden-", wire); Assert.DoesNotContain("review-", wire);
+            Assert.DoesNotContain("checkpoints", wire); Assert.DoesNotContain("useForStagnation", wire);
+        });
     }
     [Fact]
     public async Task SentActionUsesOwnerGateAndNormalConfirmationBeforeNextPlannerDecision()

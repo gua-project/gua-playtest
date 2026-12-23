@@ -325,8 +325,6 @@ public static class RunExecutor
                 if (prepared.Boundary is { } boundary)
                 {
                     run.BeginRunning(boundary);
-                    var initial = boundary.InitialObservation;
-                    run.RetainCertifiedInitialFacts(initial);
                     await FiniteOperation.RunUntilAsync(realClock, run.RunningOrigin!.Value + run.Limits.MaxDuration,
                         _ => run.RunExecutorStage(() => new ValueTask<bool>(Task.Factory.StartNew(async () =>
                         {

@@ -37,28 +37,34 @@ internal static class RuntimeConditionReads
         bool fixedInput = sequence || lane == RuntimeReadLane.SingleClick;
         if (fixedInput && scenario.Goal.Failure is not null) return false;
         var reads = new List<JsonObject>();
-        bool Bind(JsonObject condition, bool setup, bool requiresHistory = false)
+        var checkpointReads = new List<JsonObject>();
+        // Preserve the existing ceiling for Goal, Setup and Plan. Each extra
+        // distinct Scenario read occupies one more slot at that boundary.
+        bool Fits() => reads.Count + checkpointReads.Count(point =>
+            !reads.Any(existing => JsonNode.DeepEquals(existing, point))) <= environment.Limits.MaxObservationNodes;
+        bool Bind(JsonObject condition, bool setup, bool requiresHistory = false, bool checkpoint = false)
         {
             var kind = condition["kind"]!.GetValue<string>();
-            if (sequence && kind is not ("all" or "assertion")) return false;
-            if (lane == RuntimeReadLane.SingleClick &&
+            if (!checkpoint && sequence && kind is not ("all" or "assertion")) return false;
+            if (!checkpoint && lane == RuntimeReadLane.SingleClick &&
                 (setup ? kind is not ("all" or "any" or "assertion") : kind != "assertion")) return false;
             switch (kind)
             {
                 case "all" or "any":
-                    return condition["conditions"]!.AsArray().All(child => Bind(child!.AsObject(), setup, requiresHistory));
+                    return condition["conditions"]!.AsArray().All(child => Bind(child!.AsObject(), setup, requiresHistory, checkpoint));
                 case "time" when !setup:
                     bool positiveHold = condition["forMilliseconds"] is { } hold && ConditionStructure.ReadNonnegativeInteger(hold, 86400000) > 0;
-                    return Bind(condition["condition"]!.AsObject(), false, requiresHistory || positiveHold);
+                    return Bind(condition["condition"]!.AsObject(), false, requiresHistory || positiveHold, checkpoint);
                 case "assertion" or "targets":
                     var read = Read(condition);
-                    if (lane == RuntimeReadLane.SingleClick && !setup && !Scalar(read)) return false;
+                    if (!checkpoint && lane == RuntimeReadLane.SingleClick && !setup && !Scalar(read)) return false;
                     if (condition["target"] is not null && read["target"]!["source"]!.GetValue<string>() is not ("ui" or "object"))
                         return false;
                     // Only World properties carry a registration and a complete
                     // change cursor independent of selector membership.
                     if (requiresHistory && !WorldProperty(read)) return false;
-                    reads.Add(read);
+                    if (!checkpoint) reads.Add(read);
+                    else if (!checkpointReads.Any(existing => JsonNode.DeepEquals(existing, read))) checkpointReads.Add(read);
                     return Supported(read) && environment.Permissions.Reads.Any(allowed => JsonNode.DeepEquals(allowed, read));
                 default:
                     return false;
@@ -67,22 +73,25 @@ internal static class RuntimeConditionReads
 
         if (scenario.Goal.Success is { } success ? !Bind(success, false) : !scripted) return false;
         if (scenario.Goal.Failure is { } failure && !Bind(failure, false)) return false;
-        var goalLeaves = reads.Count;
+        foreach (var point in scenario.Checkpoints ?? [])
+            if (!Bind(point.Condition, false, checkpoint: true)) return false;
+        var runningLeaves = reads.Count;
         if (scenario.Setup is { } initial && !Bind(initial, true) ||
             plan?.Initial is { } start && !Bind(start, false)) return false;
-        if (reads.Count > environment.Limits.MaxObservationNodes) return false;
+        if (!Fits()) return false;
         if (plan is not null)
         {
-            // Each reached point shares its observation budget with both Goal
-            // branches. Setup and Plan.initial only occupy the certified unit.
+            // Scenario conditions stay active across every reached Plan boundary.
+            // Setup and Plan.initial only occupy the certified unit.
             foreach (var point in plan.Checkpoints)
             {
-                reads.RemoveRange(goalLeaves, reads.Count - goalLeaves);
-                if (!Bind(point.Condition, false) || reads.Count > environment.Limits.MaxObservationNodes) return false;
+                reads.RemoveRange(runningLeaves, reads.Count - runningLeaves);
+                if (!Bind(point.Condition, false) || !Fits()) return false;
             }
         }
-        if (scripted && (environment.Profile != "Player" || !reads.All(ScriptedUiExplore.PublicUiReadAllowed)))
+        var allReads = reads.Concat(checkpointReads);
+        if (scripted && (environment.Profile != "Player" || !allReads.All(ScriptedUiExplore.PublicUiReadAllowed)))
             throw new InvalidDataException("ScriptedExplorePublicUiRequired");
-        return !sequence || reads.All(UiPoint);
+        return !sequence || allReads.All(UiPoint);
     }
 }

@@ -103,7 +103,7 @@ public sealed class ScriptedExploreRuntimeTests
             scenario["checkpoints"] = new JsonArray(new JsonObject
             {
                 ["id"] = "chest", ["name"] = "宝箱", ["description"] = "REVIEW_CHECKPOINT",
-                ["condition"] = optional, ["exposeToPlanner"] = true
+                ["condition"] = optional, ["exposeToPlanner"] = true, ["useForStagnation"] = true
             });
         }
         if (mode == "objective-only") scenario["goal"]!.AsObject().Remove("success");
@@ -175,6 +175,7 @@ public sealed class ScriptedExploreRuntimeTests
         using var result = JsonDocument.Parse(output.ToString()); var details = result.RootElement.GetProperty("details");
         Assert.Equal("scripted-ui-explore", details.GetProperty("driver").GetString());
         Assert.DoesNotContain("REVIEW_", output.ToString());
+        if (mode is "objective-only" or "roundtrip") AssertCheckpoint(details, mode == "roundtrip");
         if (mode == "objective-only")
         {
             Assert.Equal("Unverified", result.RootElement.GetProperty("status").GetString());
@@ -254,6 +255,26 @@ public sealed class ScriptedExploreRuntimeTests
         var command = arguments.Contains("--json", StringComparer.Ordinal) ? arguments : [.. arguments, "--json"];
         var exit = await CliApplication.ExecuteAsync(command, output, token);
         return (exit, JsonDocument.Parse(output.ToString()));
+    }
+
+    private static void AssertCheckpoint(JsonElement details, bool initiallyReached)
+    {
+        var point = Assert.Single(details.GetProperty("checkpoints").EnumerateArray());
+        Assert.Equal("chest", point.GetProperty("id").GetString());
+        Assert.Equal(initiallyReached ? "InitiallyReached" : "Reached", point.GetProperty("status").GetString());
+        Assert.Equal(initiallyReached, point.GetProperty("initiallyReached").GetBoolean());
+        Assert.Equal(initiallyReached ? 0 : 1, point.GetProperty("reachCount").GetInt32());
+        var reach = initiallyReached ? point.GetProperty("initial") : Assert.Single(point.GetProperty("reaches").EnumerateArray());
+        if (initiallyReached)
+        {
+            Assert.Equal(0d, reach.GetProperty("runMilliseconds").GetDouble());
+            Assert.Equal(JsonValueKind.Null, reach.GetProperty("previousActionNumber").ValueKind);
+        }
+        else Assert.Equal(1, reach.GetProperty("previousActionNumber").GetInt32());
+        Assert.False(reach.GetProperty("traceReferencesIncomplete").GetBoolean());
+        var id = Assert.Single(reach.GetProperty("traceObservationIds").EnumerateArray()).GetString();
+        using var primary = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(details.GetProperty("artifactDirectory").GetString()!, "primary.json")));
+        Assert.Contains(primary.RootElement.GetProperty("observations").EnumerateArray(), o => o.GetProperty("observationId").GetString() == id);
     }
 
     private static string RoundTripCandidatePath(JsonElement response)
@@ -365,6 +386,7 @@ public sealed class ScriptedExploreRuntimeTests
             Assert.NotEqual(exploreRunId, details.GetProperty("runId").GetString());
             Assert.True(details.GetProperty("progress").GetProperty("planCompleted").GetBoolean());
             Assert.True(details.GetProperty("progress").GetProperty("goalVerified").GetBoolean());
+            if (sourceRun is null) AssertCheckpoint(details, initiallyReached: true);
             Assert.Equal(1, details.GetProperty("progress").GetProperty("completedSteps").GetInt32());
             Assert.Equal("Player", details.GetProperty("click").GetProperty("profile").GetString());
             var pid = Path.Combine(root, phase + ".pid"); Assert.Equal("1", await File.ReadAllTextAsync(pid + ".clicks"));

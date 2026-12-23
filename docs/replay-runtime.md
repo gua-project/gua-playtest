@@ -74,7 +74,7 @@ plan accept --managed-root <private-plans> --plan <managed-plan.json>
 
 A required success Goal and optional failure Goal follow the [condition read
 rules](observation-runtime.md#condition-reads). All branches, including Setup,
-Plan initial and checkpoints, need approved reads. Scenario Setup is an
+Plan initial, Plan checkpoints and Scenario Checkpoints, need approved reads. Scenario Setup is an
 immediate read-only assertion, target search or all/any group. Setup and
 Plan initial must hold at the certified starting boundary. Replay never writes
 a Trace snapshot back to the game.
@@ -83,6 +83,8 @@ For N steps, `beforeStep` runs from 0 through N. Checkpoints at the same
 boundary run in file order with fresh observation authority and their own
 finite timeout. A capture shares identical reads across Goal and checkpoint
 conditions. Each condition retains its own evaluation history.
+Only Plan waits contribute to `completedCheckpoints`. See `details.checkpoints` for
+[Scenario reach history](scenario-checkpoints.md), including runs with zero steps.
 
 `afterPlan` retains an early verified Goal and continues to check failure,
 actions and checkpoints. If the last action succeeds first, the approved Goal

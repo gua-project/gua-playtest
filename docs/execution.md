@@ -83,7 +83,7 @@ a receipt or reopen its observation opportunity. Emergency diagnostics share the
 ordinary bounded traversal that prioritizes original leaves over deep wrappers,
 while using CLR stack capture without invoking overridden diagnostic getters.
 Certified initial data is classified once against the already-validated certificate
-timestamp, retaining its copied failure/Goal facts even if cancellation was already
+timestamp, retaining its copied failure/Goal and Scenario Checkpoint facts even if cancellation was already
 requested. Fresh provider clock validation, observation registration and lifecycle
 arbitration run in a finite initial owner stage under the original Running deadline,
 before driver work can start. Cancellation/deadline can finalize and release resources
@@ -190,6 +190,25 @@ The approved ledger requires the same evaluation observation for prerequisites, 
 After Setup, identity, compatibility and mode availability are ready, #8 calls `run.ArmRunningBoundary()` once. This creates a session-owned `RunStartCapture` capability and a unique RequestId with current real/condition readiness floors. #7/#8 must correlate a **new synchronized subscription/capture** to this request. `capture.Certify(captureRequestId, capturedRealAt, initialRunObservation, synchronizationEvidence, preconditionsSatisfied)` checks matching request, true prerequisite confirmation, nonempty bounded synchronization evidence, timestamps at/after readiness and at/before current clocks, and preparation capture deadline. It retains the exact immutable initial evidence unit. False prerequisites, an earlier preparation snapshot, mismatched request, future/regressing clocks and cross-Run reuse are rejected. Arming is a trusted controller assertion of completed Setup/compatibility, not a Planner permission or a string-based proof of host capabilities. Only the actual adapter can establish source/epoch/cursor synchronization and compare prerequisites in that same unit; a fabricated evidence ID is not source continuity.
 
 `BeginRunning(RunStartBoundary)` accepts only the opaque one-use certificate owned by that session. Both condition sessions start at its condition timestamp and the real maxDuration origin is its **paired real capture timestamp**. Delivery lag consumes the original real budget; it never resets the deadline at delivery. No hold can start before the initial observed True at this boundary. The provider must retain every intervening relevant change or invalidate continuity. The bool preparation/parameterless BeginRunning path remains for trusted controller tests and simpler adapters; once a certified capture is armed it cannot bypass certification. The production #8 START-005 path uses the certificate overload, not an unrelated second snapshot.
+
+### Scenario Checkpoint observations
+
+Pass `ProgressDefinitions.FromScenarioCheckpoints(scenario, options, catalog)` as
+`RunSession`'s optional `scenarioProgress`. Supply `RunObservation.Checkpoints` at
+the certified start and every fresh capture, including captures inside approved work.
+Each `CheckpointUnit` uses the exact Scenario ID, its own condition paths and, when
+available, Gua Trace observation IDs in leaf order. A provider using separate real
+and condition clocks can pair the capture with `CheckpointObservation.RealCapturedAt`.
+Missing units break unproven holds. Timer-only cycles do not count as captures.
+
+The owner evaluates each tree at the same validated condition timestamp as Goal.
+The earliest pending time condition can request another capture. Reaching or
+expiring a Scenario Checkpoint contributes no terminal candidate. Observation
+contract violations retain the usual priority. The owner freezes the ordered
+[Checkpoint results](scenario-checkpoints.md) in `RunSnapshot.Checkpoints` at
+primary publication and returns that same list in `RunOutcome.Checkpoints`.
+Both fields are private to the host and excluded from default JSON serialization.
+The local CLI projects a bounded summary explicitly.
 
 PlannerOutputInvalid/PlannerUsageLimit/PlannerConnectionFailure represent noncontinuable Planner failures (PLANNER-010), after bounded unsent rejection/retry policy. They are Failed/origin Planner, never Scenario Invalid. Monitor cancellation is advisory: #11 must perform bounded owner input release before actual backend interruption. Its backend cancellation source is separate from the monitor's token so caller cancellation cannot bypass that ordering.
 

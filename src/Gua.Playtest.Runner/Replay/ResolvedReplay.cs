@@ -4,6 +4,7 @@ using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Conditions;
 using Gua.Playtest.Runner.Execution;
+using Gua.Playtest.Runner.Exploration;
 
 namespace Gua.Playtest.Runner.Replay;
 
@@ -22,6 +23,7 @@ public sealed class ResolvedReplay
     public PreparedCondition? Success { get; }
     public PreparedCondition? Failure { get; }
     public PreparedCondition? Initial { get; }
+    public ProgressDefinitions ScenarioProgress { get; }
     internal IReadOnlyList<(int BeforeStep, PreparedCondition Condition, TimeSpan Timeout)> Checkpoints { get; }
 
     internal ResolvedReplay(ValidatedFile planFile, ValidatedFile scenarioFile, ValidatedFile recordingFile,
@@ -34,6 +36,7 @@ public sealed class ResolvedReplay
         recording = recordingFile.CopyJson();
         PlanSha256 = planFile.Sha256; ScenarioSha256 = scenarioFile.Sha256; RecordingSha256 = recordingFile.Sha256;
         Success = Prepare(scenario.Goal.Success); Failure = Prepare(scenario.Goal.Failure); Initial = Prepare(plan.Initial);
+        ScenarioProgress = ProgressDefinitions.FromScenarioCheckpoints(scenario, options, catalog);
         Checkpoints = Array.AsReadOnly(plan.Checkpoints.Select(c => (checked((int)c.BeforeStep),
             Prepare(c.Condition)!, TimeSpan.FromMilliseconds(c.TimeoutMilliseconds))).ToArray());
         if (plan.Timing == "recorded" || recording["steps"]!.AsArray().Any(step => step!["action"]!.GetValue<string>() == "game_input"))

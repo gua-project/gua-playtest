@@ -147,6 +147,15 @@ public sealed class ObservationRuntimeTests : IDisposable
                 }
                 scenario["goal"]!["success"] = new JsonObject { ["kind"] = "all", ["conditions"] = parts };
             }
+            if (mutation is "property-hold" or "property-mixed")
+            {
+                var absent = contains.DeepClone();
+                absent["expected"]!["value"] = new JsonArray("missing");
+                scenario["checkpoints"] = new JsonArray(
+                    new JsonObject { ["id"] = "inventory", ["name"] = "Inventory", ["condition"] = scenario["goal"]!["success"]!.DeepClone() },
+                    new JsonObject { ["id"] = "optional", ["name"] = "Optional",
+                        ["condition"] = new JsonObject { ["kind"] = "time", ["withinMilliseconds"] = 0, ["condition"] = absent } });
+            }
         }
         if (mutation == "actions") environment["permissions"]!["actionIds"] = new JsonArray("buy");
         await File.WriteAllTextAsync(Path.Combine(root, "scenario.json"), scenario.ToJsonString());
@@ -422,6 +431,18 @@ public sealed class ObservationRuntimeTests : IDisposable
         Assert.True(IsExited(pid), "The exact owned process must be gone before returning the Run result.");
         var directory = details.GetProperty("artifactDirectory").GetString()!;
         using var metadata = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "run.json")));
+        if (mode is "property-hold" or "property-mixed")
+        {
+            var points = details.GetProperty("checkpoints");
+            Assert.Equal("Reached", points[0].GetProperty("status").GetString());
+            var reach = Assert.Single(points[0].GetProperty("reaches").EnumerateArray());
+            Assert.True(reach.GetProperty("conditionMilliseconds").GetDouble() >= 100);
+            Assert.Equal(JsonValueKind.Null, reach.GetProperty("previousActionNumber").ValueKind);
+            Assert.Equal(mode == "property-hold" ? 1 : 4, reach.GetProperty("traceObservationIds").GetArrayLength());
+            Assert.False(reach.GetProperty("traceReferencesIncomplete").GetBoolean());
+            Assert.Equal("NotReached", points[1].GetProperty("status").GetString());
+            Assert.Empty(Directory.GetFiles(directory, "recording.json", SearchOption.AllDirectories));
+        }
         var inputs = metadata.RootElement.GetProperty("inputs").EnumerateArray().ToArray();
         var runtime = inputs.Single(x => x.GetProperty("name").GetString() == "effective-runtime");
         var sourceEnvironment = inputs.Single(x => x.GetProperty("name").GetString() == "environment");
