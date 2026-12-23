@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -21,9 +22,12 @@ public sealed record ScenarioReview(string ScenarioName, string? ScenarioDescrip
     {
         if (string.IsNullOrEmpty(value) || value.Length > 2 * limit) return false;
         bool hasText = false;
-        foreach (var rune in value.EnumerateRunes())
+        var remaining = value.AsSpan();
+        while (!remaining.IsEmpty)
         {
-            if (--limit < 0) return false;
+            if (--limit < 0 || Rune.DecodeFromUtf16(remaining, out var rune, out int consumed) != OperationStatus.Done)
+                return false;
+            remaining = remaining[consumed..];
             if (multiline && rune.Value == '\n') continue;
             if (rune.Value is < 32 or >= 127 and <= 159 or 0x2028 or 0x2029) return false;
             // ECMAScript includes the zero width no-break space in \s, .NET does not.

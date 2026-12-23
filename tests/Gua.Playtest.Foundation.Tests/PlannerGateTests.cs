@@ -90,6 +90,14 @@ public sealed class PlannerGateTests
         => new Setup(publicCheckpoints: labels).Begin().CopyInput();
 
     [Fact]
+    public void ScenarioCheckpointMalformedLabelIsNotReplacedDuringProjection()
+    {
+        var error = Assert.Throws<ArgumentException>(() => ProjectLabels(new PlannerCheckpoint("label", "\ud800")));
+        Assert.Equal("ProjectedPlannerInputInvalid", error.Message);
+        Assert.Equal("\uFFFD", Assert.Single(ProjectLabels(new PlannerCheckpoint("label", "\uFFFD")).Checkpoints!).Name);
+    }
+
+    [Fact]
     public void ScenarioCheckpointEmptyProjectionOmitsTheOptionalWireField()
     {
         var input = ProjectLabels();

@@ -75,7 +75,9 @@ public sealed class PlannerGate
             remaining, basis.Observation, basis.ActionDefinitions, shared.Feedback.Select(x => new JsonObject
             { ["code"] = x.Code.ToString(), ["relatedDecisionRequestId"] = x.DecisionRequestId }).ToArray())
             { Checkpoints = checkpoints };
-        if (!PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(input)), "plannerInput").IsValid)
+        // Reject malformed UTF-16 before the JSON writer could substitute a replacement character.
+        if (checkpoints?.Any(point => point is null || !ScenarioReview.IsValidLabel(point.Name)) == true ||
+            !PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(input)), "plannerInput").IsValid)
             throw new ArgumentException("ProjectedPlannerInputInvalid");
         var permit = run.RequestPlanner(recovering);
         if (permit is null) return null;

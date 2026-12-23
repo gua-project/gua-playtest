@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Gua.Playtest.Core.Contracts;
 using Xunit;
@@ -227,6 +228,50 @@ public sealed class ScenarioCheckpointTests : IDisposable
         points.Add(Point("p100"));
         var report = await Validate(scenario);
         Assert.Equal(("CheckpointLimitExceeded", "/checkpoints"), (report.Code, report.Pointer));
+    }
+
+    [Theory]
+    [InlineData("scenario.json", false)]
+    [InlineData("scenario.json", true)]
+    [InlineData("plan.json", false)]
+    [InlineData("plan.json", true)]
+    [InlineData("registry.json", false)]
+    [InlineData("registry.json", true)]
+    public async Task CheckpointStateTextMustDecodeEvenThroughFixedReferences(string entry, bool assertion)
+    {
+        var scenario = Scenario();
+        var point = Point("second");
+        if (assertion)
+        {
+            point["condition"] = scenario["goal"]!["success"]!.DeepClone();
+            point["condition"]!["read"]!["field"] = "active";
+        }
+        (point["condition"]!["read"] ?? point["condition"]!)["target"] = JsonNode.Parse(
+            """{"source":"object","selector":{"state":{"key":"PRIVATE_KEY","value":"STATE_VALUE"}}}""");
+        scenario["checkpoints"] = new JsonArray(Point("first"), point);
+        File.Copy(Path.Combine(Fixtures, "recording.json"), Path.Combine(root, "recording.json"));
+        var validator = new StaticContractValidator([root]);
+        var path = Path.Combine(root, "scenario.json");
+        var template = await File.ReadAllTextAsync(Path.Combine(Fixtures, entry));
+        const string pin = "0d3286f141bc59214a1d70972a9f255c34633f85f5c61032fb81c4c006458d0b";
+        foreach (string token in new[] { "\"\\ud800\"", "\"\\udc00\"", "\"開封済み📦\"", "null", "1e308" })
+        {
+            await File.WriteAllTextAsync(path, scenario.ToJsonString().Replace("\"STATE_VALUE\"", token, StringComparison.Ordinal));
+            if (entry != "scenario.json")
+            {
+                var hash = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(path)));
+                await File.WriteAllTextAsync(Path.Combine(root, entry), template.Replace(pin, hash, StringComparison.Ordinal));
+            }
+            var report = await validator.ValidateFileAsync(Path.Combine(root, entry));
+            if (token.Contains("\\u", StringComparison.Ordinal))
+            {
+                Assert.Equal("UnicodeInvalid", report.Code);
+                Assert.Equal("/checkpoints/1/condition", report.Pointer);
+                Assert.Empty(report.Files);
+                Assert.DoesNotContain("PRIVATE_KEY", report.ToString());
+            }
+            else Assert.True(report.IsValid, report.Code);
+        }
     }
 
     [Theory]

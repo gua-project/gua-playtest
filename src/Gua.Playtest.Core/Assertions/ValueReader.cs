@@ -58,6 +58,14 @@ internal static class ValueReader
     {
         if (target is not JsonObject map || ContractSemantics.Text(map, "source") != "object" ||
             map["selector"] is not JsonObject selector) return;
+        // state.value admits several primitive types. A schema type check alone may leave a
+        // malformed escaped string unread until after a hash-pinned Scenario was accepted.
+        if (selector["state"] is JsonObject state && state["value"] is JsonValue value &&
+            value.GetValueKind() == JsonValueKind.String)
+        {
+            try { CheckUnicode(value.GetValue<string>()); }
+            catch (InvalidOperationException) { throw new ContractException("UnicodeInvalid"); }
+        }
         if (selector["limit"] is JsonValue limit && limit.GetValueKind() == JsonValueKind.Number)
         {
             var count = WireIntegers.Read(limit.ToJsonString(), uint.MaxValue);

@@ -1309,12 +1309,16 @@ public sealed class CodexProtocolTests
     public async Task ScenarioCheckpointRedactionDropsUnsafeLabelsAndKeepsValidIds(bool keepPublic)
     {
         var labels = new List<PlannerCheckpoint> { new("secret-id", "Hidden"), new("chest", "secret-name"),
-            new("rewrite-id", "Changed identity") };
-        if (keepPublic) labels.Add(new("first", "宝箱Aを回収"));
+            new("rewrite-id", "Changed identity"), new("high", "split-high"), new("low", "split-low") };
+        if (keepPublic) labels.AddRange([new("first", "宝箱Aを回収📦"), new("second", "\uFFFD")]);
         var input = PlannerGateTests.ProjectLabels(labels.ToArray());
         var transport = Started(); transport.Add(Completed(Decision(input.DecisionRequestId)));
         var policy = new PersistenceRedactor(["secret-id", "secret-name"], []);
-        string Redact(string value) => value == "rewrite-id" ? "another-id" : policy.Redact(value);
+        string Redact(string value) => value switch
+        {
+            "rewrite-id" => "another-id", "split-high" => "📦"[..1], "split-low" => "📦"[1..],
+            _ => policy.Redact(value)
+        };
         var reply = await Backend(transport, Redact).DecideAsync(input, default);
         Assert.Equal(CodexReplyStatus.Completed, reply.Status);
         Assert.All(transport.Writes, line => Assert.DoesNotContain("secret-", line));
@@ -1323,7 +1327,7 @@ public sealed class CodexProtocolTests
         var exchange = PlannerExchange.Validate(Encoding.UTF8.GetBytes(sent), "plannerInput");
         Assert.Equal("Valid", exchange.Code);
         var parsed = Assert.IsType<PlannerInputDocument>(exchange.Document);
-        if (keepPublic) Assert.Equal(labels[^1], Assert.Single(parsed.Checkpoints!));
+        if (keepPublic) Assert.Equal(labels.TakeLast(2), parsed.Checkpoints!);
         else Assert.DoesNotContain("checkpoints", sent);
         Assert.Equal(labels.Count, input.Checkpoints!.Length);
     }
