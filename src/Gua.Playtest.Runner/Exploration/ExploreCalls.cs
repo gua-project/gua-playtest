@@ -10,15 +10,30 @@ internal sealed class ExploreCalls(ApprovedDecision decision) : IExploreCalls, I
     private readonly Channel<Action> queue = Channel.CreateBounded<Action>(new BoundedChannelOptions(1)
     { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly CancellationTokenSource closed = new();
+    private readonly GuardedSubmission submission = new();
+    internal Task ObservationReady => submission.Ready;
     public ValueTask<T> ReadAsync<T>(Func<T> read, CancellationToken token) => Enqueue(read, token);
+    public async ValueTask<T> PollGuardedAsync<T>(Func<T> poll, CancellationToken token)
+    {
+        var pending = await Enqueue(() => Task.Run(poll, token), token).ConfigureAwait(false);
+        var result = await pending.ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
     public ValueTask<T> SendAsync<T>(int index, Func<Action, ExploreSend<T>> send, CancellationToken token)
-        => Enqueue(() =>
+        => SendCore(index, null, send, token);
+    public ValueTask<T> SendGuardedAsync<T>(int index, Task published, Func<Action, ExploreSend<T>> send, CancellationToken token)
+        => SendCore(index, published, send, token);
+    private ValueTask<T> SendCore<T>(int index, Task? published, Func<Action, ExploreSend<T>> send, CancellationToken token)
+    {
+        bool began = false;
+        ExploreSend<T> Submit()
         {
             if (decision.DispatchClosedByGoal) throw new ExploreDispatchClosedByGoalException();
-            bool began = false;
-            var reply = send(() =>
+            return send(() =>
             {
-                if (began) throw new InvalidOperationException("ExploreSendRepeated");
+                if (began || published?.IsCompleted == true) throw new InvalidOperationException("ExploreSendRepeated");
+                token.ThrowIfCancellationRequested();
                 if (decision.BeginDispatch(index) != PlannerFeedbackCode.Approved)
                 {
                     if (decision.DispatchClosedByGoal) throw new ExploreDispatchClosedByGoalException();
@@ -26,6 +41,9 @@ internal sealed class ExploreCalls(ApprovedDecision decision) : IExploreCalls, I
                 }
                 began = true;
             });
+        }
+        T Account(ExploreSend<T> reply)
+        {
             if (reply.Sent && !began)
             {
                 decision.RecordUnconfirmedSend(index);
@@ -33,7 +51,16 @@ internal sealed class ExploreCalls(ApprovedDecision decision) : IExploreCalls, I
             }
             if (reply.Sent) decision.ConfirmSent(index);
             return reply.Value;
-        }, token);
+        }
+        if (published is null) return Enqueue(() => Account(Submit()), token);
+        return AwaitReply();
+        async ValueTask<T> AwaitReply()
+        {
+            var pending = await Enqueue(() => submission.Start(published, Submit, token), token).ConfigureAwait(false);
+            var reply = await pending.WaitAsync(token).ConfigureAwait(false);
+            return await Enqueue(() => Account(reply), token).ConfigureAwait(false);
+        }
+    }
 
     private async ValueTask<T> Enqueue<T>(Func<T> action, CancellationToken token)
     {
@@ -57,7 +84,7 @@ internal sealed class ExploreCalls(ApprovedDecision decision) : IExploreCalls, I
     {
         // A completed callback may wake a worker that immediately queues the next segment request.
         // Bound this drain; monitoring takes a fresh capture between subsequent batches.
-        for (int count = 0; count < 1000 && queue.Reader.TryRead(out var call); count++) call();
+        for (int count = 0; count < 1000 && ObservationReady.IsCompleted && queue.Reader.TryRead(out var call); count++) call();
     }
     public async ValueTask WaitAsync(CancellationToken token)
     { await queue.Reader.WaitToReadAsync(token).ConfigureAwait(false); }

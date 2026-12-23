@@ -31,13 +31,13 @@ public sealed partial class RunTests
     private static RunLimits Limits(long actions = 3, long decisions = 3, long recovery = 2)
         => new(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1),
             TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1), actions, decisions, recovery, 1024);
-    private static PreparedCondition Condition(bool time = false)
+    internal static PreparedCondition Condition(bool time = false)
     {
         var node = JsonNode.Parse("""{"kind":"assertion","read":{"region":"standard","target":{"source":"ui","selector":{"role":{"value":"button"}}},"field":"visible","valueType":{"type":"bool"}},"quantifier":"one","operator":"equals","expected":{"type":"bool","value":true}}""")!.AsObject();
         if (time) node = new() { ["kind"] = "time", ["condition"] = node, ["withinMilliseconds"] = 5000 };
         return PreparedCondition.Create(node, new(10, 1000));
     }
-    private static ConditionObservationUnit Unit(string value = "true", bool time = false)
+    internal static ConditionObservationUnit Unit(string value = "true", bool time = false)
         => new([KeyValuePair.Create(time ? "$/condition" : "$", new ConditionLeafObservation("scope", true,
             [new ConditionTargetObservation("target", "{\"type\":\"bool\",\"value\":" + value + "}")]))]);
     private static RunSession Running(Clock clock, bool success = true, bool failure = false,

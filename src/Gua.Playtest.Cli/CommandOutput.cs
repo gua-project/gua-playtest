@@ -32,12 +32,16 @@ internal static class CommandOutput
         return exit;
     }
     internal static async Task<int> WriteAsync(TextWriter output, TextWriter diagnostics, bool json,
-        string status, string code, int exit, object? details = null)
+        string status, string code, int exit, object? details = null, PersistenceRedactor? redactor = null)
     {
         if (exit != 0) await diagnostics.WriteLineAsync(code);
-        await output.WriteLineAsync(json
-            ? Serialize(status, code, details)
-            : $"{status}: {code}");
+        var text = json ? Serialize(status, code, details) : $"{status}: {code}";
+        // Runtime network keys are fixed-width ASCII hex. A bridge can echo
+        // one even in a syntactically valid ID or rejection code. Keep only
+        // Runner-owned status and cause if the diagnostic payload collides.
+        if (json && redactor is not null && redactor.Redact(text) != text)
+            text = Serialize(status, code);
+        await output.WriteLineAsync(text);
         return exit;
     }
 }

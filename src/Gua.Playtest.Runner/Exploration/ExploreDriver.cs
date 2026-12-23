@@ -25,7 +25,11 @@ public static class ExploreDriver
         public TimeSpan? NextConditionEvaluationAt => nextProgressEvaluation();
         public async ValueTask<RunObservation> CaptureAsync(CancellationToken token)
         {
-            Calls?.Pump();
+            if (Calls is { } calls)
+            {
+                calls.Pump();
+                await calls.ObservationReady.WaitAsync(token).ConfigureAwait(false);
+            }
             ExploreObservation frame;
             try { frame = await source.CaptureAsync(token).ConfigureAwait(false); }
             catch (OperationCanceledException exception) when (token.IsCancellationRequested && exception.CancellationToken == token) { throw; }
@@ -167,8 +171,11 @@ public static class ExploreDriver
                     completed =>
                     {
                         if (completed.OriginalException is { } exception) run.RecordException(exception);
-                        if (completed.Status == ExploreWorkStatus.Completed && completed.InputsNeutral)
-                            approved.ConfirmResult();
+                        // A negative host result also needs timely acceptance.
+                        // Events still submits ActionFailed for arbitration.
+                        if (completed.Status is ExploreWorkStatus.Completed or ExploreWorkStatus.Failed && completed.InputsNeutral &&
+                            approved.ConfirmResult() && kind == "execute")
+                            work.OnExecutionConfirmed();
                     }).ConfigureAwait(false);
                 if (result.Completed) receipt = result.Value;
                 if (run.Primary is null && run.HasSuccessCondition && !run.GoalVerified &&

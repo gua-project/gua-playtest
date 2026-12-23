@@ -94,6 +94,14 @@ public sealed partial class FixtureIntegrationTests
             if (id == "shop-response-lost")
             {
                 Assert.Equal("ActionUnconfirmed", command["code"]!.GetValue<string>());
+                Assert.Equal("TimedOut", details["click"]!["status"]!.GetValue<string>());
+                Assert.Equal("Enqueued", details["click"]!["stage"]!.GetValue<string>());
+                Assert.Null(details["click"]!["succeeded"]);
+                var trace = GuaTraceReader.Read(Path.GetDirectoryName(Assert.Single(
+                    Directory.GetFiles(run.FilePath(run.RunId), "manifest.json", SearchOption.AllDirectories)))!);
+                var end = Assert.Single(trace.Events, e => e.Type == "runner.action-unconfirmed").Data;
+                Assert.Equal("TimedOut", end.GetProperty("Status").GetString());
+                Assert.Equal(details["click"]!["actionExecutionId"]!.GetValue<string>(), end.GetProperty("ActionExecutionId").GetString());
                 var primary = JsonNode.Parse(File.ReadAllBytes(run.FilePath(Path.Combine(run.RunId, "primary.json"))))!;
                 Assert.Contains(primary["events"]!.AsArray(), e => e!["reason"]!.GetValue<string>() == "WaitExpired");
                 Assert.False(details["progress"]!["planCompleted"]!.GetValue<bool>());
@@ -146,6 +154,7 @@ public sealed partial class FixtureIntegrationTests
         environment["permissions"]!["actionIds"] = new JsonArray("click");
         var check = JsonNode.Parse(File.ReadAllBytes(scenario))!["goal"]!["success"]!["read"]!.DeepClone();
         environment["permissions"]!["reads"] = new JsonArray([check, .. ScriptedUiExplore.PublicReads("purchase")]);
+        if (run.Id == "load-shop") environment["fixture"] = new JsonObject { ["fixtureId"] = "shop-checkpoint" };
         environment["trace"]!["savePolicy"] = "always";
         environment["trace"]!["captureMode"] = "streaming";
         run.Write("environment.json", environment);
@@ -157,6 +166,7 @@ public sealed partial class FixtureIntegrationTests
         args.AddRange(plan is null ? ["--scenario", scenario, "--target-id", "purchase"]
             : ["--plan", plan, "--managed-root", managed!]);
         if (allowCandidate) args.Add("--allow-candidate");
+        if (run.Id == "load-shop") args.AddRange(["--setup-click", "shop-checkpoint=load"]);
         foreach (string argument in run.Arguments) args.AddRange(["--argument", argument]);
         using var output = new StringWriter();
         // Same trusted preallocated Run ID path as QA. No blocking I/O in admission.
@@ -165,7 +175,7 @@ public sealed partial class FixtureIntegrationTests
             : await ReplayRunCommand.ExecuteAsync(args.ToArray(), output, TextWriter.Null, true, token, attemptRunId: run.RunId);
         await File.WriteAllTextAsync(run.FilePath("command.json"), output.ToString(), token);
         var command = JsonNode.Parse(output.ToString())!.AsObject();
-        Assert.True(exit == (run.Id == "shop-normal" ? 0 : 1), $"{run.DirectoryPath} exit {exit} code {command["code"]}");
+        Assert.True(exit == (run.Id is "shop-normal" or "load-shop" ? 0 : 1), $"{run.DirectoryPath} exit {exit} code {command["code"]}");
         var details = command["details"]!;
         Assert.Equal(run.RunId, details["runId"]!.GetValue<string>());
         Assert.True(details["postProcessingComplete"]!.GetValue<bool>(), run.DirectoryPath);

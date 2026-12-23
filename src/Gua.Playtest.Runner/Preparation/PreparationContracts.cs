@@ -7,7 +7,8 @@ public enum PlayMode { Explore, Replay }
 public enum PreparationStage { Started, Ownership, Launch, Connect, Identity, Setup, Planner, Synchronize, Preconditions, Ready, RetryDelay }
 public enum PreparationCode { Started, Completed, Busy, LaunchFailed, ConnectionFailed, IdentityMismatch, CapabilityUnavailable,
     OutstandingRequests, SetupForbidden, SetupFailed, SetupUnconfirmed, PlannerUnavailable, IdentityUnavailable, SynchronizationFailed, StaleObservation, PreconditionsUnsatisfied,
-    Cancelled, Timeout, ProcessExited, TraceUnavailable, NavigationUnavailable, NavigationIncompatible }
+    Cancelled, Timeout, ProcessExited, TraceUnavailable, NavigationUnavailable, NavigationIncompatible,
+    InvalidContract, ObservationContractViolation }
 public sealed record PreparationEvent(PreparationStage Stage, PreparationCode Code);
 /// <summary>Worker-safe, owner-independent adapter to the common Trace lifecycle sink, entered before launching.
 /// Record may persist evidence only; it has no Run/cleanup/dispatch authority. Never Planner feedback.</summary>
@@ -22,6 +23,8 @@ public sealed record PreparationPolicy(HostMode HostMode, PlayMode PlayMode, Uri
     TimeSpan ShutdownTimeout, NavigationPreparationPolicy? Navigation = null)
 {
     public Guid? AttachedDeviceId { get; init; }
+    /// <summary>Require this exact trusted fixture for a named Environment start.</summary>
+    public string? RequiredFixtureId { get; init; }
 }
 // Returned metadata, including capability membership, is pure and worker-safe.
 public sealed record HostIdentity(string? AttestedGameBuildId, string Protocol, string Profile, string Clock,
@@ -45,6 +48,15 @@ public interface IApprovedSetup
     int MaximumOperations { get; }
     TimeSpan Timeout { get; }
     ValueTask<SetupReceipt> ExecuteOperationAsync(int index, IPreparationConnection connection, CancellationToken cancellationToken);
+    /// <summary>Recheck the original preparation, fixture and operation deadlines
+    /// immediately before an effect. Adapters that resolve a target asynchronously
+    /// must call authorizeDispatch after resolution, inside their transport guard.</summary>
+    ValueTask<SetupReceipt> ExecuteOperationAsync(int index, IPreparationConnection connection, Action authorizeDispatch,
+        CancellationToken cancellationToken)
+    {
+        authorizeDispatch();
+        return ExecuteOperationAsync(index, connection, cancellationToken);
+    }
 }
 public interface IPreparationConnection
 {
@@ -85,7 +97,12 @@ public interface IPreparationPlannerCheck
 }
 public sealed class PreparationException(PreparationStage stage, PreparationCode code,
     Exception? innerException = null, RunPhase phase = RunPhase.Preparation)
-    : RunFailureException(new(RunReason.ExecutionError, phase, RunOrigin.Host), innerException)
+    : RunFailureException(code switch
+    {
+        PreparationCode.InvalidContract => new(RunReason.InvalidContract, phase, RunOrigin.Contract),
+        PreparationCode.ObservationContractViolation => new(RunReason.ObservationContractViolation, phase, RunOrigin.Contract),
+        _ => new(RunReason.ExecutionError, phase, RunOrigin.Host)
+    }, innerException)
 {
     public PreparationStage Stage { get; } = stage;
     public PreparationCode Code { get; } = code;

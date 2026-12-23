@@ -935,6 +935,32 @@ public sealed class RealBridgeTests
     }
 
     [Fact]
+    public async Task Unrelated_ui_animation_does_not_require_a_quiet_tree_for_a_world_property()
+    {
+        using var runtime = new GuaRuntime();
+        Ui(runtime, "first");
+        using var owner = runtime.CreateObserveOwner(GuaObserveSource.World);
+        using var property = owner.Property("ready", () => GuaValue.Bool(true));
+        property.Notify();
+        int changed = 0;
+        await using var proxy = new BridgeFaultProxy(Start(runtime), (command, _) =>
+        {
+            if (command.GetProperty("type").GetString() == "get_observe_snapshot")
+                Ui(runtime, "frame-" + ++changed);
+            return false;
+        });
+        using var reader = Reader(proxy.Endpoint);
+        var initial = reader.Identify();
+        var result = Assert.Single(reader.ReadConditionBatch([Read("world", "property", "ready", "bool")], initial));
+        var end = reader.Identify();
+        Assert.True(changed >= 2);
+        Assert.NotEqual(initial.UiRevision, end.UiRevision);
+        Assert.Equal(initial.ObserveRevision, end.ObserveRevision);
+        Assert.Equal(ReadAvailability.Available, result.Availability);
+        Assert.True(Assert.Single(result.Reads).Value!.Value.GetProperty("value").GetBoolean());
+    }
+
+    [Fact]
     public async Task NotifyAfterInitialSnapshotCannotExposePreChangeEvidence()
     {
         using var runtime = new GuaRuntime(); using var owner = runtime.CreateObserveOwner(GuaObserveSource.World);

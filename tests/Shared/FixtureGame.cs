@@ -18,6 +18,7 @@ public interface IFixtureScene
 {
     void BuildCourse(bool spatial);
     void BindShop(Action purchase);
+    void ShowLoad(bool title);
     void ClickShop();
     void SpawnEnemies(int count);
     int EnemyCount { get; }
@@ -32,6 +33,7 @@ public sealed class BridgeScene : IFixtureScene
     public void BuildCourse(bool spatial) { }
     private Action buy = null!;
     public void BindShop(Action purchase) => buy = purchase;
+    public void ShowLoad(bool title) { }
     public void ClickShop() => buy();
     public void SpawnEnemies(int count) => EnemyCount = count;
     public int EnemyCount { get; private set; }
@@ -62,6 +64,8 @@ public sealed class FixtureGame : IDisposable
     private long tick;
     private int coins = 50, purchases, movements, wave;
     private string mood = "calm";
+    private bool title;
+    private readonly string? networkBuild;
     private readonly bool spatial;
     private readonly Stopwatch elapsed = Stopwatch.StartNew();
     private TimeSpan lastTick;
@@ -87,8 +91,17 @@ public sealed class FixtureGame : IDisposable
         facts = new StreamWriter(new FileStream(Path.Combine(directory, "facts.jsonl"), FileMode.CreateNew, FileAccess.Write, FileShare.Read),
             new UTF8Encoding(false)) { AutoFlush = true };
         scene.BuildCourse(spatial);
-        scene.BindShop(Buy);
-        host.EnableGameInput(GuaGameInputCapabilities.Semantic, held.Clear, GuaGameInputCapabilities.Semantic);
+        title = plan.GetProperty("caseId").GetString() == "load-shop";
+        string? key = Environment.GetEnvironmentVariable("PLAYTEST_FIXTURE_NETWORK_KEY");
+        if (key != null)
+        {
+            using var process = Process.GetCurrentProcess();
+            using var image = File.OpenRead(process.MainModule!.FileName!);
+            networkBuild = "sha256-" + string.Concat(hash.ComputeHash(image).Select(x => x.ToString("x2", CultureInfo.InvariantCulture)));
+        }
+        scene.BindShop(ActivateShopControl);
+        const GuaGameInputCapabilities controls = GuaGameInputCapabilities.Semantic | GuaGameInputCapabilities.Keyboard;
+        host.EnableGameInput(controls, held.Clear, controls);
         host.PublishGameInputActions("training", new GuaGameInputActionDescriptor[]
         {
             new("right", "Move right", GuaGameInputValueType.Button, Holdable: true),
@@ -103,7 +116,9 @@ public sealed class FixtureGame : IDisposable
         var marker = plan.GetProperty("privateMarker").GetString()!;
         privateValue = privateOwner.Property("internal", () => GuaValue.String(marker), allowPlayer: false, sensitive: true);
         privateValue.Notify();
-        if (!host.StartInspectorBridge(int.Parse(Environment.GetEnvironmentVariable("GUA_BRIDGE_PORT")!, CultureInfo.InvariantCulture)))
+        int port = int.Parse(Environment.GetEnvironmentVariable("GUA_BRIDGE_PORT")!, CultureInfo.InvariantCulture);
+        if (!(key == null ? host.StartInspectorBridge(port) :
+            host.StartNetworkInspectorBridge(System.Net.IPAddress.Loopback, key, port)))
             throw new InvalidOperationException("BridgeStartFailed");
         Fact("started", new { configHash, variant, pid = Process.GetCurrentProcess().Id });
     }
@@ -112,13 +127,24 @@ public sealed class FixtureGame : IDisposable
 
     private void Shop()
     {
-        host.BeginFrame("shop");
-        host.RegisterNode(new("purchase", "button", "Buy", new(0, 0, 120, 50), Enabled: coins >= 5, Checked: purchases > 0));
+        scene.ShowLoad(title);
+        host.BeginFrame(title ? "title" : "shop");
+        if (networkBuild != null)
+            host.RegisterNode(new("playtest-build." + networkBuild, "text", "Build", new(0, 60, 120, 20)));
+        if (title) host.RegisterNode(new("load", "button", "Load shop", new(0, 0, 120, 50)));
+        else host.RegisterNode(new("purchase", "button", "Buy", new(0, 0, 120, 50), Enabled: coins >= 5, Checked: purchases > 0));
         host.EndFrame();
     }
 
-    private void Buy()
+    private void ActivateShopControl()
     {
+        if (title)
+        {
+            title = false;
+            Shop();
+            Fact("loaded", new { coins, purchases });
+            return;
+        }
         if (coins < 5) return;
         coins -= 5;
         purchases++;
@@ -160,7 +186,9 @@ public sealed class FixtureGame : IDisposable
             held.Remove((input.OwnerId, input.Target));
         else if (input.Operation == GuaGameInputOperation.Set && input.ValueJson == "true")
             held.Add((input.OwnerId, input.Target));
-        else if (input.Target == "attack" && input.Operation == GuaGameInputOperation.Press)
+        else if (input.Operation == GuaGameInputOperation.Press &&
+            (input.Kind == GuaGameInputKind.Semantic && input.Target == "attack" ||
+             input.Kind == GuaGameInputKind.Keyboard && input.Target == "KeyJ"))
         {
             // An attack alerts the room even outside the hero's reach.
             double dx = 6 - scene.X;
@@ -182,7 +210,13 @@ public sealed class FixtureGame : IDisposable
         var now = elapsed.Elapsed;
         host.TickGameInputLeases(now - lastTick);
         lastTick = now;
-        if (host.TryConsumeAction(GuaActionType.Click, "purchase", out var click))
+        if (title && host.TryConsumeAction(GuaActionType.Click, "load", out var load))
+        {
+            Fact("load", new { load.RequestId });
+            scene.ClickShop();
+            host.EmitActionResult(load, !title);
+        }
+        if (!title && host.TryConsumeAction(GuaActionType.Click, "purchase", out var click))
         {
             Fact("request", new { click.RequestId });
             int before = purchases;

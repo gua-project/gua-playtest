@@ -34,37 +34,40 @@ public sealed partial class FixtureIntegrationTests
 
     private sealed class Controls : IDisposable
     {
-        private readonly GuaWebSocketContext context;
-        private readonly GuaRemoteGuardedSession session;
-        private readonly GuaDispatchGuard guard;
+        private readonly BridgeObservations context;
+        private readonly GuardedGameInput session;
         internal readonly List<JsonElement> Receipts = [];
         public Controls(FixtureCase game, BridgeSessionIdentity identity)
         {
-            context = new GuaWebSocketContext(game.Endpoint, TimeSpan.FromSeconds(3));
-            session = context.CreateGuardedDispatchSession(identity.SourceId);
-            using var map = JsonDocument.Parse(session.GetGameInputActionsJson());
-            Assert.Equal(identity.SessionEpoch, map.RootElement.GetProperty("sessionEpoch").GetUInt64());
-            guard = new(identity.SessionEpoch, GuaObservationProfile.Player, map.RootElement.GetProperty("revision").GetUInt64(), identity.SourceId);
+            context = Reader(game);
+            session = context.CreateGuardedGameInput(game.RunId, 10, ["right", "forward", "guard", "attack"]);
+            Assert.Equal(identity.SourceId, session.SourceId);
+            Assert.Equal(identity.SessionEpoch, session.SessionEpoch);
         }
         public async Task Send(string action, string target, CancellationToken token, RunSession.ApprovedOperation? operation = null)
         {
-            var attempt = session.SendGameInput(guard, new(action + "_game_input_action", target,
-                Value: action == "set" ? true : null, LeaseMs: 5000), () =>
-                {
-                    token.ThrowIfCancellationRequested();
-                    operation?.BeginDispatch(0);
-                });
-            Assert.True(attempt.State == GuaRemoteDispatchState.Enqueued, attempt.Error ?? attempt.State.ToString());
+            var verb = action switch
+            {
+                "set" => GameInputVerb.Hold, "release" => GameInputVerb.Release, "press" => GameInputVerb.Press,
+                _ => throw new ArgumentOutOfRangeException(nameof(action))
+            };
+            var id = Guid.NewGuid().ToString("N");
+            var attempt = session.Send(id, verb, target, () => operation?.BeginDispatch(0), token);
+            Assert.True(attempt.State == GuaRemoteDispatchState.Enqueued, attempt.DispatchError ?? attempt.Reason);
             operation?.Actions!.ConfirmSent(0);
             while (attempt.State == GuaRemoteDispatchState.Enqueued)
             {
                 await Task.Delay(10, token);
-                session.Poll(attempt);
+                attempt = session.Poll(id);
             }
             Assert.Equal(GuaRemoteDispatchState.Completed, attempt.State);
             Assert.True(attempt.Completion!.Value.GetProperty("succeeded").GetBoolean());
             if (operation is not null) Assert.True(operation.ConfirmResult());
-            Receipts.Add(JsonSerializer.SerializeToElement(new { action, target, attempt.Guard, attempt.RequestId, attempt.Completion }));
+            Assert.Equal(ActionAttemptStatus.Succeeded, attempt.Status);
+            Assert.Equal(ConfirmedActionStage.HostCompleted, attempt.Stage);
+            if (verb == GameInputVerb.Release) Assert.DoesNotContain(target, session.UnconfirmedReleases);
+            Receipts.Add(JsonSerializer.SerializeToElement(new { action, target, attempt.Guard, attempt.RequestId, attempt.Completion,
+                attempt.RunId, attempt.ActionId, attempt.ActionExecutionId, attempt.Stage, attempt.Status }));
         }
         public void Dispose() { session.Dispose(); context.Dispose(); }
     }
@@ -252,6 +255,86 @@ public sealed partial class FixtureIntegrationTests
         Assert.Throws<Xunit.Sdk.InRangeException>(() => AssertPosition(2, 2.04, 2.08, 0.05));
         Assert.Throws<Xunit.Sdk.InRangeException>(() => AssertPosition(4, 3.96, 3.92, 0.05));
         Assert.Throws<Xunit.Sdk.InRangeException>(() => AssertPosition(2, 2.04, 1.96, 0.05));
+    }
+
+    [WindowsFixture]
+    public async Task Guarded_input_command_distinguishes_two_presses_from_an_attack_that_misses()
+    {
+        var suite = FixtureCase.NewSuite();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        foreach (var mode in new[] { "repeat", "miss", "physical" })
+        {
+            var game = new FixtureCase(suite, "enemies-phase-replacement", mode);
+            bool repeated = mode == "repeat", raw = mode == "physical";
+            string action = raw ? GuardedGameInput.PhysicalKeyAction : "attack";
+            string target = raw ? "KeyJ" : action;
+            var scenario = Contract("scenario");
+            scenario["scenarioId"] = "training." + mode;
+            scenario["goal"]!["objective"] = repeated ? "Alert a second enemy." : "Damage the enemy.";
+            var read = JsonNode.Parse(repeated
+                ? """{"target":{"source":"object","selector":{"id":{"value":"enemy-b"}}},"region":"standard","field":"id","valueType":{"type":"string"}}"""
+                : """{"target":{"source":"object","selector":{"id":{"value":"enemy-a"}}},"region":"observe","name":"hp","valueType":{"type":"integer"}}""")!;
+            scenario["goal"]!["success"] = repeated
+                ? new JsonObject { ["kind"] = "targets", ["target"] = read["target"]!.DeepClone(), ["operator"] = "exists" }
+                : new JsonObject { ["kind"] = "assertion", ["read"] = read.DeepClone(), ["quantifier"] = "one",
+                    ["operator"] = "lessThan", ["expected"] = JsonNode.Parse("""{"type":"integer","value":100}""") };
+            scenario["constraints"]!["allowedActionIds"] = new JsonArray(action);
+            var environment = PlayEnvironment(read, game, action);
+            environment["permissions"]!["rawInput"] = raw;
+            game.Write("environment.json", environment);
+            game.Write("scenario.json", scenario);
+            var args = Launch(game, "input-run", game.FilePath("scenario.json"));
+            args.AddRange([raw ? "--press-key" : "--press-action", target]);
+            if (repeated) args.AddRange(["--press-action", target]);
+            using var output = new StringWriter();
+            int exit = await CliApplication.ExecuteAsync([.. args, "--json"], output, deadline.Token);
+            File.WriteAllText(game.FilePath("command.json"), output.ToString());
+            Assert.True(exit == (repeated ? 0 : 1), output.ToString());
+            var result = JsonNode.Parse(output.ToString())!;
+            var details = result["details"]!;
+            Assert.Equal(repeated ? "GoalSatisfied" : "WaitExpired", result["code"]!.GetValue<string>());
+            Assert.True(details["postProcessingComplete"]!.GetValue<bool>());
+            Assert.Equal("game-input", details["driver"]!.GetValue<string>());
+            Assert.Equal(0, details["plannerRequests"]!.GetValue<int>());
+            Assert.Equal(0, details["recordedActions"]!.GetValue<int>());
+            var receipts = details["inputs"]!.AsArray();
+            var facts = game.Facts();
+            Assert.All(facts, row => Assert.Equal(game.RunId, row["runId"]!.GetValue<string>()));
+            var started = Assert.Single(facts, f => f["kind"]!.GetValue<string>() == "started");
+            Assert.Equal(details["ownedProcessId"]!.GetValue<int>(), started["data"]!["pid"]!.GetValue<int>());
+            var attacks = facts.Where(f => f["kind"]!.GetValue<string>() == "attack").Select(f => f["data"]!).ToArray();
+            Assert.Equal(repeated ? 2 : 1, attacks.Length);
+            Assert.Equal(attacks.Length, details["actions"]!.GetValue<int>());
+            Assert.Equal(attacks.Length, receipts.Count);
+            var artifact = details["artifactDirectory"]!.GetValue<string>();
+            var trace = GuaTraceReader.Read(Path.GetDirectoryName(Assert.Single(Directory.GetFiles(artifact, "manifest.json", SearchOption.AllDirectories)))!);
+            Assert.Empty(trace.Issues);
+            var events = trace.Events.Where(e => e.Type == "runner.game-input").Select(e => e.Data).ToArray();
+            Assert.Equal(attacks.Length * 2, events.Length);
+            var ids = new HashSet<string>();
+            var requests = new HashSet<ulong>();
+            for (int index = 0; index < attacks.Length; index++)
+            {
+                var receipt = receipts[index]!;
+                Assert.Equal(details["runId"]!.GetValue<string>(), receipt["runId"]!.GetValue<string>());
+                Assert.Equal("HostCompleted", receipt["stage"]!.GetValue<string>());
+                Assert.Equal("Succeeded", receipt["status"]!.GetValue<string>());
+                Assert.Equal(action, receipt["actionId"]!.GetValue<string>());
+                Assert.Equal(target, receipt["target"]!.GetValue<string>());
+                var id = receipt["actionExecutionId"]!.GetValue<string>();
+                Assert.True(ids.Add(id));
+                Assert.True(requests.Add(receipt["requestId"]!.GetValue<ulong>()));
+                Assert.Equal(attacks[index]["RequestId"]!.GetValue<ulong>(), receipt["requestId"]!.GetValue<ulong>());
+                Assert.False(attacks[index]["hit"]!.GetValue<bool>());
+                Assert.Equal(100, attacks[index]["hp"]!.GetValue<int>());
+                Assert.Equal(["Enqueued", "HostCompleted"], events.Where(e => e.GetProperty("ActionExecutionId").GetString() == id)
+                    .Select(e => e.GetProperty("Stage").GetString()));
+            }
+            game.Write("inputs.json", new { runId = details["runId"], fixtureRunId = game.RunId,
+                pid = details["ownedProcessId"], receipts, attacks, exit, reason = result["code"] });
+            game.AssertPrivateDataAbsent(artifact);
+            game.VerifySeals();
+        }
     }
 
     [WindowsFixture]

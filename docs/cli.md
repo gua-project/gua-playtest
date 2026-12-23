@@ -20,6 +20,7 @@
 | `explore` / 接続先指定のない `replay` | なし。入力の検証と上限の解決まで | 有効な入力でも終了 2 の `ProductionRuntimeUnavailable` を返します。 |
 | [`observe-run`](observation-runtime.md) | Windows でゲームを起動・接続し、観測のみ | 実行ファイルと接続先の所有権を確かめ、Scenario を評価します。 |
 | [`click-run`](single-ui-runtime.md) | Windows で明示した UI を最大１回クリック | 開始時に Goal が成立していればクリックを省きます。クリックした場合は操作の完了と Goal の成立を別々に確かめます。 |
+| [`input-run`](gua-bridge.md#input-run) | ゲームが公開したボタンまたは物理キーを順に押す | Scenario と Environment の許可を照合し、ホストの応答と Goal を別々に記録します。 |
 | [`fixed-click-run`](guild-herb.md) | Windows で Player の UI を指定順にクリック | 薬草依頼サンプルはゲームの依頼状態と所持金を照合します。 |
 | [`scripted-explore-run`](scripted-explore-runtime.md) | Windows で Player に接続し、台本型 Planner で明示した UI を最大１回クリック | 外部モデルや任意のスクリプトを使いません。開始時に Goal が成立していれば、提案もクリックも行いません。 |
 | [`replay-run` / 接続先を指定した `replay`](replay-runtime.md) | 管理された Plan の UI 操作列を再生 | `conditionSynchronized` に対応します。採用前の候補を試すには `--allow-candidate` が必要です。 |
@@ -305,7 +306,7 @@ plan create --managed-root <plans> --allow-root <root> --scenario <scenario.json
 replay-run --network-profile <local.json> --managed-root <plans> --plan <candidate-plan.json> --allow-candidate --environment <environment.json> --allow-root <root> --output-root <runs> --json
 ```
 
-Replay 前にゲームを承認済みの初期状態へ戻す。`observe-run` でも同じプロファイルを利用できる。
+Replay 前にゲームを承認済みの初期状態へ戻す。ロード用の公開ボタンがある場合は [接続先へのロードを個別に許可](preparation.md#fixture-load) できる。`observe-run` と `input-run` でも同じ接続プロファイルを利用できる。
 Scenario・Plan・入力権限の制限、Run 結果と Trace の保存規則は各コマンドと共通。
 開発端末への自動インストール、Android、生入力や座標へのフォールバックを含む Replay はこの CLI の対象外。
 

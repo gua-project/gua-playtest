@@ -15,6 +15,8 @@ public sealed class GuardedUiReplayPolicy
     private readonly bool singleClick;
     internal int MaxNodes { get; }
     internal int MaxBytes { get; }
+    /// <summary>The load control is approved only for the single preparation operation.</summary>
+    public string? SetupTargetId { get; init; }
     internal static GuardedUiReplayPolicy SingleClick { get; } = new(["click"], [], int.MaxValue, int.MaxValue, true);
 
     public GuardedUiReplayPolicy(IEnumerable<string> actionIds, IEnumerable<JsonObject> permittedReads, int maxNodes, int maxBytes)
@@ -52,7 +54,7 @@ public sealed class GuardedUiReplayPolicy
                 step.Target is not { CurrentFocus: false } target ||
                 step.CoordinateFallback is not null || step.Sensitive || step.SecretKey is not null ||
                 singleClick && (target.Id is null || step.WaitCondition is not null) ||
-                target.Id is { } id && (!Identifier(id) || target.Role is not null) ||
+                target.Id is { } id && (!Identifier(id) || target.Role is not null || id == SetupTargetId) ||
                 step.Action is GuaRecordedAction.click or GuaRecordedAction.focus or GuaRecordedAction.scroll && step.Value is not null)
                 throw new InvalidDataException("GuardedReplayUnsupported");
             if (step.WaitCondition is { } wait)

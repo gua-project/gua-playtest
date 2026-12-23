@@ -25,8 +25,10 @@ scalar read with an exact ASCII ID (1..128 characters, letters/digits or `-_.:`)
 Immediate assertions, target searches and all/any groups are allowed. Goal
 branches may also use within with a zero or omitted hold. Target searches
 need a string `id` read on the same selector. Role/name/regex selectors,
-positive holds, Observe, World, credentials, fixture, Navigation, held input
-and general action scripts are refused before launch.
+positive holds, Observe, World, inline credentials, Navigation, held input
+and general action scripts are refused before launch. An [approved launch load](preparation.md#fixture-load)
+must target a separate UI control. Its mapping and receipt stay outside the Planner input.
+Only available, identity-matched values make a complete public observation.
 
 In addition to Goal/Setup reads, Environment.permissions.reads must explicitly
 contain these public preflight reads for the command's target:
@@ -64,11 +66,22 @@ metadata route as well as observe_v1 and guarded_dispatch_v1.
 
 The proposal carries actual Run/request/observation correlation IDs. PlannerGate
 validates it and reserves the operation. ExploreDriver marshals work through
-IExploreCalls; no worker directly mutates the Run or sends an action. Before the
-SDK's actual guarded send, approval is rechecked against the public basis and
-fresh source/epoch/profile/revision. Host-side atomic guard remains authoritative
+IExploreCalls. The Runner serializes preflight with observation and grants
+one request at the SDK's guard. The latest Player snapshot must agree with the
+guard's source, epoch, profile and revision. A newer UI revision than the
+proposal is allowed after rechecking the same public target's visible and
+enabled values. A replacement ID, stale read or rollback fails this check.
+Host-side atomic guard remains authoritative
 for changes after that hook. Stale or cancelled unsent work is refused; a
 consumed/unconfirmed request is never resent.
+When opening the click owner's connections, a TCP connection error during
+the read-only handshake is recorded and allows one more handshake after
+checking process ownership and cancellation. This grants no extra time or
+decision. Protocol, profile and identity failures stop acquisition. The click
+and completion checks stay outside this recovery path.
+While the dedicated channel waits for enqueue or completion, the private
+condition monitor remains active. A host failure needs the same on-time
+confirmation as a success. Both keep their request ID and original Gua error.
 During active request settlement, cached public reads are marked stale with no
 values and retain their real original ID/time; they are not advertised as fresh
 Planner input. Fresh public capture precedes the next request. The actual send
@@ -86,7 +99,11 @@ definitions, progress is unknown; UI revision changes are not invented progress.
 RunResult, primary snapshot, mandatory cleanup and postprocessing keep their
 existing owners. Official Gua Recording contains the actual click/request and
 native pre/post revisions; `runner.explore-ui-click` Trace receipts also carry
-the proposal's Run/request/observation references. Acquisition/capture/save
+the proposal's Run/request/observation references. The first receipt or primary
+confirmation consumes the published attempt once. If the enqueue reply is
+blocked, the attempt retains its original public observation and decision in
+the Trace and primary references, with no invented host request ID. A rejected
+preflight creates no approval. Acquisition/capture/save
 failures remain distinct from no execution and cannot overwrite the primary.
 The command reports action/decision counts and script request count separately.
 
@@ -134,7 +151,15 @@ observation, including on the original e11ac4d baseline. The test requires one
 click and decision, GoalSatisfied, CaptureFailed with zero recorded actions,
 incomplete post-processing and exit 11. It checks that no Recording was saved
 and the private completion marker is absent from output and saved artifacts.
-Other fixture rows, contract examples and product timeouts are unchanged. A response
+All rows expecting a native click share this window, including the negative
+host response and objective-only finish. The negative case also matches
+the host consumption journal to the request ID and checks one completion
+emission attempt, the original error and the Runner's failed result.
+In Windows CI the earlier one-second limit expired before this click
+was dispatched. This test reported no action and could not verify the
+negative response. Controlled tests check that a failure at 999 ms is
+confirmed once and one at 1000 ms remains unconfirmed.
+Zero-click fixture rows, contract examples and product timeouts are unchanged. A response
 can still correctly expire before send if it exceeds the fixture's finite limit.
 These are explicit integration-test inputs, not changed product defaults.
 

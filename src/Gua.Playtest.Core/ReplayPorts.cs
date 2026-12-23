@@ -56,13 +56,42 @@ public interface IReplayCalls
     ValueTask<(bool Found, T Result, bool Succeeded)> PollAsync<T>(int actionIndex,
         Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken cancellationToken)
         => ReadAsync(callback, cancellationToken);
+    /// <summary>Poll on a dedicated channel. The owner still adopts each
+    /// correlated result before its original deadline. Publish accepted evidence
+    /// at adoption, before progress observers or cancellation can close the wait.</summary>
+    async ValueTask<(bool Found, T Result, bool Succeeded)> PollGuardedAsync<T>(int actionIndex,
+        Func<(bool Found, T Result, bool Succeeded)> callback, Action accepted, CancellationToken cancellationToken)
+    {
+        var reply = await PollAsync(actionIndex, callback, cancellationToken).ConfigureAwait(false);
+        if (reply.Found) accepted();
+        return reply;
+    }
     ValueTask<T> SendAsync<T>(int actionIndex, Func<Action, ReplaySend<T>> callback, CancellationToken cancellationToken);
+    /// <summary>Dedicated transport. Publish immediately after the one-shot
+    /// guard, before blocking on the reply. No further owner access is allowed.</summary>
+    async ValueTask<T> SendGuardedAsync<T>(int actionIndex, Task published, Func<Action, ReplaySend<T>> callback, CancellationToken cancellationToken)
+    {
+        Action? confirmRejection = null;
+        var result = await SendAsync(actionIndex, begin =>
+        {
+            var reply = callback(begin);
+            confirmRejection = reply.ConfirmRejection;
+            return reply;
+        }, cancellationToken).ConfigureAwait(false);
+        confirmRejection?.Invoke();
+        return result;
+    }
     /// <summary>Invoke Gua's schedule guard after admission and before consuming the attempt.
     /// A late input must never be enqueued, even when permission checks took time.</summary>
     ValueTask<T> SendTimedAsync<T>(int actionIndex, Func<Action<Action>, ReplaySend<T>> callback, CancellationToken cancellationToken)
         => SendAsync(actionIndex, begin => callback(guard => { guard(); begin(); }), cancellationToken);
 }
-public sealed record ReplaySend<T>(T Value, bool Enqueued);
+public sealed record ReplaySend<T>(T Value, bool Enqueued)
+{
+    /// <summary>A definitive host rejection after dispatch can settle this
+    /// delivery without advancing playback. Only the owner confirms it.</summary>
+    public Action? ConfirmRejection { get; init; }
+}
 
 /// <summary>The owner revoked unsent suffix work after its verified onGoal fact.
 /// The adapter must settle the actual prefix and neutralize owned inputs; this grants no result authority.</summary>

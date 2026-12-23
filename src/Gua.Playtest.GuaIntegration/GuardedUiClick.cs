@@ -1,13 +1,69 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Gua.Core;
 using Gua.Testing;
 
 namespace Gua.Playtest.GuaIntegration;
 
+public interface IGuardedReceipt<T>
+{
+    GuaRemoteDispatchState State { get; }
+    bool DispatchBegan { get; }
+    bool? Succeeded { get; }
+    T AwaitConfirmation();
+}
+
+/// <summary>One serialized dispatch at a time. The SDK can block after the
+/// final authorization, before the owner knows whether it enqueued a request.
+/// Publish without taking a trace lock or running caller code in that window.
+/// The owner consumes the attempt on first receipt or when freezing its Run.</summary>
+public sealed class GuardedDispatchProgress<T> where T : class, IGuardedReceipt<T>
+{
+    private TaskCompletionSource<T> attempt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    /// <summary>Capture before an attempt. The guard signals after reservation and
+    /// publication, before waiting synchronously for the enqueue response.</summary>
+    public Task Published => Volatile.Read(ref attempt).Task;
+    internal void Publish(T value) => Volatile.Read(ref attempt).TrySetResult(value);
+    public T? Take()
+    {
+        var current = Volatile.Read(ref attempt);
+        if (!current.Task.IsCompletedSuccessfully) return null;
+        var next = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        return Interlocked.CompareExchange(ref attempt, next, current) == current ? current.Task.Result : null;
+    }
+}
+
 public sealed record GuardedUiReceipt(GuaRemoteDispatchState State, bool DispatchBegan, ulong? RequestId,
     bool? Succeeded, string Reason, string SourceId, ulong SessionEpoch, string Profile, ulong Revision, string? NodeId = null,
-    int? GuaErrorCode = null, string? DispatchError = null);
+    int? GuaErrorCode = null, string? DispatchError = null) : IGuardedReceipt<GuardedUiReceipt>
+{
+    public string? RunId { get; init; }
+    public string? ActionExecutionId { get; init; }
+    public string? ActionId { get; init; }
+    public JsonElement? Selector { get; init; }
+    // The CLI writes the absolute step with the Replay input hashes in its
+    // trace envelope. Do not add Replay metadata to ordinary UI responses.
+    [JsonIgnore] public int? ReplayStep { get; internal init; }
+    [JsonIgnore] public bool HasTerminalReply => State == GuaRemoteDispatchState.Completed ||
+        State == GuaRemoteDispatchState.Rejected && DispatchBegan;
+    private ActionAttemptStatus? EndedAs { get; init; }
+    public string Status => (EndedAs ?? State switch
+    {
+        GuaRemoteDispatchState.Completed when Succeeded == true => ActionAttemptStatus.Succeeded,
+        GuaRemoteDispatchState.Completed => ActionAttemptStatus.Failed,
+        GuaRemoteDispatchState.Rejected => ActionAttemptStatus.Rejected,
+        _ => ActionAttemptStatus.Pending
+    }).ToString();
+    // Keep the original host reply even if the Runner could not adopt it.
+    public GuardedUiReceipt AwaitConfirmation() => HasTerminalReply && EndedAs is null
+        ? this with { EndedAs = ActionAttemptStatus.Pending } : this;
+    public GuardedUiReceipt EndWait(bool cancelled) => Status == nameof(ActionAttemptStatus.Pending)
+        ? this with { EndedAs = cancelled ? ActionAttemptStatus.Aborted : ActionAttemptStatus.TimedOut } : this;
+    public string Stage => (State == GuaRemoteDispatchState.Completed ? ConfirmedActionStage.HostCompleted :
+        RequestId.HasValue ? ConfirmedActionStage.Enqueued :
+        DispatchBegan ? ConfirmedActionStage.DispatchAttempted : ConfirmedActionStage.NotSent).ToString();
+}
 
 /// <summary>One explicit UI attempt, using the published remote atomic guard.
 /// Borrows the observation context and owns a separate guarded connection. Never retries an attempt.</summary>
@@ -24,14 +80,19 @@ public sealed class GuardedUiClick : IDisposable
     private volatile bool buildMismatch;
     public bool BuildMismatchObserved => buildMismatch;
     private readonly RuntimeNetworkProfile? networkProfile;
-    internal GuardedUiClick(GuaWebSocketContext observation, GuaObservationProfile profile, string sourceId, RuntimeNetworkProfile? networkProfile = null)
+    private readonly GuardedDispatchProgress<GuardedUiReceipt>? progress;
+    internal GuardedUiClick(GuaWebSocketContext observation, GuaObservationProfile profile, BridgeSessionIdentity identity,
+        RuntimeNetworkProfile? networkProfile = null, GuardedDispatchProgress<GuardedUiReceipt>? progress = null)
     {
+        this.progress = progress;
         this.networkProfile = networkProfile;
         this.observation = observation; this.profile = profile;
         // Public factory verifies guarded_dispatch_v1 and source identity on both connections.
-        dispatch = observation.CreateGuardedDispatchSession(sourceId);
+        dispatch = observation.CreateGuardedDispatchSession(identity.SourceId);
+        SessionEpoch = identity.SessionEpoch;
     }
     public string SourceId => dispatch.SourceId;
+    public ulong SessionEpoch { get; }
     public GuardedUiReceipt? Receipt { get { lock (gate) return receipt; } }
 
     /// <summary>Original server-owned definitions on this same guarded source. No projection or synthesis.</summary>
@@ -56,18 +117,24 @@ public sealed class GuardedUiClick : IDisposable
     // A replay attempt must resolve the same unique selector again, on the
     // revision submitted to the host. Never dispatch to a prior query result.
     internal GuardedUiReceipt Dispatch(JsonObject selector, GuaActionRequest request, Action beforeDispatch,
-        CancellationToken token)
+        CancellationToken token, TaskCompletionSource? published = null, int? replayStep = null)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             if (receipt is not null) return receipt;
-            receipt = new(GuaRemoteDispatchState.Rejected, false, null, null, "preflight-rejected", SourceId, 0, profile.ToString(), 0);
+            receipt = new(GuaRemoteDispatchState.Rejected, false, null, null, "preflight-rejected", SourceId, SessionEpoch, profile.ToString(), 0)
+            {
+                ReplayStep = replayStep,
+                ActionExecutionId = Guid.NewGuid().ToString("N"),
+                ActionId = JsonNamingPolicy.CamelCase.ConvertName(request.Action.ToString()),
+                Selector = JsonSerializer.SerializeToElement(selector)
+            };
             token.ThrowIfCancellationRequested();
             var status = observation.GetContextStatus();
             using var snapshot = JsonDocument.Parse(observation.GetObserveSnapshotJson());
             var document = snapshot.RootElement.GetProperty("document");
-            if (document.GetProperty("sourceId").GetString() != SourceId ||
+            if (status.SessionEpoch != SessionEpoch || document.GetProperty("sourceId").GetString() != SourceId ||
                 document.GetProperty("sessionEpoch").GetUInt64() != status.SessionEpoch ||
                 !string.Equals(document.GetProperty("profile").GetString(), profile.ToString(), StringComparison.OrdinalIgnoreCase))
                 return receipt = receipt with { Reason = "identity-mismatch" };
@@ -99,7 +166,11 @@ public sealed class GuardedUiClick : IDisposable
             {
                 token.ThrowIfCancellationRequested();
                 beforeDispatch();
-                receipt = receipt with { DispatchBegan = true };
+                // Publish the irreversible boundary before the synchronous SDK
+                // waits for a reply. Neither enqueue nor request ID is known yet.
+                receipt = receipt with { DispatchBegan = true, State = GuaRemoteDispatchState.Uncertain, Reason = "unconfirmed" };
+                progress?.Publish(receipt);
+                published?.TrySetResult();
             });
             return receipt = Snapshot();
         }
@@ -158,7 +229,7 @@ public sealed class GuardedUiClick : IDisposable
             Reason = attempt.State switch { GuaRemoteDispatchState.Enqueued => "enqueued",
                 GuaRemoteDispatchState.Completed => "host-completed", GuaRemoteDispatchState.Uncertain => "unconfirmed", _ => "host-rejected" } };
     }
-    private static string? SafeCode(string? value) => value is null ? null : value.Length is > 0 and <= 128 &&
+    internal static string? SafeCode(string? value) => value is null ? null : value.Length is > 0 and <= 128 &&
         value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or ':' or '.') ? value : "invalid-error-code";
     public void Dispose() { lock (gate) { if (disposed) return; disposed = true; dispatch.Dispose(); } }
 }

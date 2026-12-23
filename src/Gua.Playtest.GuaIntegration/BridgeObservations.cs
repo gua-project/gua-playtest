@@ -80,6 +80,15 @@ public sealed class BridgeObservations : IDisposable
         }
     }
 
+    /// <summary>Checks the source of the subscribed snapshot, including when all
+    /// initial reads use a point-in-time UI tree and do not poll the cursor.</summary>
+    public bool SubscriptionMatches(BridgeSessionIdentity identity)
+    {
+        lock (gate)
+            return subscription is not null && !disposed && Volatile.Read(ref interrupted) == 0 &&
+                identity.Profile == ProfileName && cursorSourceId == identity.SourceId && cursorEpoch == identity.SessionEpoch;
+    }
+
     /// <summary>Accepts a schema-validated common.read. Failure never carries arbitrary remote
     /// errors, selector candidates or values from another profile.</summary>
     public BridgeReadCollection Read(JsonObject read) => ReadBatch([read])[0];
@@ -144,12 +153,28 @@ public sealed class BridgeObservations : IDisposable
     }
 
     /// <summary>Same-source public guarded UI owner; no local lifecycle lease is invented.</summary>
-    public GuardedUiClick CreateGuardedUiClick()
+    public GuardedUiClick CreateGuardedUiClick() => CreateGuardedUiClick(null);
+    public GuardedUiClick CreateGuardedUiClick(GuardedDispatchProgress<GuardedUiReceipt>? progress)
     {
         lock (gate)
         {
             var identity = Identify();
-            return new(context, profile, identity.SourceId, networkProfile);
+            return new(context, profile, identity, networkProfile, progress);
+        }
+    }
+
+    /// <summary>A separate guarded owner for an explicit, bounded list of game controls.
+    /// The observation connection must outlive the owner. This never acquires the OS keyboard.</summary>
+    public GuardedGameInput CreateGuardedGameInput(string runId, int maximumAttempts,
+        IReadOnlyCollection<string> actions, IReadOnlyCollection<string>? physicalKeys = null)
+    {
+        lock (gate)
+        {
+            var identity = Identify();
+            var version = context.GetVersion();
+            if (actions.Count > 0) version.EnsureCompatible("2", 1, ["semantic_game_input_v1"]);
+            if (physicalKeys is { Count: > 0 }) version.EnsureCompatible("2", 1, ["raw_keyboard_input_v1"]);
+            return new(this, context, profile, identity, runId, maximumAttempts, actions, physicalKeys ?? [], maxNodes, maxBytes);
         }
     }
 
@@ -307,10 +332,14 @@ public sealed class BridgeObservations : IDisposable
                 if (ids.Count > maxNodes) return Failure(ReadAvailability.Truncated, "node-limit");
                 budget.TakeNodes(Math.Max(0, ids.Count - 1));
                 var after = ObservationCallDiagnostics.Call("context-status", context.GetContextStatus);
-                if (before.SessionEpoch != after.SessionEpoch || before.Revision != after.Revision ||
-                    before.WorldRevision != after.WorldRevision ||
-                    snapshot.GetProperty("uiRevision").GetUInt64() != after.Revision ||
-                    snapshot.GetProperty("worldRevision").GetUInt64() != after.WorldRevision)
+                // A condition binds its own selector source. The enclosing pass
+                // brackets each participating tree, not unrelated animation.
+                // Unscoped ReadBatch keeps its original whole-snapshot contract.
+                bool checkUi = !conditionRead || source == "ui";
+                bool checkWorld = !conditionRead || source == "object";
+                if (before.SessionEpoch != after.SessionEpoch ||
+                    checkUi && (before.Revision != after.Revision || snapshot.GetProperty("uiRevision").GetUInt64() != after.Revision) ||
+                    checkWorld && (before.WorldRevision != after.WorldRevision || snapshot.GetProperty("worldRevision").GetUInt64() != after.WorldRevision))
                     return Failure(ReadAvailability.Stale, "changed-during-read");
                 if (source != "world" && tree.TryGetProperty("sessionEpoch", out var treeEpoch) && treeEpoch.GetUInt64() != after.SessionEpoch)
                     return Failure(ReadAvailability.Stale, "stale-session");
@@ -412,8 +441,8 @@ public sealed class BridgeObservations : IDisposable
                 if (finalSnapshot.GetProperty("sourceId").GetString() != cursorSourceId ||
                     finalSnapshot.GetProperty("sessionEpoch").GetUInt64() != cursorEpoch ||
                     finalSnapshot.GetProperty("revision").GetUInt64() != snapshot.GetProperty("revision").GetUInt64() ||
-                    finalSnapshot.GetProperty("uiRevision").GetUInt64() != after.Revision ||
-                    finalSnapshot.GetProperty("worldRevision").GetUInt64() != after.WorldRevision)
+                    checkUi && finalSnapshot.GetProperty("uiRevision").GetUInt64() != after.Revision ||
+                    checkWorld && finalSnapshot.GetProperty("worldRevision").GetUInt64() != after.WorldRevision)
                     return Failure(ReadAvailability.Stale, "changed-after-snapshot");
                 var availability = reads.Any(r => r.Availability == ReadAvailability.Stale) ? ReadAvailability.Stale
                     : partialSearch ? ReadAvailability.Truncated

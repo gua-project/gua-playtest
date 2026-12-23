@@ -55,7 +55,9 @@ plan accept --managed-root <private-plans> --plan <managed-plan.json>
   with its original name and parent scope when specified. Each send requires
   a unique resolution of the same selector. Missing, changed or ambiguous
   targets stop playback. Current focus, coordinate fallback, sensitive input,
-  secret references, raw input, Fixture and Navigation are unsupported.
+  secret references, raw input and Navigation are unsupported. The approved
+  fixture load control is reserved for preparation. A recorded step naming
+  its ID fails before launch. A role/name resolving to that ID stops before send.
 - Existing Gua waits remain in place. A wait needs the exact standard UI read
   permission for its ID and field. Supported checks cover visibility, enabled,
   focused, checked and their opposites, text and value. A `value` wait requires
@@ -76,8 +78,9 @@ A required success Goal and optional failure Goal follow the [condition read
 rules](observation-runtime.md#condition-reads). All branches, including Setup,
 Plan initial and checkpoints, need approved reads. Scenario Setup is an
 immediate read-only assertion, target search or all/any group. Setup and
-Plan initial must hold at the certified starting boundary. Replay never writes
-a Trace snapshot back to the game.
+Plan initial must hold at the certified starting boundary. A separately
+[approved load](preparation.md#fixture-load) runs once before that boundary,
+outside the recorded steps. Replay never writes a Trace snapshot back to the game.
 
 For N steps, `beforeStep` runs from 0 through N. Checkpoints at the same
 boundary run in file order with fresh observation authority and their own
@@ -126,7 +129,11 @@ use the separate explicit [plan accept](plan-adoption.md) with both approval fla
 The source Recording remains an input. Recording capture for this Run is
 `NotExecuted`. `details.click` reports only the last dispatch receipt for
 compatibility. Inspect the Gua Trace for each dispatch's absolute step and
-retained Plan/Recording hashes. Gua owns Recording parsing, Trace and HTML
+retained Plan/Recording hashes. If enqueue is still blocked at the primary,
+Trace records the attempted dispatch with its original `beforeStep` and both
+hashes, without inventing a request ID. A timely host rejection spends the
+attempt, completes no step and stops the suffix.
+Gua owns Recording parsing, Trace and HTML
 rendering. Publish results, counts and hashes only. Keep inputs and the
 authority key private.
 

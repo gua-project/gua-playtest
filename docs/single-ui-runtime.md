@@ -24,13 +24,14 @@ one explicitly permitted scalar assertion. Optional Scenario.setup describes
 the desired initial state. Immediate assertions, all and any share the initial
 synchronization unit and are evaluated by PreparedCondition before Running.
 Every read needs permission and a supported type. A false or unknown Setup
-refuses the run before any click. No fixture or state mutation is supplied.
+refuses the run before the play click. A separately [approved load](preparation.md#fixture-load)
+can run first. Its receipt and operation limit are separate from the play click and Recording.
 Scenario.constraints.allowedActionIds, when present, must also allow click.
-Credentials, fixture, navigation, grouped or temporal Goals and failure
+Inline credentials, navigation, grouped or temporal Goals and failure
 conditions remain outside this lane. [Ordered fixed clicks](guild-herb.md)
 allow all groups of standard UI assertions in Setup and success under Player.
-`observe-run` still refuses Setup and every
-input permission and never accepts `--target-id`.
+`observe-run` can check current-state preconditions. It refuses input permissions,
+load options and `--target-id`.
 
 The supplied action ceiling is not increased. If the initial Goal already holds,
 no click is sent. Otherwise one operation is reserved. Zero budget prevents the
@@ -48,9 +49,20 @@ This is point evidence, independent of an old Observe cursor; it restores no
 notification history or interval continuity. Mixed/nonstandard reads retain the
 existing cursor checks and fail closed on lost history.
 Receipt completion retains the original approved observation window, including
-when the click uses the last action. Asynchronous effects may satisfy the Goal
-within that window; expiry records WaitExpired and does not extend to MaxDuration.
+when the click uses the last action. This also applies to a list of clicks or
+presses longer than the remaining budget. The last affordable request keeps
+its original window and the suffix stays unsent. Asynchronous effects may
+satisfy the Goal within that window. Expiry records WaitExpired and does not
+extend to MaxDuration.
 Other eligible causes, including exhausted actions, retain normal result priority.
+
+The Windows list tests give the native host five seconds to confirm and
+observe the last affordable request within a 15-second Run. They require
+one real completion and no suffix dispatch, both with a delayed Goal and
+with no Goal. A separate guarded input test uses a controlled clock to
+preserve the original boundaries. A host success at 999 ms leaves the
+observation deadline at 1500 ms, so a Goal at 1499 ms succeeds and one at
+1500 ms is too late. A host success at 1000 ms is already unconfirmed.
 
 An uncertain receipt/completion is terminal and has no retry/resend. A rejected
 preflight remains unsent; a dispatch already attempted consumes its action even

@@ -12,8 +12,7 @@ launch は明示した実行ファイル・作業ディレクトリ・引数で�
 the issue #6 execution owner, original preparation deadline and `OwnedCleanup`.
 No second Run state machine, budget, Trace wire format or Gua implementation is
 introduced. A new `HostPreparation` is constructed for every Run, including any
-restart. The CLI composition and approved engine fixture adapters remain explicit
-integration work; this module does not make the validation CLI a playable command.
+restart. The CLI supplies a guarded UI load adapter. Static validation never starts a Run.
 
 Compose `PrepareAsync(run, cleanup, setup, plannerCheck, token)` into the production
 `RunExecutor.ExecuteAsync` preparation callback; return the resulting
@@ -25,6 +24,31 @@ Preparation reads the session's validated authoritative clock and uses absolute
 operation deadlines. A provider's own `TimeoutException` is a Host failure, not
 proof the Runner deadline elapsed. Caller cancellation is attributed only through
 the owner's token normalization; unrelated provider cancellation remains a failure.
+
+## Fixture load
+
+`Scenario.setup` には、ゲーム開始時に満たしたい条件を書きます。例えば、店をロードして購入を試す場合は、購入欄の `state.checked` が開始時は false、成功時は true となる条件を指定します。両方の読み取りを Environment で許可してください。
+
+[Scenario の Checkpoint](scenario-checkpoints.md) は途中目標です。Planner に公開した ID や名前でゲームのロード先を指定したり、開始条件の判定を省いたりすることはできません。
+
+| 開始方法 | Environment | 信頼するローカル実行者が追加する引数 |
+| --- | --- | --- |
+| 現在の状態から始める | `fixture` を省略、または `"fixture":{"fixtureId":"current"}` | ロード指定なし |
+| 起動したゲームでロードする | `"fixture":{"fixtureId":"shop-checkpoint"}` | `--setup-click shop-checkpoint=load` |
+| 既存ゲームでロードする | 同じ fixture と認証対象の endpoint、buildId | `--network-profile <local.json> --attach-setup-click shop-checkpoint=load` |
+
+右辺の `load` はゲームが公開済みのロード用 UI ID です。ゲーム側でシーン、セーブ、チェックポイントを選んでロードするボタンを用意します。実行者はそのボタンが対象の fixture を読み込むことを確認してから、1つの対応だけを許可します。ファイル名や任意コマンドの実行機能はありません。既存ゲームへのロードはゲーム状態を変更します。起動用の引数を流用すると実行前に拒否されます。接続手順は [LAN プロファイル](cli.md#起動済みゲームの-scenario-と-replay) を参照してください。
+
+- `click-run`、`input-run`、`replay-run` で起動と認証付き接続を選べます。`fixed-click-run`、`scripted-explore-run` は起動時のみです。`observe-run` は現在の状態の検査専用です。
+- 名前付き fixture は `Scenario.setup`、正の操作上限、Environment と Scenario での `click` 許可を必要とします。プレイの `--target-id` にロード用 ID を重ねられません。対応の不足や取り違えは `RuntimeFixtureNotApproved` です。
+- 準備中に通常の Gua 操作で最大1回ロードします。準備の残り時間と `waitTimeoutMilliseconds` の短い方が上限です。応答が不明でも再送しません。ロード用の接続を閉じ、同じ source で build と epoch を再確認してから購読を開始します。確認済みのロード以外で epoch が変わると古い Run の判定・操作には使えません。
+- ロード要求は `details.setupClick` に、応答は Trace の `runner.setup-click` に残ります。受付応答が返る前に期限や中断を迎えた場合も、`runner.action-unconfirmed` に送信試行と確認できた段階が残ります。未取得の要求 ID は空のままです。
+- ロードはプレイの操作数、Planner の提案、Recording、Replay のステップには含めません。Replay の操作で同じ ID を指定すると起動前に拒否し、役割や名前から同じ ID に解決されると送信前に停止します。
+- ロード成功後も開始条件が不成立なら `PreconditionsUnsatisfied` で止まり、判断やプレイに進みません。`one` で複数の対象に一致した場合や観測値の型が契約と異なる場合は、前提判定で `Invalid / ObservationContractViolation` として区別します。
+- `details.preparation.stage` と `code` で起動、接続、識別、ロード、観測同期、前提条件のどこで止まったかを確認できます。準備期限を超えると `Failed / PreparationTimeout` です。ゲームは元の状態に戻るとは限りません。再開時は新しい Run で状態を確認してください。
+- `effective-runtime` に起動・接続の別、ロードの対応と上限、Strict 開始、手動入力や状態共有の制約を記録します。`currentRestorable` はこの経路では常に false です。既存プロセスの終了や Gua reset は行いません。
+
+[起動・接続・Replay の実行例](../tests/Gua.Playtest.Foundation.Tests/FixtureStartTests.cs) と [失敗時の試験](../tests/Gua.Playtest.Foundation.Tests/ObservationRuntimeTests.cs) を参照してください。
 
 ## Explicit policy and authority
 
@@ -95,6 +119,10 @@ Planner. Runner validates the entire operation ID allowlist/count before dispatc
 checks authorization again at each operation, and enforces both the whole Setup
 deadline and per-operation/whole-Preparing deadlines. Maximum operations is explicit
 and bounded at 1000.
+The guarded load calls the Runner's authorization hook after selector resolution
+and ownership checks. At the earliest of the three deadlines it refuses the
+send, even if cancellation has yet to reach the transport. A refused load
+does not reset the attached game or start another attempt.
 Metadata properties, collection Count/index/Contains and authorization checks are
 pure worker-safe reads, isolated within the same bounded Step as asynchronous work.
 A blocking read cannot prevent the owner timer/cancellation; late reads cannot dispatch
@@ -289,9 +317,9 @@ caller cancellation uses User Cancelled), and untyped exit-watch failures use Ho
 LaunchFailed. Original type and stack remain inner evidence. Requested obsolete
 watch cancellation remains excluded; posting after primary freeze is rejected.
 
-Keep #8 open: actual approved Unity/Godot host fixture attestation, subscription/
-capture synchronization and guarded external play dispatch remain unverified.
-An installed engine alone is not a licensed engine run or FIX-007 evidence.
+The [engine suite](fixture-evidence.md) requires separate launch and authenticated
+loopback attach evidence from each engine. The games publish their build marker.
+This does not validate a physical device, an external credential store or every game build.
 Gua.Testing 1.4.1 の [公開 API](gua-bridge.md#action-boundary) があっても、接続先で送信時の検査が有効かは実際の経路で確認します。#7／#11／#15／#16 の統合では、ホストの識別、権限・時計・profile、fixture、初期条件、ホストで検査する送信を確認します。#9 は起動前にライフサイクルの証拠を保存します。AT-START-001..007、AT-GOAL-003、関連する AT-REPLAY の受け入れには、それぞれ独立した実行結果が必要です。
 
 ## iOS 開発端末への配置

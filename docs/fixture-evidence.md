@@ -26,7 +26,7 @@ dotnet test tests/Gua.Playtest.Foundation.Tests -c Release --no-build --no-resto
 | Unity | [Unity 6000.5](../tests/fixtures/playtest/engines/unity/Room.cs) で Windows 用 Player をビルドし、バッチ実行でボタン、2D／3D の物理クエリ、敵の GameObject を使います。Editor の有効なライセンスと Windows ビルド環境が必要です。 |
 
 [エンジン用スクリプト](../scripts/test-fixture-engine.ps1) は実行ごとに `artifacts/fixture-engines/<engine>-<id>/` を作り、
-共通ゲームとエンジン用のコードを組み立てます。購入・移動・敵の3試験がすべて合格したことを `engine.trx` で確認します。
+共通ゲームとエンジン用のコードを組み立てます。購入・移動・敵の差し替え・CLI のゲーム入力・起動と認証付き接続の5試験がすべて合格したことを `engine.trx` で確認します。
 `-BuildOnly` はビルドだけです。通常の CI はエンジンを起動しません。テスト専用のコードや fault 設定は製品に同梱しません。
 
 ## 実行前に固定するもの
@@ -115,11 +115,13 @@ node tools/fixture-oracle.mjs <catalog> <catalog-sha256> <config> <config-sha256
 | AT-FIX-001、002、005 | [入力試験](../tests/Gua.Playtest.Foundation.Tests/FixtureInputTests.cs) で right と forward の同時保持から連続40 tick を数えます。2D／3D とも壁への衝突と両入力の解除を確認します。目標は横2・前方4です。軸ごとに、ゲームと目標、Gua と目標、ゲームと Gua の差をいずれも0.05以下に制限します。 |
 | AT-FIX-002 | 攻撃を2回送り、calm → angry → calm、同じ ID の敵の owner と登録の交換、gap、再購読、敵2体での one の TargetAmbiguous を確認します。 |
 | AT-ACTION-002 | 最初の攻撃は射程外です。入力の完了、空振り、前後の HP 100、ダメージを期待する Run の Failed / SuccessUnconfirmed を `miss.json` に残します。 |
+| AT-ACTION-001、002、003 | `input-run` で攻撃を2回実行し、別々の試行 ID、要求 ID と敵の追加を照合します。単発の攻撃と KeyJ は空振りし、HP の減少を待って WaitExpired になります。`inputs.json` にゲームの事実と各応答を残します。購入後に応答が消えた場合は Trace の Enqueued と、待機終了時の TimedOut を区別します。 |
+| AT-START-001、002、003、005 | [起動・接続試験](../tests/Gua.Playtest.Foundation.Tests/FixtureStartTests.cs) では同じ Scenario を使います。起動側は CLI の `--setup-click`、接続側は使い捨ての鍵とループバックで認証する準備・入力 API を通します。`start.json` に接続側のロード・購入・解放後のプロセス生存を残します。OS の資格情報ストアは変更しません。 |
 | AT-FIX-003、004 | 上の正常購入と2故障に加え、実 getter の失敗、[Planner の不許可 wait](../tests/Gua.Playtest.Foundation.Tests/PlannerGateTests.cs)、[capture・保存の失敗](../tests/Gua.Playtest.Foundation.Tests/GuaRunArtifactsTests.cs)、[cleanup の未確認](../tests/Gua.Playtest.Foundation.Tests/RunTests.cs) で発火と結果を個別に確認します。 |
 | AT-FIX-006 | attach 先で guard を保持した別 owner が、Runner の right 解除後も入力を保持し、同じ PID で攻撃・解除できることを検査します。プロセスを停止するのは外側の試験です。保存済み Run は UTF-8／UTF-16 の秘密マーカーを検査します。 |
 | AT-FIX-006 | 固定 PNG を Gua の実 Trace writer に渡し、画素の明示許可の有無で添付を分けます。実画面の撮影や画像内容の自動秘匿は検証範囲外です。 |
 | AT-FIX-007 | [固定期待値](../tests/fixtures/playtest/temporal-golden.json) と ConditionTests、RunTests、PlannerGateTests の実際の状態・理由・終了コード・未送信件数を照合します。 |
 
-CI には `identity.json`、`facts.jsonl`、`observations.json`、`miss.json`、`ownership.json`、`oracle.json` と試験結果を残します。
+CI には `identity.json`、`facts.jsonl`、`observations.json`、`miss.json`、`ownership.json`、`oracle.json`、`inputs.json`、`start.json` と試験結果を残します。
 秘密マーカーを含む設定やゲームのログは手元の試験ディレクトリに保持します。受け入れ記録には設定と原本も必要です。
 実 AI、実時間の入力遅延保証、同一配布物による全製品 E2E は P-16 の対象です。

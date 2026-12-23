@@ -152,15 +152,43 @@ invalidate accumulated temporal evidence at such a boundary. An unknown poll
 reply is not retried; Gua invalidates that cursor's owning connection. Disposal
 releases the owned cursor/connection and never resets or kills the host.
 
+## input-run
+
+ゲームが公開したボタンを順番に押す例です。Windows の [起動引数と許可ルート](observation-runtime.md) を使い、Scenario に成功条件、必要なら失敗条件と開始条件を指定します。全ての読み取りを Environment で許可します。
+
+操作名と説明文はゲームが Gua に登録した Action Map の `id` と `description` をそのまま使います。[既存の形式と互換性の決定](03-open-decisions.md#open-01-wireabiの互換性とschema改版) に従い、公開された v1 または v2 のスキーマで検証します。操作一覧に含まれる Vector2 やテキストの定義も維持します。このコマンドで押せる Semantic Input はボタンに限ります。
+
+```text
+gua-playtest input-run --scenario <scenario.json> --environment <environment.json>
+  --allow-root <game-root> --allow-root <test-root> --output-root <private-directory>
+  --executable <absolute-game.exe> --executable-sha256 <sha256> --working-directory <game-directory>
+  --press-action attack --press-action attack --json
+```
+
+| 操作 | Environment.permissions | 条件 |
+| --- | --- | --- |
+| `--press-action attack` | `actionIds` に `attack`、`rawInput` は false | 公開操作一覧で有効な button。追加確認が必要な操作は送信不可 |
+| `--press-key KeyJ` | `actionIds` に `press_physical_key`、`rawInput` は true | ゲームが対応する物理キーコード。OS のキーボード操作は行わない |
+
+同じ種類を1〜64個指定できます。`Scenario.constraints.allowedActionIds` があれば同じ ID の許可も必要です。実際の送信回数は Scenario と Environment の小さい方の操作上限に従います。開始時に Goal が決まれば送信しません。各操作で現在の対象と接続先を確認し、ゲームの応答と新しい観測に基づいて続行を判断します。最後の入力が成功しても、HP などの成功条件が成立しなければ合格にはなりません。
+
+起動済みのゲームには実行ファイル関連の引数を外し、[認証用のローカルプロファイル](cli.md#起動済みゲームの-scenario-と-replay) を指定します。起動時と接続時の [ロードの許可](preparation.md#fixture-load) は別です。このコマンドは直接実行専用で、Planner、入力の長押し、Recording の作成やパイプラインへの登録には対応していません。
+
+`details.inputs` と Trace の `runner.game-input` では、同じ操作名でも試行 ID と Gua の要求 ID を分けて追えます。送信後に確認が途絶えたときは `runner.action-unconfirmed` に待機終了時点の判定を残します。処理済みの可能性がある操作を自動で再送しません。
+
 ## Action boundary
 
 Published Gua.Testing 1.4.1 includes `CreateGuardedDispatchSession` and
 `GuaRemoteGuardedSession.SendUi` / `SendGameInput` / `Poll`, backed by the
 `guarded_dispatch_v1` capability. See the [pinned upstream API](https://github.com/gua-project/gua/blob/909f1f5fbeef5b03bb7358a977477b09e554675f/bindings/dotnet/src/Gua.Testing/GuaRemoteGuardedDispatch.cs).
 The explicit [single UI click Run](single-ui-runtime.md) uses that remote API.
-The adapters described below retain their existing local/legacy paths; general
-semantic/raw input composition is separate. The observation-only command does
-not dispatch. Package API availability and actual
+[GuardedGameInput](../src/Gua.Playtest.GuaIntegration/GuardedGameInput.cs)
+uses a dedicated connection per owner. It admits explicit semantic button
+press, hold and release, plus explicitly allowed physical key presses. The
+5-second hold lease is a safety limit. Use a new execution ID for a release
+and check its completion. `UnconfirmedReleases` retains holds without a
+confirmed release through disposal or a lost response. The CLI exposes only
+presses. The observation-only command does not dispatch. Package API availability and actual
 host capability/ownership/permission acceptance are separate checks.
 
 `ActionAttempt` separates Run ID, execution ID, action ID, session epoch and Gua
@@ -179,6 +207,24 @@ An uncertain consumed-completion poll is not repeated. Pre-dispatch exceptions
 retain Rejected/NotSent, allowing a corrected action with a new execution ID. Polling
 requires matching request and epoch; UI completion also requires its Runtime ID.
 Terminal feedback is retained. Later evidence does not silently rewrite a timeout.
+
+The CLI retains a pending attempt at the guarded dispatch boundary, before
+the synchronous SDK can return an enqueue reply. If the Run closes here,
+`runner.action-unconfirmed` records `DispatchAttempted` and a null request ID.
+For guarded presses and clicks, including scripted Explore and UI Replay,
+target resolution and dispatch authorization remain serialized with observation.
+Once the attempt is published, the dedicated connection can wait for enqueue
+or completion while the Runner continues checking conditions and deadlines.
+The original action deadline covers both waits. A later observation never
+supplies an omitted request ID or authorizes another attempt.
+A correlated host reply can also arrive after the acceptance deadline. In
+that case the retained `HostCompleted` stage and original `succeeded` value
+describe what the host reported. Use the Runner's `status` for the outcome of
+the wait. A late positive or negative reply cannot replace a timeout.
+A rejection before dispatch is final and spends no action. A host rejection
+after dispatch spends the attempt. The owner must accept that reply within
+the deadline to report `Rejected`. Otherwise the wait ends as `TimedOut` or
+`Aborted`, retaining any available negative reply as evidence.
 
 `OwnedGameInput` is a **local trusted-host route**, not an external game client.
 It reuses GuaGameInputSession's guarded native enqueue and pure validation with
@@ -212,24 +258,10 @@ All source links are pinned to Gua 1.1.1 commit
 - [Native bridge](https://github.com/gua-project/gua/blob/88f5dca4aa97c5d5187ab66ea4416377f3affc96/native/gua-ws-bridge/src/ws_bridge.cpp): per-connection game-input owner and release on disconnect; `press_game_input_action`/`set_game_input_action` command uses existing unguarded enqueue handler; expectedSessionEpoch is parsed for reset_context, not game input/UI enqueue.
 - [Existing wire client](https://github.com/gua-project/gua/blob/88f5dca4aa97c5d5187ab66ea4416377f3affc96/packages/inspector/src/core.ts): narrow game-input wire commands and receipt/poll flow, without atomic epoch/revision guard.
 
-A thin wire adapter could transmit those existing remote commands and preserve
-owner/correlation/no-resend, but it cannot make a check-then-send atomic. Target
-replacement/reset or permission/action-map changes can occur between checks and
-enqueue/consume. AT-OBS-005 and current-permission/freshness cooperative acceptance
-cannot claim that race closed. No unguarded wire adapter was substituted.
-
-Candidate minimum upstream extension: an additive capability-negotiated guarded
-UI/game-input request with required source/session epoch and current profile/map
-revision; compare and consume under the native context lock, retain rejection
-and completion identity, retain connection-owned cleanup. Add managed remote
-methods preserving ambiguous transport outcomes. Old clients keep existing wire
-behavior; Playtest rejects the insufficient capability. This is a proposal for
-parent approval/coordination, not a Gua edit or new release in this PR.
-
-Game build identity is not inferred from GuaVersion.BuildId. Approved fixture/
-host attestation remains #8/#16 integration work. Real Godot/Unity, secret input,
-external guarded dispatch, bounded preallocation and downstream Runner integration
-remain unverified. Issue #7 stays open until its full acceptance is established.
+The legacy path cannot make check-then-send atomic. Current external actions require
+the negotiated guard in 1.4.1 and never fall back to the unguarded path.
+[Preparation](preparation.md) checks game identity independently from GuaVersion.BuildId.
+See [engine evidence](fixture-evidence.md) for tested scenarios and exclusions.
 
 UI query responses have no revision, so
 both reads and leased actions re-run the published native selector engine over

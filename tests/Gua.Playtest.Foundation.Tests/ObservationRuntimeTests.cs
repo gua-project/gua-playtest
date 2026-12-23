@@ -168,6 +168,238 @@ public sealed class ObservationRuntimeTests : IDisposable
     private static bool IsExited(int id)
     { try { using var process = Process.GetProcessById(id); return process.HasExited; } catch (ArgumentException) { return true; } }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task An_unaffordable_suffix_preserves_the_final_actions_original_goal_window(bool input, bool delayedGoal)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var args = await Inputs("success", Port());
+        args[0] = input ? "input-run" : "fixed-click-run";
+        args[^3] = input ? delayedGoal ? "input-goal-delayed" : "input-no-goal"
+            : delayedGoal ? "ui-click-host-delayed" : "ui-click-host-no-goal";
+        var scenario = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "scenario.json")))!;
+        var environment = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "environment.json")))!;
+        var goal = scenario["goal"]!["success"]!;
+        goal["read"]!["target"]!["selector"]!["id"]!["value"] = "start";
+        goal["expected"]!["value"] = true;
+        scenario["constraints"]!["maxActions"] = 1;
+        // Use the same finite native window as the scripted single-click runs.
+        // A_final_input_keeps_both_original_deadlines exercises the 1000 ms
+        // result and 1500 ms observation boundaries with an explicit clock.
+        scenario["constraints"]!["maxDurationMilliseconds"] = 15000;
+        environment["profile"] = input ? "Debug" : "Player";
+        environment["permissions"]!["actionIds"] = new JsonArray(input ? "move" : "click");
+        environment["permissions"]!["reads"] = new JsonArray(goal["read"]!.DeepClone());
+        environment["limits"]!["waitTimeoutMilliseconds"] = 5000;
+        environment["limits"]!["maxSegmentMilliseconds"] = 5000;
+        File.WriteAllText(Path.Combine(root, "scenario.json"), scenario.ToJsonString());
+        File.WriteAllText(Path.Combine(root, "environment.json"), environment.ToJsonString());
+        var option = input ? "--press-action" : "--target-id";
+        var target = input ? "move" : "start";
+        using var output = new StringWriter();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var exit = await CliApplication.ExecuteAsync([.. args, option, target, option, target], output, timeout.Token);
+        File.WriteAllText(Path.Combine(root, "command.json"), output.ToString());
+        var result = JsonNode.Parse(output.ToString())!;
+        var details = result["details"]!;
+        Assert.Equal("1", File.ReadAllText(args[^1] + ".clicks"));
+        Assert.Equal(1, details["actions"]!.GetValue<int>());
+        var receipt = input ? Assert.Single(details["inputs"]!.AsArray()) : details["click"];
+        Assert.Equal("Succeeded", receipt!["status"]!.GetValue<string>());
+        Assert.Equal("HostCompleted", receipt["stage"]!.GetValue<string>());
+        Assert.True(receipt["succeeded"]!.GetValue<bool>());
+        Assert.True(receipt["requestId"]!.GetValue<ulong>() > 0);
+        Assert.Equal(delayedGoal ? "GoalSatisfied" : "ActionsExhausted", result["code"]!.GetValue<string>());
+        Assert.Equal(delayedGoal ? 0 : 1, exit);
+        Assert.Equal(delayedGoal, File.Exists(args[^1] + ".goal"));
+        var primary = JsonNode.Parse(File.ReadAllText(Path.Combine(details["artifactDirectory"]!.GetValue<string>(), "primary.json")))!;
+        Assert.Equal(!delayedGoal, primary["events"]!.AsArray().Any(e => e!["reason"]!.GetValue<string>() == "WaitExpired"));
+        Assert.True(IsExited(details["ownedProcessId"]!.GetValue<int>()));
+    }
+
+    [Theory]
+    [InlineData("scenario-denied", "GameInputNotPermitted")]
+    [InlineData("environment-denied", "GameInputNotPermitted")]
+    [InlineData("key-denied", "GameInputNotPermitted")]
+    [InlineData("key-action-denied", "GameInputNotPermitted")]
+    [InlineData("missing-read", "GameInputNotPermitted")]
+    [InlineData("internal", "RuntimeArgumentsInvalid")]
+    [InlineData("confirmation", "RuntimeArgumentsInvalid")]
+    [InlineData("mixed", "RuntimeArgumentsInvalid")]
+    [InlineData("too-many", "RuntimeArgumentsInvalid")]
+    public async Task An_unapproved_input_cannot_launch_the_game(string mode, string reason)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var args = (await Inputs("success", Port())).ToList();
+        args[0] = "input-run";
+        var scenario = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "scenario.json")))!;
+        var environment = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "environment.json")))!;
+        if (mode == "scenario-denied") scenario["constraints"]!["allowedActionIds"] = new JsonArray("jump");
+        if (mode == "missing-read") scenario["goal"]!["success"]!["read"]!["field"] = "enabled";
+        environment["permissions"]!["actionIds"] = new JsonArray(mode switch
+        {
+            "environment-denied" => "jump", "key-denied" => "press_physical_key", _ => "attack"
+        });
+        environment["permissions"]!["rawInput"] = mode == "key-action-denied";
+        if (mode.StartsWith("key-", StringComparison.Ordinal)) args.AddRange(["--press-key", "KeyJ"]);
+        else args.AddRange(["--press-action", "attack"]);
+        if (mode == "mixed") args.AddRange(["--press-key", "KeyJ"]);
+        if (mode == "internal") args.AddRange(["--command", "reset_context"]);
+        if (mode == "confirmation") args.AddRange(["--confirmed", "true"]);
+        if (mode == "too-many") for (int i = 0; i < 64; i++) args.AddRange(["--press-action", "attack"]);
+        File.WriteAllText(Path.Combine(root, "scenario.json"), scenario.ToJsonString());
+        File.WriteAllText(Path.Combine(root, "environment.json"), environment.ToJsonString());
+        using var output = new StringWriter();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        Assert.Equal(2, await CliApplication.ExecuteAsync([.. args], output, deadline.Token));
+        Assert.Equal(reason, JsonNode.Parse(output.ToString())!["code"]!.GetValue<string>());
+        Assert.False(File.Exists(Path.Combine(root, "pid")));
+    }
+
+    [Theory]
+    [InlineData("ui-click-host", "Preconditions", "PreconditionsUnsatisfied")]
+    [InlineData("ui-click-host-fail", "Setup", "SetupFailed")]
+    [InlineData("ui-click-host-no-result", "Setup", "Timeout")]
+    [InlineData("other", null, "RuntimeFixtureNotApproved")]
+    [InlineData("current", null, "RuntimeFixtureNotApproved")]
+    [InlineData("wrong-host", null, "RuntimeFixtureNotApproved")]
+    [InlineData("no-setup", null, "RuntimeFixtureNotApproved")]
+    [InlineData("play-as-setup", null, "RuntimeFixtureNotApproved")]
+    [InlineData("denied", null, "ObservationOnlyCapabilityUnavailable")]
+    public async Task A_fixture_load_is_authorized_once_and_never_proves_the_precondition(string mode, string? stage, string code)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var args = await Inputs("success", Port());
+        args[0] = "click-run";
+        args[^3] = stage is null ? "ui-click-host" : mode;
+        var scenario = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "scenario.json")))!;
+        var environment = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "environment.json")))!;
+        var goal = scenario["goal"]!["success"]!;
+        goal["read"]!["target"]!["selector"]!["id"]!["value"] = "start";
+        if (mode != "no-setup") scenario["setup"] = goal.DeepClone(); // false, even after a confirmed load sets it true
+        if (mode == "denied") scenario["constraints"]!["allowedActionIds"] = new JsonArray();
+        environment["permissions"]!["actionIds"] = new JsonArray("click");
+        environment["permissions"]!["reads"] = new JsonArray(goal["read"]!.DeepClone());
+        environment["fixture"] = new JsonObject { ["fixtureId"] = mode is "current" or "other" ? mode : "room" };
+        environment["limits"]!["waitTimeoutMilliseconds"] = 1000;
+        File.WriteAllText(Path.Combine(root, "scenario.json"), scenario.ToJsonString());
+        File.WriteAllText(Path.Combine(root, "environment.json"), environment.ToJsonString());
+        using var output = new StringWriter();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var option = mode == "wrong-host" ? "--attach-setup-click" : "--setup-click";
+        var exit = await CliApplication.ExecuteAsync([.. args, option, "room=start", "--target-id",
+            mode == "play-as-setup" ? "start" : "finish"], output, deadline.Token);
+        File.WriteAllText(Path.Combine(root, "command.json"), output.ToString());
+        var result = JsonNode.Parse(output.ToString())!;
+        Assert.True(exit == (stage is null ? 2 : 1), output.ToString());
+        if (stage is null)
+        {
+            Assert.Equal(code, result["code"]!.GetValue<string>());
+            Assert.False(File.Exists(args[^1]));
+            return;
+        }
+        var details = result["details"]!;
+        Assert.Equal("Failed", result["status"]!.GetValue<string>());
+        Assert.Equal("Preparation", details["phase"]!.GetValue<string>());
+        Assert.Equal(stage, details["preparation"]!["stage"]!.GetValue<string>());
+        Assert.Equal(code, details["preparation"]!["code"]!.GetValue<string>());
+        Assert.Equal("1", File.ReadAllText(args[^1] + ".clicks"));
+        Assert.Equal(0, details["actions"]!.GetValue<int>());
+        Assert.Equal(0, details["recordedActions"]!.GetValue<int>());
+        Assert.Null(details["click"]);
+        Assert.True(IsExited(details["ownedProcessId"]!.GetValue<int>()));
+        var load = details["setupClick"]!;
+        Assert.True(load["requestId"]!.GetValue<ulong>() > 0);
+        if (code == "Timeout")
+        {
+            Assert.Equal("PreparationTimeout", result["code"]!.GetValue<string>());
+            Assert.True(File.Exists(args[^1] + ".consumed"));
+            Assert.Equal("Enqueued", load["stage"]!.GetValue<string>());
+            Assert.Equal("TimedOut", load["status"]!.GetValue<string>());
+            Assert.Null(load["succeeded"]);
+        }
+        else
+        {
+            Assert.Equal("HostCompleted", load["stage"]!.GetValue<string>());
+            Assert.Equal(code == "SetupFailed" ? "Failed" : "Succeeded", load["status"]!.GetValue<string>());
+            Assert.Equal(mode == "ui-click-host", load["succeeded"]!.GetValue<bool>());
+            if (code == "SetupFailed") Assert.NotEqual(0, load["guaErrorCode"]!.GetValue<int>());
+        }
+    }
+
+    [Theory]
+    [InlineData("ambiguous-one")]
+    [InlineData("property-mismatch")]
+    public async Task An_invalid_setup_observation_cannot_be_reported_as_an_unsatisfied_precondition(string mode)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var args = await Inputs(mode, Port());
+        var file = Path.Combine(root, "scenario.json");
+        var scenario = JsonNode.Parse(File.ReadAllText(file))!;
+        var success = scenario["goal"]!["success"]!;
+        scenario["setup"] = (success["condition"] ?? success).DeepClone();
+        File.WriteAllText(file, scenario.ToJsonString());
+        using var output = new StringWriter();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var exit = await CliApplication.ExecuteAsync(args, output, stop.Token);
+        var result = JsonNode.Parse(output.ToString())!;
+        Assert.Equal("ObservationContractViolation", result["code"]!.GetValue<string>());
+        Assert.Equal(2, exit);
+        Assert.Equal("Invalid", result["status"]!.GetValue<string>());
+        var details = result["details"]!;
+        Assert.Equal("Preparation", details["phase"]!.GetValue<string>());
+        Assert.Equal("Contract", details["origin"]!.GetValue<string>());
+        Assert.Equal("Preconditions", details["preparation"]!["stage"]!.GetValue<string>());
+        Assert.Equal(0, details["actions"]!.GetValue<int>());
+        Assert.Equal(0, details["plannerRequests"]!.GetValue<int>());
+        Assert.True(IsExited(details["ownedProcessId"]!.GetValue<int>()));
+        var saved = JsonNode.Parse(File.ReadAllText(Path.Combine(details["artifactDirectory"]!.GetValue<string>(), "primary.json")))!;
+        Assert.Equal("ObservationContractViolation", saved["result"]!["cause"]!["reason"]!.GetValue<string>());
+        Assert.Equal("Invalid", saved["result"]!["status"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("current", 0)]
+    [InlineData("unsatisfied", 1)]
+    [InlineData("death", 1)]
+    [InlineData("unapproved", 2)]
+    [InlineData("unknown-fixture", 2)]
+    public async Task Observation_start_checks_current_state_before_the_first_goal(string mode, int expected)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var args = await Inputs("success", Port());
+        var scenario = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "scenario.json")))!;
+        var environment = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "environment.json")))!;
+        var goal = scenario["goal"]!["success"]!;
+        scenario["setup"] = goal.DeepClone();
+        if (mode == "unsatisfied") scenario["setup"]!["expected"]!["value"] = true;
+        if (mode == "death") scenario["goal"]!["failure"] = goal.DeepClone();
+        if (mode == "unapproved") scenario["setup"]!["read"]!["field"] = "enabled";
+        environment["fixture"] = new JsonObject { ["fixtureId"] = mode == "unknown-fixture" ? "not-approved" : "current" };
+        File.WriteAllText(Path.Combine(root, "scenario.json"), scenario.ToJsonString());
+        File.WriteAllText(Path.Combine(root, "environment.json"), environment.ToJsonString());
+        using var output = new StringWriter();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var exit = await CliApplication.ExecuteAsync(args, output, deadline.Token);
+        Assert.True(exit == expected, output.ToString());
+        if (exit == 2)
+        {
+            Assert.False(File.Exists(Path.Combine(root, "pid")));
+            return;
+        }
+        var result = JsonNode.Parse(output.ToString())!;
+        var details = result["details"]!;
+        Assert.Equal(0, details["actions"]!.GetValue<int>());
+        Assert.Equal(mode switch { "death" => "FailureCondition", "unsatisfied" => "ExecutionError", _ => "GoalSatisfied" },
+            result["code"]!.GetValue<string>());
+        Assert.Equal(mode == "unsatisfied" ? "PreconditionsUnsatisfied" : "Completed", details["preparation"]!["code"]!.GetValue<string>());
+        Assert.False(details["currentRestorable"]!.GetValue<bool>());
+        Assert.True(IsExited(details["ownedProcessId"]!.GetValue<int>()));
+    }
+
     [Fact]
     public async Task PipelineQueuesTheSettledRuntimeResultWithoutCloudCredentials()
     {
