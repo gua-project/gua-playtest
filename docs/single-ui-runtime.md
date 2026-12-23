@@ -81,6 +81,14 @@ the capture facade has never attempted it and has permanently closed its send
 window. Uncertain receipt/completion is never retried. No Replay acceptance is
 claimed. This lane uses no model, authentication reference, or model budget.
 
+The Windows `ui-click-host-private-event` integration test uses a five-second
+request timeout for the SDK, including the initial synchronized snapshot. Its
+Preparing limit remains five seconds and Running remains capped at two seconds.
+It requires a completed synchronization, one correlated successful click,
+GoalSatisfied, CaptureFailed with no saved Recording, and exit 11. The private
+completion marker must stay out of the command output and saved artifacts.
+The delayed and late Goal cases retain their one-second request timeout.
+
 Preparing checks actual WebSocket readiness before handing a connection to
 HostPreparation. A read-only connect/handshake cancellation not caused by the
 caller, or a WebSocket connection error, is retryable only after self-release.

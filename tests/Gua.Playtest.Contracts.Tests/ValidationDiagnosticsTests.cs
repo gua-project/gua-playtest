@@ -701,8 +701,15 @@ public sealed class ValidationDiagnosticsTests : IDisposable
         var path = Path.Combine(root.FullName, "recording.json");
         var report = await Validator.ValidateRecordingFileAsync(path);
         Assert.True(report.IsValid);
-        Assert.True(report.Files.ContainsKey(path));
-        Assert.Equal(OperatingSystem.IsWindows(), report.Files.ContainsKey(Path.Combine(root.FullName, "RECORDING.json")));
+        // A temporary directory can itself be reached through a link (e.g. /var on macOS).
+        // Vary only the filename case on the admitted path when checking the comparer.
+        var resolved = new AllowedPaths([root.FullName]).Resolve(path, root.FullName);
+        var entry = Assert.Single(report.Files);
+        Assert.Equal(resolved, entry.Key);
+        Assert.Equal(resolved, entry.Value.Path);
+        Assert.True(report.Files.ContainsKey(resolved));
+        var alternate = Path.Combine(Path.GetDirectoryName(resolved)!, "RECORDING.json");
+        Assert.Equal(OperatingSystem.IsWindows(), report.Files.ContainsKey(alternate));
     }
 
     [Theory]
