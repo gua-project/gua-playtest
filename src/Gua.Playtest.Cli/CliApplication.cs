@@ -81,6 +81,9 @@ public static class CliApplication
         var json = args.Contains("--json", StringComparer.Ordinal);
         if (args.Count(x => x == "--json") > 1) return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "DuplicateJsonOption", 2);
         args = args.Where(x => x != "--json").ToArray();
+        // Preserve the offline validation path when no explicit runtime was supplied.
+        if (args.FirstOrDefault() == "replay" && args.Any(arg => arg is "--executable" or "--network-profile"))
+            args[0] = "replay-run";
         if (admission is not null && args.FirstOrDefault() is not ("observe-run" or "click-run" or "fixed-click-run" or "scripted-explore-run" or "replay-run"))
             return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "RuntimeCommandRequired", 2);
         if (args is ["--help"] or [])
@@ -101,7 +104,9 @@ public static class CliApplication
             help += "\ngua-playtest click-run (same launch options as observe-run) --target-id <explicit-ui-id> (one guarded UI click; see docs/single-ui-runtime.md)";
             help += "\ngua-playtest fixed-click-run (Windows Player launch options) --target-id <id> ... (ordered guarded clicks; see docs/guild-herb.md)";
             help += "\ngua-playtest scripted-explore-run (explicit Windows launch options) --target-id <ui-id> (Player-only scripted Planner/Explore; see docs/scripted-explore-runtime.md)";
-              help += "\ngua-playtest replay-run --managed-root <private-root> --plan <managed-plan.json> --environment <file> (explicit Windows launch options; one conditionSynchronized click; --allow-candidate required before adoption; see docs/replay-runtime.md)";
+            help += "\ngua-playtest plan create --managed-root <private-root> --allow-root <root> --scenario <file> (--from-run <directory> | --recording <file>) --timing <conditionSynchronized|recorded>";
+            help += "\ngua-playtest plan accept --managed-root <private-root> --plan <managed-plan.json> --trial <id> --approve --approve-expectations";
+            help += "\ngua-playtest replay-run --managed-root <private-root> --plan <managed-plan.json> --environment <file> (conditionSynchronized UI, explicit runtime, --allow-candidate before adoption, also replay with runtime options, see docs/replay-runtime.md)";
             help += "\nobserve-run, click-run and replay-run accept --network-profile <local-json> for authenticated Windows/macOS LAN attach in place of executable/working-directory options.";
             await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "HelpShown", help }) : help);
             return 0;

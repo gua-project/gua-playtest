@@ -17,6 +17,9 @@ public sealed record GuaReplayTimingPolicy(long MaxSegmentMilliseconds, long Max
 public sealed class GuaTimedReplay : IReplayPlayback
 {
     public bool UsesSimulationClock => policy.Clock == GuaSegmentClock.Simulation;
+    /// <summary>Latest finished segment, suitable for GuaRecordingTrace.AttachTimedResult.
+    /// Contains no input payloads. Only the Runner can decide the Run verdict.</summary>
+    public GuaTimedSegmentResult? LastResult { get; private set; }
     private readonly IGuaTimedSegmentHost host;
     private readonly Func<ReplayBatch, bool, ReplayCheck> admit;
     private readonly GuaReplayTimingPolicy policy;
@@ -43,8 +46,10 @@ public sealed class GuaTimedReplay : IReplayPlayback
                 catch (Exception exception) { providerFault = exception; throw; }
             });
         }
-        catch (Exception exception) when (providerFault is null && exception is (JsonException or InvalidDataException or ArgumentException or OverflowException or InvalidOperationException))
+        catch (Exception exception) when (providerFault is null && exception is (JsonException or InvalidDataException or ArgumentException or
+            OverflowException or InvalidOperationException or KeyNotFoundException or FormatException))
         { return ReplayCheck.Unsupported; }
+        if (secretResolver is null && segment.Inputs.Any(input => input.Sensitive)) return ReplayCheck.SecretUnavailable;
         if (!host.OrderedApplication || segment.Clock == GuaSegmentClock.Simulation && string.IsNullOrWhiteSpace(host.SimulationScope) ||
             (segment.RequireApplicationTimes || segment.RequireSameTickApplication) && !host.ApplicationTimes ||
             segment.RequireSameTickApplication && !host.SameTickApplication) return ReplayCheck.Unsupported;
@@ -57,7 +62,10 @@ public sealed class GuaTimedReplay : IReplayPlayback
         IGuaSegmentRealtime? realtime)
         => new(Task.Run(async () =>
         {
-            var queued = new QueuedHost(host, calls, () => admit(batch, false), token);
+            LastResult = null;
+            using var schedule = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var queued = new QueuedHost(host, calls, () => admit(batch, false), token, schedule, batch.Count);
+            using var goal = calls.DispatchClosed.Register(queued.StopUnsent);
             Exception? secretFault = null;
             GuaTimedSegmentResult result;
             try
@@ -66,22 +74,28 @@ public sealed class GuaTimedReplay : IReplayPlayback
                 {
                     try { return secretResolver(name); }
                     catch (Exception exception) { secretFault = exception; throw; }
-                }, token, realtime).ConfigureAwait(false);
+                }, schedule.Token, realtime).ConfigureAwait(false);
             }
             catch when (secretFault is not null)
             {
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(secretFault).Throw();
                 throw;
             }
+            catch (OperationCanceledException error) when (error.CancellationToken == schedule.Token && token.IsCancellationRequested)
+            { throw new OperationCanceledException(token); }
+            LastResult = result with { Inputs = Array.AsReadOnly(result.Inputs.ToArray()) };
             var count = result.Inputs.Count(i => i.ResultReceivedMilliseconds is not null && i.Succeeded is not null);
-            var goalPrefixSucceeded = queued.GoalStopped && queued.OriginalException is null &&
+            var stopped = queued.GoalStopped && result.Outcome == GuaSegmentOutcome.Failed ||
+                result.Outcome == GuaSegmentOutcome.Cancelled && calls.DispatchClosed.IsCancellationRequested && !token.IsCancellationRequested;
+            var goalPrefixSucceeded = stopped && queued.OriginalException is null &&
                 result.NeutralConfirmed && result.CleanupSucceeded &&
                 result.Inputs.Where(i => i.SentMilliseconds is not null).All(i => i.Succeeded == true && i.ResultReceivedMilliseconds is not null) &&
                 PrefixApplicationValid(result.Inputs, policy);
             var status = result.Outcome == GuaSegmentOutcome.Succeeded || goalPrefixSucceeded ? ReplayReceiptStatus.Succeeded
                 : result.Inputs.Any(i => i.SentMilliseconds is not null && i.ResultReceivedMilliseconds is null)
                     ? ReplayReceiptStatus.Unconfirmed : ReplayReceiptStatus.Failed;
-            return new ReplayReceipt(status, count, result.NeutralConfirmed && result.CleanupSucceeded, queued.OriginalException);
+            return new ReplayReceipt(status, count, result.NeutralConfirmed && result.CleanupSucceeded, queued.OriginalException)
+                { TimingViolation = result.Outcome == GuaSegmentOutcome.Late };
         }, token));
     private static bool PrefixApplicationValid(IReadOnlyList<GuaTimedInputResult> inputs, GuaReplayTimingPolicy policy)
     {
@@ -126,13 +140,20 @@ public sealed class GuaTimedReplay : IReplayPlayback
             throw new InvalidDataException("ReplayOperationForbidden");
         GuaTimedSegmentFile.Validate(segment); return segment;
     }
-    private sealed class QueuedHost(IGuaTimedSegmentHost host, IReplayCalls calls, Func<ReplayCheck> admit, CancellationToken token) : IGuaTimedSegmentValueHost
+    private sealed class QueuedHost(IGuaTimedSegmentHost host, IReplayCalls calls, Func<ReplayCheck> admit, CancellationToken token,
+        CancellationTokenSource schedule, int count) : IGuaTimedSegmentValueHost
     {
-        private int next;
+        private int next, outstanding;
         private bool cleaning;
         private bool dispatchingOnOwner;
         public Exception? OriginalException { get; private set; }
         public bool GoalStopped { get; private set; }
+        // A stopped simulation may never reach the next scheduled offset.
+        // Let Gua finish the sent prefix, then use its own independent cleanup.
+        public void StopUnsent()
+        {
+            if (Volatile.Read(ref next) < count && Volatile.Read(ref outstanding) == 0) schedule.Cancel();
+        }
         private T Retain<T>(Func<T> callback)
         {
             try { return callback(); }
@@ -153,25 +174,36 @@ public sealed class GuaTimedReplay : IReplayPlayback
         public ulong Send(GuaTimedInput input, JsonElement? secret, Action verifySendBoundary)
         {
             ulong request;
-            try { request = calls.SendAsync(next, beforeSend =>
+            try { request = calls.SendTimedAsync(next, beforeSend =>
             {
                 dispatchingOnOwner = true;
                 try
                 {
                     var id = Retain(() => host.Send(input, secret, () =>
                     {
-                        verifySendBoundary();
                         if (admit() != ReplayCheck.Approved) throw new InvalidOperationException("ReplayAdmissionChanged");
-                        beforeSend();
+                        beforeSend(verifySendBoundary);
                     }));
+                    if (id != 0)
+                    {
+                        Interlocked.Increment(ref outstanding);
+                        Interlocked.Increment(ref next);
+                    }
                     return new ReplaySend<ulong>(id, id != 0);
                 }
                 finally { dispatchingOnOwner = false; }
             }, token).AsTask().GetAwaiter().GetResult(); }
             catch (ReplayDispatchClosedException) { GoalStopped = true; throw; }
-            next++; return request;
+            return request;
         }
-        public GuaTimedCompletion? Poll(ulong requestId) => cleaning ? Retain(() => host.Poll(requestId)) : Read(() => host.Poll(requestId));
+        public GuaTimedCompletion? Poll(ulong requestId)
+        {
+            if (cleaning) return Retain(() => host.Poll(requestId));
+            var result = Read(() => host.Poll(requestId));
+            if (result is not null && Interlocked.Decrement(ref outstanding) == 0 && calls.DispatchClosed.IsCancellationRequested)
+                StopUnsent();
+            return result;
+        }
         // Gua's bounded cleanup has fresh authority after caller cancellation/Run closure.
         // It never invokes Plan play requests or touches RunSession; this exact host owns its input.
         public ulong ReleaseAll() { cleaning = true; return Retain(host.ReleaseAll); }

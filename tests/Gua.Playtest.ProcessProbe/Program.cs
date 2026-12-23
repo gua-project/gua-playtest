@@ -132,6 +132,41 @@ if (args is ["release-pool-pressure"])
     return confirmed && available==0 ? 0 : 1;
 }
 
+if (args is ["replay-plan-host", var replayMode, var dispatchLog])
+{
+    using var host = new GuaRuntime();
+    var owned = replayMode is "initially-owned" or "no-step";
+    var finished = false;
+    void Publish()
+    {
+        host.BeginFrame("shop");
+        host.RegisterNode(new("start", "button", "Buy", new(0, 0, 10, 10), Checked: owned));
+        host.RegisterNode(new("finish", "button", "Finish", new(20, 0, 10, 10), Checked: finished));
+        host.EndFrame();
+    }
+    Publish();
+    File.WriteAllText(dispatchLog, "");
+    if (!host.StartInspectorBridge(int.Parse(Environment.GetEnvironmentVariable("GUA_BRIDGE_PORT")!))) return 3;
+    var consumed = new List<string>();
+    while (true)
+    {
+        foreach (var id in new[] { "start", "finish" })
+        {
+            var expected = replayMode == "role-focus" && id == "finish" ? GuaActionType.Focus : GuaActionType.Click;
+            if (!host.TryConsumeAction(expected, id, out var request)) continue;
+            consumed.Add(id);
+            File.WriteAllText(dispatchLog, string.Join(",", consumed));
+            var failed = id == "finish" && replayMode == "failed-suffix" || id == "start" && replayMode == "batch-goal-error";
+            if (id == "start") owned = true;
+            else if (!failed) finished = true;
+            Publish();
+            if (id == "start" && replayMode is "batch-goal" or "batch-goal-error") Thread.Sleep(200);
+            if (id == "finish" && replayMode == "batch-no-result") continue;
+            host.EmitActionResult(request, !failed, failed ? GuaActionError.InvalidArgument : GuaActionError.None);
+        }
+        Thread.Sleep(1);
+    }
+}
 bool scriptedUiFixture = args.Length == 2 && args[0].StartsWith("scripted-ui-click-host", StringComparison.Ordinal);
 if (scriptedUiFixture) args[0] = args[0][9..];
 if (args is [var clickMode, var clickPid] && clickMode is "ui-click-host" or "ui-click-host-private-event" or "ui-click-host-fail" or "ui-click-host-no-goal" or "ui-click-host-no-result" or "ui-click-host-already" or "ui-click-host-delayed" or "ui-click-host-late-goal")

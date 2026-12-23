@@ -24,13 +24,15 @@ public sealed class ReplayRuntimeTests
     [InlineData("no-budget", 1, 0)]
     [InlineData("candidate-refused", 2, 0)]
     [InlineData("recorded", 2, 0)]
-    [InlineData("multiple", 2, 0)]
+    [InlineData("multiple", 1, 0)]
     [InlineData("changed", 2, 0)]
     [InlineData("cancel-before", 4, 0)]
     [InlineData("cancel-after-send", 1, 1)]
     [InlineData("no-result", 1, 1)]
     [InlineData("already", 0, 1)]
-    [InlineData("on-goal", 2, 0)]
+    [InlineData("late-goal", 0, 1)]
+    [InlineData("on-goal", 0, 1)]
+    [InlineData("on-goal-refused", 2, 0)]
     [InlineData("save-failure", 11, 1)]
     [InlineData("offset-window", 2, 0)]
     public async Task Packaged_composition_requires_candidate_consent_and_genuine_full_trial(string mode, int expectedExit, int expectedClicks)
@@ -54,7 +56,7 @@ public sealed class ReplayRuntimeTests
         environment["limits"]!["cleanupTimeoutMilliseconds"] = 3000;
         // These rows verify real composition, not a one-second host SLA.
         // Exact deadline/fresh-capture boundaries are checked with virtual clocks.
-        var nativeProgress = mode is "success" or "player" or "already" or "failure" or "save-failure" or "no-goal" or "cancel-after-send" or "no-result";
+        var nativeProgress = mode is "success" or "player" or "already" or "failure" or "save-failure" or "no-goal" or "cancel-after-send" or "no-result" or "on-goal" or "late-goal";
         if (nativeProgress)
         {
             scenario["constraints"]!["maxDurationMilliseconds"] = 15000;
@@ -76,7 +78,7 @@ public sealed class ReplayRuntimeTests
         var managed = Path.Combine(root, "plans");
         var manager = new PlanManager(managed, new PersistenceRedactor([], ["password", "token", "authorization", "secretValue"]));
         var plan = await manager.CreateAsync(Path.Combine(root, "scenario.json"), Path.Combine(root, "recording.json"), [root], mode == "recorded" ? "recorded" : "conditionSynchronized");
-        if (mode == "on-goal")
+        if (mode is "on-goal" or "on-goal-refused")
         {
             var model = JsonNode.Parse(await File.ReadAllTextAsync(plan))!; model["completion"] = "onGoal";
             await File.WriteAllTextAsync(plan, model.ToJsonString());
@@ -88,8 +90,13 @@ public sealed class ReplayRuntimeTests
         var args = new List<string> { "replay-run", "--json", "--allow-root", Repository, "--allow-root", Path.GetDirectoryName(executable)!,
             "--plan", plan, "--managed-root", managed, "--environment", Path.Combine(root, "environment.json"),
             "--executable", executable, "--executable-sha256", hash, "--working-directory", Repository, "--output-root", root,
-            "--argument", probe, "--argument", mode == "failure" ? "ui-click-host-fail" : mode is "cancel-after-send" or "no-result" ? "ui-click-host-no-result" : mode == "no-goal" ? "ui-click-host-no-goal" : mode == "already" ? "ui-click-host-already" : "ui-click-host", "--argument", pid };
-        if (mode != "candidate-refused") args.Add("--allow-candidate");
+            "--argument", probe, "--argument", mode switch
+            {
+                "failure" => "ui-click-host-fail", "cancel-after-send" or "no-result" => "ui-click-host-no-result",
+                "no-goal" => "ui-click-host-no-goal", "already" => "ui-click-host-already",
+                "late-goal" => "ui-click-host-late-goal", _ => "ui-click-host"
+            }, "--argument", pid };
+        if (mode is not ("candidate-refused" or "on-goal-refused")) args.Add("--allow-candidate");
         if (mode == "candidate-refused")
         {
             var source = Directory.CreateTempSubdirectory();
@@ -162,6 +169,17 @@ public sealed class ReplayRuntimeTests
         if (expectedExit == 2 || mode == "cancel-before") { Assert.False(File.Exists(pid)); return; }
         var details = command.RootElement.GetProperty("details");
         Assert.Equal(expectedClicks, int.Parse(await File.ReadAllTextAsync(pid + ".clicks")));
+        if (mode == "multiple")
+        {
+            Assert.Equal("ActionsExhausted", command.RootElement.GetProperty("code").GetString());
+            Assert.Equal(0, details.GetProperty("progress").GetProperty("dispatchedSteps").GetInt32());
+        }
+        if (mode == "on-goal")
+        {
+            Assert.True(details.GetProperty("progress").GetProperty("planCompleted").GetBoolean());
+            Assert.True(details.GetProperty("progress").GetProperty("goalVerified").GetBoolean());
+            Assert.False(await manager.IsAcceptedAsync(plan));
+        }
         if (mode is not ("cancel-after-send" or "save-failure")) Assert.True(details.GetProperty("postProcessingComplete").GetBoolean(), summary);
         var processId = details.GetProperty("ownedProcessId").GetInt32();
         bool gone; try { using var process = Process.GetProcessById(processId); gone = process.HasExited; } catch (ArgumentException) { gone = true; }
@@ -208,7 +226,12 @@ public sealed class ReplayRuntimeTests
                 Assert.Contains(primary.RootElement.GetProperty("events").EnumerateArray(), e => e.GetProperty("reason").GetString() == "Cancelled");
             }
         }
-        if (mode is not ("success" or "player" or "already"))
+        if (mode == "late-goal")
+        {
+            Assert.Equal("emitted-before-goal", File.ReadAllText(pid + ".completion"));
+            Assert.Equal("published-after-completion", File.ReadAllText(pid + ".goal"));
+        }
+        if (mode is not ("success" or "player" or "already" or "late-goal"))
         {
             if (mode == "no-goal")
             {

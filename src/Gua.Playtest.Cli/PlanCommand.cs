@@ -38,7 +38,7 @@ public static class PlanCommand
                 "--trial", var trial, "--approve", "--approve-expectations"])
             {
                 if (!CanReply("{\"status\":\"Accepted\"}")) { await output.WriteAsync(CommandOutput.PolicyFailureDocument(redactor)); return 2; }
-                await new PlanManager(root, redactor).AcceptAsync(path, trial, true, true, token, inputHashes?.PlanSha256);
+                await PlanManager.OpenExisting(root, redactor).AcceptAsync(path, trial, true, true, token, inputHashes?.PlanSha256);
                 await output.WriteLineAsync("{\"status\":\"Accepted\"}");
                 return 0;
             }

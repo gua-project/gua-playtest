@@ -29,7 +29,8 @@ internal static class RuntimeConditionReads
         read["valueType"]?["type"]?.GetValue<string>() is "list" or "set" &&
         read["valueType"]?["elementType"]?.GetValue<string>() is "bool" or "integer" or "number" or "string";
 
-    internal static bool Permitted(ScenarioDocument scenario, EnvironmentDocument environment, RuntimeReadLane lane)
+    internal static bool Permitted(ScenarioDocument scenario, EnvironmentDocument environment, RuntimeReadLane lane,
+        ReplayPlanDocument? plan = null)
     {
         bool sequence = lane == RuntimeReadLane.FixedClicks;
         bool scripted = lane == RuntimeReadLane.ScriptedExplore;
@@ -65,10 +66,23 @@ internal static class RuntimeConditionReads
         }
 
         if (scenario.Goal.Success is { } success ? !Bind(success, false) : !scripted) return false;
-        if (scenario.Goal.Failure is { } failure && !Bind(failure, false) ||
-            scenario.Setup is { } initial && !Bind(initial, true)) return false;
+        if (scenario.Goal.Failure is { } failure && !Bind(failure, false)) return false;
+        var goalLeaves = reads.Count;
+        if (scenario.Setup is { } initial && !Bind(initial, true) ||
+            plan?.Initial is { } start && !Bind(start, false)) return false;
+        if (reads.Count > environment.Limits.MaxObservationNodes) return false;
+        if (plan is not null)
+        {
+            // Each reached point shares its observation budget with both Goal
+            // branches. Setup and Plan.initial only occupy the certified unit.
+            foreach (var point in plan.Checkpoints)
+            {
+                reads.RemoveRange(goalLeaves, reads.Count - goalLeaves);
+                if (!Bind(point.Condition, false) || reads.Count > environment.Limits.MaxObservationNodes) return false;
+            }
+        }
         if (scripted && (environment.Profile != "Player" || !reads.All(ScriptedUiExplore.PublicUiReadAllowed)))
             throw new InvalidDataException("ScriptedExplorePublicUiRequired");
-        return reads.Count <= environment.Limits.MaxObservationNodes && (!sequence || reads.All(UiPoint));
+        return !sequence || reads.All(UiPoint);
     }
 }

@@ -224,7 +224,8 @@ public sealed class ScriptedExploreRuntimeTests
                 await File.WriteAllTextAsync(Path.Combine(root, "environment.json"), environment.ToJsonString());
             }
             var recording = Assert.Single(Directory.GetFiles(details.GetProperty("artifactDirectory").GetString()!, "recording.json", SearchOption.AllDirectories));
-            await VerifyPlayerRoundTripAsync(root, executable, hash, probe, recording, details.GetProperty("runId").GetString()!);
+            await VerifyPlayerRoundTripAsync(root, executable, hash, probe, recording, details.GetProperty("runId").GetString()!,
+                mode == "condition-roundtrip" ? details.GetProperty("artifactDirectory").GetString() : null);
         }
     }
 
@@ -269,14 +270,15 @@ public sealed class ScriptedExploreRuntimeTests
     }
 
     private static async Task VerifyPlayerRoundTripAsync(string root, string executable, string executableHash,
-        string probe, string recording, string exploreRunId)
+        string probe, string recording, string exploreRunId, string? sourceRun)
     {
         var managed = Path.Combine(root, "plans");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         Task<(int Exit, JsonDocument Json)> Command(params string[] arguments)
             => RoundTripCommandAsync(arguments, deadline.Token);
         var created = await Command("plan", "create", "--managed-root", managed, "--allow-root", root,
-            "--scenario", Path.Combine(root, "scenario.json"), "--recording", recording, "--timing", "conditionSynchronized");
+            "--scenario", Path.Combine(root, "scenario.json"), sourceRun is null ? "--recording" : "--from-run",
+            sourceRun ?? recording, "--timing", "conditionSynchronized");
         using var candidate = created.Json; Assert.Equal(0, created.Exit);
         var plan = RoundTripCandidatePath(candidate.RootElement);
         var recordingHash = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(recording)));
@@ -286,7 +288,7 @@ public sealed class ScriptedExploreRuntimeTests
         string[] Replay(string phase, bool allowCandidate)
         {
             var output = Path.Combine(root, phase); Directory.CreateDirectory(output);
-            var args = new List<string> { "replay-run", "--json", "--allow-root", Repository,
+            var args = new List<string> { sourceRun is null ? "replay-run" : "replay", "--json", "--allow-root", Repository,
                 "--allow-root", Path.GetDirectoryName(executable)!, "--managed-root", managed, "--plan", plan,
                 "--environment", Path.Combine(root, "environment.json"), "--executable", executable,
                 "--executable-sha256", executableHash, "--working-directory", Repository, "--output-root", output,

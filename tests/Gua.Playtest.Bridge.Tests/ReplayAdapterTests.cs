@@ -212,6 +212,48 @@ public sealed class ReplayAdapterTests
     private static GuaReplayTimingPolicy Timing(bool strict = false) => new(1000, 100, 100, GuaSegmentClock.Realtime, strict, strict);
 
     [Fact]
+    public void MissingInputDataOrSecretResolverCannotReachAdmission()
+    {
+        var host = new TimedHost();
+        var replay = new GuaTimedReplay(host, (_, _) => throw new InvalidOperationException("unexpected admission"), Timing());
+        var key = GameBatch();
+        Assert.Equal(ReplayCheck.Unsupported, replay.Check(key with
+            { RecordingJson = key.RecordingJson.Replace("\"code\":\"KeyA\",", "") }));
+        Assert.Equal(ReplayCheck.Unsupported, replay.Check(key with
+            { RecordingJson = key.RecordingJson.Replace("\"leaseMs\":5000", "\"leaseMs\":-5") }));
+        var sensitive = new ReplayBatch(0, 1,
+            """{"schemaVersion":2,"steps":[{"action":"game_input","operation":"text_input","arguments":{},"relativeMilliseconds":0,"sensitive":true,"secretKey":"input"}]}""",
+            "recorded", 0, TimeSpan.FromSeconds(2));
+        Assert.Equal(ReplayCheck.SecretUnavailable, replay.Check(sensitive));
+        Assert.Null(host.Segment); Assert.Empty(host.Sent);
+    }
+
+    [Fact]
+    public async Task NativeHostRequiresNewConsentDespiteRecordedConfirmation()
+    {
+        using var runtime = new GuaRuntime();
+        runtime.EnableGameInput(GuaGameInputCapabilities.Semantic, () => { });
+        runtime.PublishGameInputActions("shop", [new("buy", "Buy", GuaGameInputValueType.Button, RequiresConfirmation: true)]);
+        var confirmations = 0;
+        var host = new GuaRuntimeSegmentHost(runtime, true, confirmation: action =>
+        {
+            Assert.Equal("buy", action.Id);
+            confirmations++;
+            return false;
+        });
+        var batch = new ReplayBatch(0, 1,
+            """{"schemaVersion":2,"steps":[{"action":"game_input","operation":"press_game_input_action","arguments":{"actionId":"buy","confirmed":true},"relativeMilliseconds":0,"preRevision":1,"postRevision":1,"sensitive":false}]}""",
+            "recorded", 0, TimeSpan.FromSeconds(2));
+        var replay = new GuaTimedReplay(host, (_, _) => ReplayCheck.Approved, Timing(), _ => GuaGameInputValueType.Button);
+        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        var calls = new Calls();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => replay.PlayAsync(batch, calls, default).AsTask());
+        Assert.Equal(1, confirmations);
+        Assert.Equal(0, calls.Sends);
+        Assert.False(runtime.TryConsumeGameInput(out _));
+    }
+
+    [Fact]
     public void SemanticTypeProviderFaultKeepsOriginalException()
     {
         var original = new ArgumentException("semantic provider fault");
@@ -273,6 +315,9 @@ public sealed class ReplayAdapterTests
         var replay = new GuaTimedReplay(host, (_, _) => ReplayCheck.Approved, policy);
         var receipt = await replay.PlayAsync(GameBatch(), calls, default, clock);
         Assert.Equal(ReplayReceiptStatus.Failed, receipt.Status);
+        Assert.True(receipt.TimingViolation);
+        Assert.Equal(GuaSegmentOutcome.Late, replay.LastResult!.Outcome);
+        Assert.Equal("send-exceeded-max-lateness", replay.LastResult.FailureCode);
         Assert.Equal(1, receipt.CompletedSteps);
         Assert.Single(host.Sent);
         Assert.True(receipt.NeutralConfirmed);

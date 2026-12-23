@@ -675,12 +675,16 @@ public sealed class RunSession
                 Actions.RecordUnconfirmedSend(index);
             }
         }
-        public void BeginDispatch(int index)
+        public void BeginDispatch(int index) => BeginDispatch(index, null);
+        internal void BeginDispatch(int index, Action? verifySchedule)
         {
             if (owner.IsConfirmingWork || owner.HasPendingTerminalEvidence || !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running)
                 throw new InvalidOperationException("OperationClosed");
             var now = owner.ReadReal();
             if (owner.HasPendingTerminalEvidence) throw new InvalidOperationException("OperationClosed");
+            // The host and admission probes above can consume the remaining
+            // lateness allowance. Keep Gua's final guard outside the owner lock.
+            verifySchedule?.Invoke();
             // The second probe can block for any send, including a release or
             // the last offset. No delivery may cross its result deadline.
             _ = owner.ReadReal();
@@ -1175,7 +1179,7 @@ public sealed class RunSession
     {
         RunReason.InvalidContract or RunReason.ObservationContractViolation => 0,
         RunReason.FailureCondition or RunReason.PreparationTimeout or RunReason.ActionFailed or RunReason.ActionUnconfirmed or RunReason.PlannerTimeout or RunReason.ExecutionError
-            or RunReason.PlannerOutputInvalid or RunReason.PlannerUsageLimit or RunReason.PlannerConnectionFailure => 1,
+            or RunReason.PlannerOutputInvalid or RunReason.PlannerUsageLimit or RunReason.PlannerConnectionFailure or RunReason.ReplayTimingViolation => 1,
         RunReason.Cancelled => 2, RunReason.MaxDuration => 3,
         RunReason.GoalSatisfied => 5, _ => 4
     };

@@ -43,6 +43,8 @@ public sealed class GuardedReplayTests
     [InlineData("focus")]
     [InlineData("modifier")]
     [InlineData("delta")]
+    [InlineData("operation")]
+    [InlineData("arguments")]
     public void Unsupported_inputs_refuse_before_owner_or_send(string mode)
     {
         var batch = Batch(); var json = JsonNode.Parse(batch.RecordingJson)!; var step = json["steps"]![0]!;
@@ -55,6 +57,8 @@ public sealed class GuardedReplayTests
         if (mode == "focus") step["target"] = new JsonObject { ["currentFocus"] = true };
         if (mode == "modifier") step["modifiers"] = 1;
         if (mode == "delta") step["deltaX"] = 1;
+        if (mode == "operation") step["operation"] = "key_down";
+        if (mode == "arguments") step["arguments"] = new JsonObject { ["code"] = "KeyA" };
         batch = batch with { RecordingJson = json.ToJsonString() };
         var replay = new GuaGuardedClickReplay(() => throw new Exception("owner must not be acquired"),
             () => throw new Exception("no unsupported admission"), _ => { }, TimeSpan.FromMilliseconds(5));

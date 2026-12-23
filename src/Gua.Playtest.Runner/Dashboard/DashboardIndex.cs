@@ -147,10 +147,32 @@ public sealed class DashboardIndex
     public static ValueTask<DashboardRun> ReadStoredSummaryAsync(string directory, CancellationToken token = default)
     {
         directory = LocalPath(directory);
+        var index = ForStoredRun(directory);
+        return index.ReadRunAsync(directory, index.RunKey(directory), token, includeDetails: false);
+    }
+
+    private static DashboardIndex ForStoredRun(string directory)
+    {
         var index = new DashboardIndex(Path.Combine(directory, "run.json"), [directory], [directory],
             new DashboardLimits(MaxFileBytes: 16 * 1024 * 1024, MaxIndexBytes: 256L * 1024 * 1024));
         index.remaining = index.limits.MaxIndexBytes;
-        return index.ReadRunAsync(directory, index.RunKey(directory), token, includeDetails: false);
+        return index;
+    }
+
+    /// <summary>Candidate input only. The recorded outcome never grants trial or adoption authority.</summary>
+    internal static async ValueTask<ArtifactFileReference> ReadStoredRecordingAsync(string directory,
+        ScenarioDocument scenario, string scenarioSha256, CancellationToken token)
+    {
+        directory = LocalPath(directory);
+        var index = ForStoredRun(directory);
+        var run = await index.ReadRunAsync(directory, index.RunKey(directory), token, includeDetails: false);
+        if (run.Result is null || run.ScenarioId != scenario.ScenarioId || run.DefinitionVersion != scenario.DefinitionVersion ||
+            run.ScenarioSha256 != scenarioSha256) throw new InvalidDataException("RunScenarioMismatch");
+        var details = index.ReadDetails(directory, run.Key, run.Result, token, out var recording);
+        if (recording is not { FileName: "recording/recording.json" } ||
+            !details.Any(d => d is { Kind: "Recording", State: "Saved" }))
+            throw new InvalidDataException("SavedRecordingRequired");
+        return recording;
     }
 
     private async ValueTask<DashboardRun> ReadRunAsync(string directory, string key, CancellationToken token, bool includeDetails = true)
@@ -246,15 +268,17 @@ public sealed class DashboardIndex
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception e) when (ReadFailure(e)) { state = e is FileNotFoundException ? "Unsettled" : "ResultUnreadable"; }
-        var details = includeDetails ? ReadDetails(directory, key, result, token) : [];
+        var details = includeDetails ? ReadDetails(directory, key, result, token, out _) : [];
         if (metadataState == "RunUnreadable") { identity = null; scenarioId = null; state = "RunUnreadable"; }
         var displayedRunId = result?.RunId ?? (metadataState == "Ready" ? runId : "Unknown-" + key);
         return new(key, displayedRunId, identity?.ScenarioId ?? scenarioId, identity?.DefinitionVersion, identity?.ScenarioSha256,
             identity?.BuildId, identity?.EnvironmentSha256, started, state, result, details);
     }
 
-    private IReadOnlyList<DashboardDetail> ReadDetails(string directory, string key, ResultDocument? result, CancellationToken token)
+    private IReadOnlyList<DashboardDetail> ReadDetails(string directory, string key, ResultDocument? result, CancellationToken token,
+        out ArtifactFileReference? recording)
     {
+        recording = null;
         try
         {
             token.ThrowIfCancellationRequested();
@@ -324,6 +348,7 @@ public sealed class DashboardIndex
                             reports[link] = (directory, entry, identity, allFiles);
                         }
                     }
+                    if (receipt.Kind == ArtifactKind.Recording && entries.Length == 1) recording = entries[0];
                     details.Add(new(receipt.Kind.ToString(), "Saved", link));
                 }
                 catch (Exception e) when (ReadFailure(e) && e is not ReceiptAliasException)

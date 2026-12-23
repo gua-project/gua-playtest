@@ -26,7 +26,10 @@ public sealed record ReplayBatch(int BeforeStep, int Count, string RecordingJson
 }
 public enum ReplayCheck { Approved, Unsupported, PermissionDenied, DefinitionChanged, SecretUnavailable, InputsNotNeutral }
 public enum ReplayReceiptStatus { Succeeded, Failed, Unconfirmed }
-public sealed record ReplayReceipt(ReplayReceiptStatus Status, int CompletedSteps, bool NeutralConfirmed, Exception? OriginalException = null);
+public sealed record ReplayReceipt(ReplayReceiptStatus Status, int CompletedSteps, bool NeutralConfirmed, Exception? OriginalException = null)
+{
+    public bool TimingViolation { get; init; }
+}
 
 /// <summary>Trusted adapter only. The scheduler is Gua's. All synchronous context operations,
 /// including each actual play enqueue, must pass through calls. Callbacks must be short and bounded.
@@ -44,8 +47,18 @@ public interface IReplayPlayback
 /// each play request uses its local batch index once, in order, at actual enqueue.</summary>
 public interface IReplayCalls
 {
+    /// <summary>OnGoal closed the unsent suffix. Existing sends must still settle under their original token.</summary>
+    CancellationToken DispatchClosed => CancellationToken.None;
     ValueTask<T> ReadAsync<T>(Func<T> callback, CancellationToken cancellationToken);
+    /// <summary>Poll a sequential, correlated UI receipt. A found result records prefix
+    /// progress only. The whole batch still needs a terminal receipt and neutral inputs.</summary>
+    ValueTask<(bool Found, T Result)> PollAsync<T>(int actionIndex, Func<(bool Found, T Result)> callback, CancellationToken cancellationToken)
+        => ReadAsync(callback, cancellationToken);
     ValueTask<T> SendAsync<T>(int actionIndex, Func<Action, ReplaySend<T>> callback, CancellationToken cancellationToken);
+    /// <summary>Invoke Gua's schedule guard after admission and before consuming the attempt.
+    /// A late input must never be enqueued, even when permission checks took time.</summary>
+    ValueTask<T> SendTimedAsync<T>(int actionIndex, Func<Action<Action>, ReplaySend<T>> callback, CancellationToken cancellationToken)
+        => SendAsync(actionIndex, begin => callback(guard => { guard(); begin(); }), cancellationToken);
 }
 public sealed record ReplaySend<T>(T Value, bool Enqueued);
 
