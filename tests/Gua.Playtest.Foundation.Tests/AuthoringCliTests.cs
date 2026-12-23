@@ -104,6 +104,31 @@ public sealed class AuthoringCliTests : IDisposable
         Assert.Equal(2, (await Invoke([.. command, "--json"])).Exit);
     }
 
+    [Theory]
+    [InlineData("json", "enumType")]
+    [InlineData("yaml", "elementType")]
+    public async Task DiagnosticsPreserveEarlierFailureWhenLaterDecimalConversionFails(string extension, string field)
+    {
+        var file = Path.Combine(root.FullName, "PRIVATE." + extension);
+        const string document = """
+            {"kind":"scenario", "schemaVersion":1.1,
+             "goal":{"success":{"kind":"assertion","expected":{"type":"integer","value":2,"FIELD":1e308}}}}
+            """;
+        await File.WriteAllTextAsync(file, document.Replace("FIELD", field));
+        string[] args = ["validate", "--json", "--allow-root", root.FullName, file];
+        var legacy = await Invoke(args);
+        var detailed = await Invoke([.. args, "--diagnostics"]);
+        Assert.Equal(2, legacy.Exit);
+        Assert.Equal("IntegerRange" + Environment.NewLine, legacy.Error);
+        Assert.Equal((legacy.Exit, legacy.Error), (detailed.Exit, detailed.Error));
+        var result = JsonNode.Parse(detailed.Output)!;
+        Assert.Equal("Invalid", result["status"]!.ToString());
+        Assert.Equal("IntegerRange", result["code"]!.ToString());
+        Assert.Equal("/schemaVersion", Assert.Single(result["details"]!["diagnostics"]!.AsArray())!["pointer"]!.ToString());
+        Assert.DoesNotContain("PRIVATE", detailed.Output + detailed.Error);
+        Assert.DoesNotContain("1e308", detailed.Output + detailed.Error);
+    }
+
     private async Task<JsonNode> Export()
     {
         var response = await Invoke(["schema", "export", "--json", "--output", root.FullName]);

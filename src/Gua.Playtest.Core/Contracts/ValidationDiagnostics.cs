@@ -23,6 +23,7 @@ public sealed record DiagnosticHelp(string Message, string Example)
     public static DiagnosticHelp? Explain(string code) => code switch
     {
         "RequiredProperty" => new("Add the required property at this location.", "goal: {objective: Purchase one item}"),
+        "ForbiddenProperty" => new("Remove the field forbidden by this combination of settings.", "For sensitive input, supply a secretKey reference and omit the value."),
         "UnknownProperty" => new("Remove this property or check its spelling. The pointer identifies its parent.", "Use goal.objective for the objective."),
         "InvalidChoice" => new("Choose a supported value, including the exact letter case.", "profile: Player"),
         "InvalidType" => new("Use the declared JSON type.", "maxActions: 10"),

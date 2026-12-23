@@ -84,12 +84,14 @@ public static partial class ContractSchemas
         options.SchemaRegistry.Fetch = _ => throw new ContractException("SchemaReferenceMissing");
         foreach (var schema in Schemas.Values) options.SchemaRegistry.Register(schema);
         if (root.Evaluate(document, options).IsValid) return;
+        var failure = new ContractException("SchemaInvalid");
         if (diagnostics is not null)
         {
+            diagnostics.Remember(failure);
             options.OutputFormat = OutputFormat.Hierarchical;
             new SchemaDiagnostics(document, diagnostics).Visit(root.Evaluate(document, options));
         }
-        throw new ContractException("SchemaInvalid");
+        throw failure;
     }
 
     private static IReadOnlyDictionary<string, JsonSchema> Load()

@@ -188,6 +188,61 @@ public sealed class ValidationDiagnosticsTests : IDisposable
     }
 
     [Fact]
+    public async Task DecimalConversionFailureWithoutPriorDiagnosticsHasTheLegacyProviderOutcome()
+    {
+        var path = Path.Combine(root.FullName, "PRIVATE.json");
+        await File.WriteAllTextAsync(path, """{"kind":"scenario","name":1e308}""");
+        var (result, details) = await Validator.DiagnoseFileAsync(path);
+        Assert.Equal(new ValidationResult(ValidationStatus.Unavailable, "validation-provider-failed"), result);
+        Assert.Equal(result.Code, Assert.Single(details.Diagnostics).Code);
+    }
+
+    [Theory]
+    [InlineData("json")]
+    [InlineData("yaml")]
+    public async Task PlannerErrorsFollowTheNestedDecisionWithoutUnrelatedAlternatives(string format)
+    {
+        var doc = JsonNode.Parse("""
+            {"kind":"plannerDecision","schemaVersion":1,"runId":"","decisionRequestId":"id",
+             "basedOnObservationId":"base","decision":{"kind":"finish","report":"PRIVATE"}}
+            """)!;
+        var report = await Check(doc.ToJsonString(), format);
+        Assert.Collection(report.Diagnostics,
+            d => { Assert.Equal("/runId", d.Pointer); Assert.Equal("InvalidPattern", d.Code); },
+            d => { Assert.Equal("/decision/report", d.Pointer); Assert.Contains("stuck", d.Suggestions); });
+        Assert.All(report.Diagnostics, d => Assert.NotNull(d.Start));
+
+        doc["decision"] = JsonNode.Parse("""{"kind":"execute","mode":"single","action":{"kind":"ui","selector":{"role":{"value":"button"}},"operation":"PRIVATE"}}""");
+        Assert.Equal(["/runId", "/decision/action/operation"],
+            (await Check(doc.ToJsonString(), format)).Diagnostics.Select(d => d.Pointer));
+        doc["decision"] = JsonNode.Parse("""{"kind":"wait","durationMilliseconds":-1}""");
+        Assert.Equal(["/runId", "/decision/durationMilliseconds"],
+            (await Check(doc.ToJsonString(), format)).Diagnostics.Select(d => d.Pointer));
+        doc["decision"] = JsonNode.Parse("""{"kind":"wait","condition":{"kind":"time"},"timeoutMilliseconds":-1}""");
+        Assert.Equal(["/runId", "/decision/condition/condition", "/decision/timeoutMilliseconds"],
+            (await Check(doc.ToJsonString(), format)).Diagnostics.Select(d => d.Pointer));
+        doc["decision"] = JsonNode.Parse("""{"kind":"execute","mode":"timed","segment":{"inputs":[]}}""");
+        var timed = await Check(doc.ToJsonString(), format);
+        Assert.Contains(timed.Diagnostics, d => d.Pointer == "/decision/segment/inputs");
+        Assert.DoesNotContain(timed.Diagnostics, d => d.Pointer == "/decision/action");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ActionMapErrorsUseTheReferencedSchemaVersion(int version)
+    {
+        var doc = JsonNode.Parse("""
+            {"kind":"plannerInput","schemaVersion":1,
+             "actionDefinitions":{"sessionEpoch":0,"revision":-1,"context":"","actions":[]}}
+            """)!;
+        doc["actionDefinitions"]!["schemaVersion"] = version;
+        var report = await Check(doc.ToJsonString());
+        Assert.Equal(["/actionDefinitions/sessionEpoch", "/actionDefinitions/revision", "/actionDefinitions/context"],
+            report.Diagnostics.Where(d => d.Pointer!.StartsWith("/actionDefinitions", StringComparison.Ordinal)).Select(d => d.Pointer));
+    }
+
+    [Fact]
     public async Task ActionDefinitionIntegersAreCheckedIndependently()
     {
         const string input = """
@@ -246,6 +301,112 @@ public sealed class ValidationDiagnosticsTests : IDisposable
         Assert.Equal("entry", mismatch.DocumentId);
         Assert.Equal("HashMismatch", mismatch.Code);
         Assert.Equal("/scenario/sha256", mismatch.Pointer);
+    }
+
+    [Fact]
+    public async Task RecordingDiagnosticsExcludeSuccessfulNegationsAndOtherTargets()
+    {
+        var plan = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("plan.json")))!;
+        await CopyReference("scenario.json");
+        var recording = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("recording.json")))!;
+        var step = recording["steps"]![0]!;
+        step["action"] = "set_value";
+        step["sensitive"] = true;
+        var missing = Assert.Single((await Validate()).Diagnostics);
+        Assert.Equal("entry/recording", missing.DocumentId);
+        Assert.Equal("RequiredProperty", missing.Code);
+        Assert.Equal("/steps/0/secretKey", missing.Pointer);
+        Assert.DoesNotContain("value", missing.Suggestions);
+        step["secretKey"] = "PRIVATE";
+        Assert.Empty((await Validate("Valid")).Diagnostics);
+        step["value"] = "PRIVATE";
+        var forbidden = Assert.Single((await Validate()).Diagnostics);
+        Assert.Equal("ForbiddenProperty", forbidden.Code);
+        Assert.Equal("/steps/0/value", forbidden.Pointer);
+        Assert.NotNull(forbidden.Start);
+
+        step.AsObject().Remove("value");
+        step["target"]!["name"] = 9;
+        var invalid = Assert.Single((await Validate()).Diagnostics);
+        Assert.Equal("/steps/0/target/name", invalid.Pointer);
+        Assert.Equal("InvalidType", invalid.Code);
+
+        async Task<ValidationDiagnostics> Validate(string expected = "SchemaInvalid")
+        {
+            var bytes = Encoding.UTF8.GetBytes(recording.ToJsonString());
+            await File.WriteAllBytesAsync(Path.Combine(root.FullName, "recording.json"), bytes);
+            plan["recording"]!["sha256"] = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            var input = Path.Combine(root.FullName, "plan.json");
+            await File.WriteAllTextAsync(input, plan.ToJsonString());
+            var (result, details) = await Validator.DiagnoseFileAsync(input);
+            Assert.Equal(expected, result.Code);
+            Assert.DoesNotContain("PRIVATE", JsonSerializer.Serialize(details));
+            return details;
+        }
+    }
+
+    private async Task<JsonObject> CopyReference(string name)
+    {
+        var bytes = await File.ReadAllBytesAsync(Fixture(name));
+        await File.WriteAllBytesAsync(Path.Combine(root.FullName, name), bytes);
+        return new() { ["path"] = name, ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(bytes)) };
+    }
+
+    [Fact]
+    public async Task StandaloneRecordingRetainsThePlatformLookupComparer()
+    {
+        await CopyReference("recording.json");
+        var path = Path.Combine(root.FullName, "recording.json");
+        var report = await Validator.ValidateRecordingFileAsync(path);
+        Assert.True(report.IsValid);
+        Assert.True(report.Files.ContainsKey(path));
+        Assert.Equal(OperatingSystem.IsWindows(), report.Files.ContainsKey(Path.Combine(root.FullName, "RECORDING.json")));
+    }
+
+    [Theory]
+    [InlineData("adoptionEvidence")]
+    [InlineData("run")]
+    [InlineData("scenarioRegistry")]
+    public async Task IdentityErrorsPointToTheMismatchingDeclaration(string kind)
+    {
+        var scenario = await CopyReference("scenario.json");
+        var environment = await CopyReference("environment.json");
+        var entry = kind switch
+        {
+            "adoptionEvidence" => new JsonObject
+            {
+                ["kind"] = kind, ["schemaVersion"] = 1, ["plan"] = await CopyReference("plan.json"),
+                ["scenario"] = scenario, ["recording"] = await CopyReference("recording.json"),
+                ["testRunId"] = "trial", ["completion"] = "afterPlan", ["planCompleted"] = true,
+                ["goalVerified"] = true, ["postProcessingComplete"] = true, ["aiUsed"] = false
+            },
+            "run" => new JsonObject
+            {
+                ["kind"] = kind, ["schemaVersion"] = 1, ["scenario"] = scenario, ["environment"] = environment,
+                ["mode"] = "Explore", ["runId"] = "trial", ["executionState"] = "Created", ["startedAt"] = "2025-01-01T00:00:00Z"
+            },
+            _ => JsonNode.Parse(await File.ReadAllTextAsync(Fixture("registry.json")))!.AsObject()
+        };
+        if (kind != "scenarioRegistry")
+            entry["identity"] = new JsonObject
+            {
+                ["scenarioId"] = "shop.purchase", ["definitionVersion"] = "v1", ["buildId"] = "fixture-build-A",
+                ["scenarioSha256"] = scenario["sha256"]!.DeepClone(), ["environmentSha256"] = environment["sha256"]!.DeepClone()
+            };
+        var declaration = entry["identity"] ?? entry["scenarios"]![0]!;
+        var pointer = kind == "scenarioRegistry" ? "/scenarios/0/" : "/identity/";
+        Assert.Empty((await Check(entry.ToJsonString(), code: "Valid")).Diagnostics);
+        foreach (var field in new[] { "scenarioId", "definitionVersion", "scenarioSha256" })
+        {
+            if (declaration[field] is not { } original) continue;
+            var replacement = field == "scenarioSha256" ? new string('a', 64) : "PRIVATE";
+            declaration[field] = replacement;
+            var text = entry.ToJsonString();
+            var d = Assert.Single((await Check(text, code: "IdentityMismatch")).Diagnostics);
+            Assert.Equal(pointer + field, d.Pointer);
+            AssertBounds(d, 1, text, JsonSerializer.Serialize(replacement));
+            declaration[field] = original;
+        }
     }
 
     [Fact]

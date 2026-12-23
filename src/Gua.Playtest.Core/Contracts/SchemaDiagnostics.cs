@@ -33,13 +33,13 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
                 diagnostics.Add("SchemaInvalid", at.ToString());
                 return;
             }
-            if (result.Errors!.ContainsKey("oneOf"))
+            foreach (var keyword in result.Errors!.Keys.Order(StringComparer.Ordinal))
             {
-                VisitChoice(result, schema, value);
-                return;
-            }
-            foreach (var keyword in result.Errors.Keys.Order(StringComparer.Ordinal))
-            {
+                if (keyword == "oneOf")
+                {
+                    VisitChoice(result, schema, value);
+                    continue;
+                }
                 if (keyword == "required" && schema[keyword] is JsonArray required && value is JsonObject map)
                 {
                     foreach (var field in required.Select(f => f!.GetValue<string>()).Where(f => !map.ContainsKey(f)))
@@ -66,11 +66,25 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
             }
         }
         if (!result.HasDetails) return;
-        foreach (var child in result.Details.Where(d => !d.IsValid))
+        foreach (var child in result.Details)
         {
+            var step = child.EvaluationPath[result.EvaluationPath.Count..];
+            // Probe failures under if/not and rejected alternatives of a successful
+            // oneOf/anyOf are not violations. In particular, a failed "required"
+            // under "not" must never recommend adding a sensitive value.
+            if (step is ["not"])
+            {
+                if (child.IsValid)
+                {
+                    if (definition?["not"]?["required"] is JsonArray required && required.Count == 1)
+                        diagnostics.Add("ForbiddenProperty", at.Combine(required[0]!.GetValue<string>()).ToString());
+                    else diagnostics.Add("SchemaInvalid", at.ToString());
+                }
+                continue;
+            }
+            if (child.IsValid || step is ["if"] or ["oneOf" or "anyOf", _]) continue;
             // JsonSchema.Net 7 can omit the fragment of an ancestor $ref from a
             // descendant's SchemaLocation. Follow the actual evaluation path.
-            var step = child.EvaluationPath[result.EvaluationPath.Count..];
             if (step is ["$ref"]) Visit(child, ContractSchemas.At(child.SchemaLocation));
             else if (step.TryEvaluate(definition, out var next)) Visit(child, next);
             else diagnostics.Add("SchemaInvalid", at.ToString());
@@ -88,10 +102,27 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
         // single repair, not all the errors from every unrelated alternative.
         if (schema["oneOf"] is JsonArray alternatives && value is JsonObject map)
         {
+            var branches = alternatives.Select(option => option?["$ref"] is { } reference
+                ? ContractSchemas.At(new Uri(result.SchemaLocation, reference.GetValue<string>())) : option).ToArray();
             var matches = Enumerable.Range(0, alternatives.Count).ToArray();
-            foreach (var name in new[] { "kind", "region", "source", "type", "elementType", "mode" })
+            // PlannerDecision shares one envelope across all alternatives. Only
+            // its nested decision identifies the applicable payload schema.
+            var nested = branches.All(b => b?["properties"]?["decision"] is JsonObject);
+            if (nested)
             {
-                var domains = matches.Select(i => Choices(alternatives[i]?["properties"]?[name])).ToArray();
+                if (map["decision"] is not JsonObject decision)
+                {
+                    // All alternatives require the same envelope and object type.
+                    VisitSelected(0);
+                    return;
+                }
+                branches = branches.Select(b => b!["properties"]!["decision"]).ToArray();
+                map = decision;
+                at = at.Combine("decision");
+            }
+            foreach (var name in new[] { "kind", "region", "source", "type", "elementType", "mode", "schemaVersion" })
+            {
+                var domains = matches.Select(i => Choices(branches[i]?["properties"]?[name])).ToArray();
                 if (domains.Any(d => d.Length == 0)) continue;
                 var options = domains.SelectMany(d => d).Distinct(StringComparer.Ordinal).ToArray();
                 if (!map.TryGetPropertyValue(name, out var field))
@@ -99,8 +130,13 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
                     diagnostics.Add("RequiredProperty", at.Combine(name).ToString(), [name], at);
                     return;
                 }
-                var actual = field is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : null;
-                matches = matches.Where((_, index) => domains[index].Contains(actual, StringComparer.Ordinal)).ToArray();
+                matches = matches.Where(i =>
+                {
+                    var property = branches[i]!["properties"]![name]!;
+                    return property["enum"] is JsonArray values
+                        ? values.Any(v => JsonNode.DeepEquals(v, field))
+                        : JsonNode.DeepEquals(property["const"], field);
+                }).ToArray();
                 if (matches.Length == 0)
                 {
                     diagnostics.Add("InvalidChoice", at.Combine(name).ToString(), options);
@@ -108,11 +144,24 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
                 }
                 if (matches.Length == 1)
                 {
-                    var selected = result.Details.FirstOrDefault(d => d.EvaluationPath is [.., "oneOf", var index]
-                        && index == matches[0].ToString(System.Globalization.CultureInfo.InvariantCulture));
-                    if (selected is { IsValid: false }) { Visit(selected, alternatives[matches[0]]); return; }
-                    break;
+                    VisitSelected(matches[0]);
+                    return;
                 }
+            }
+            if (nested)
+            {
+                // The two wait forms have no mode. Distinguish them only if
+                // the supplied fields unambiguously select one of them.
+                var shapes = matches.Where(i => map.All(p => branches[i]!["properties"]!.AsObject().ContainsKey(p.Key))).ToArray();
+                if (shapes.Length == 1) { VisitSelected(shapes[0]); return; }
+            }
+
+            void VisitSelected(int index)
+            {
+                var selected = result.Details.FirstOrDefault(d => d.EvaluationPath is [.., "oneOf", var item]
+                    && item == index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                if (selected is { IsValid: false }) Visit(selected, alternatives[index]);
+                else diagnostics.Add("SchemaInvalid", at.ToString());
             }
         }
         diagnostics.Add("SchemaInvalid", at.ToString());

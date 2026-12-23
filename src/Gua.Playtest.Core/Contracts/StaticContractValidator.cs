@@ -34,12 +34,13 @@ public sealed record StaticValidationReport(string Code, ContractDocument? Docum
 /// <summary>Validates forms and explicit fixed local references. Never launches code, resolves secrets or grades a Goal.</summary>
 public sealed class StaticContractValidator
 {
-    private sealed class Inputs(CancellationToken token, DiagnosticCollector? diagnostics = null)
+    private sealed class Inputs(CancellationToken token, DiagnosticCollector? diagnostics = null,
+        StringComparer? fileComparer = null)
     {
         public CancellationToken Token => token;
         public DiagnosticCollector? Diagnostics => diagnostics;
         // Keep case-distinct fixed references distinct even on Windows.
-        public Dictionary<string, ValidatedFile> Files { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, ValidatedFile> Files { get; } = new(fileComparer ?? StringComparer.Ordinal);
     }
 
     private readonly AllowedPaths paths;
@@ -59,7 +60,8 @@ public sealed class StaticContractValidator
     /// Does not dispatch, adopt or infer a Scenario.</summary>
     public async ValueTask<StaticValidationReport> ValidateRecordingFileAsync(string file, CancellationToken cancellationToken = default)
     {
-        var inputs = new Inputs(cancellationToken);
+        var inputs = new Inputs(cancellationToken,
+            fileComparer: OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         try
         {
             var entry = await ReadAsync(ResolveFile(file, Directory.GetCurrentDirectory()), inputs);
@@ -90,16 +92,18 @@ public sealed class StaticContractValidator
         try
         {
             var report = await ValidateFileAsync(file, new Inputs(cancellationToken, diagnostics));
-            // A later malformed value can stop diagnostic collection. The
-            // non-collecting validator would already have returned the first error.
-            result = report.Code != "Interrupted" && diagnostics.FirstCode is { } first
-                ? new(ValidationStatus.Invalid, first) : ContractValidatorAdapter.ToResult(report);
+            result = ContractValidatorAdapter.ToResult(report);
         }
-        catch (InvalidDataException)
+        catch (Exception error) when (error is InvalidDataException or FormatException)
         {
-            // Host admission refusals are provider failures at the legacy validation port.
+            // The existing Runner classifies host refusals and unrepresentable
+            // schema-library decimals as provider failures.
             result = new(ValidationStatus.Unavailable, "validation-provider-failed");
         }
+        // Secondary collection may stop on a malformed value. The non-collecting
+        // validator would already have returned the first error.
+        if (result.Status != ValidationStatus.Interrupted && diagnostics.FirstCode is { } first)
+            result = new(ValidationStatus.Invalid, first);
         return (result, diagnostics.Complete(result));
     }
 
@@ -235,9 +239,7 @@ public sealed class StaticContractValidator
             inputs.Diagnostics?.Focus(registry, registration!["scenarioId"]);
             if (!ids.Add(ContractSemantics.Text(registration!, "scenarioId"))) throw new ContractException("DuplicateScenarioId");
             var scenario = await ReferenceAsync(registry, registration!["file"]!, "scenario", inputs);
-            if (ContractSemantics.Text(registration, "scenarioId") != ContractSemantics.Text(scenario.Json, "scenarioId")
-                || ContractSemantics.Text(registration, "definitionVersion") != ContractSemantics.Text(scenario.Json, "definitionVersion"))
-                throw new ContractException("IdentityMismatch");
+            CheckScenarioIdentity(registry, registration, scenario, inputs, checkHash: false);
         }
         foreach (var root in registry.Json["artifactRoots"]!.AsArray())
         {
@@ -252,7 +254,8 @@ public sealed class StaticContractValidator
     {
         var scenario = await ReferenceAsync(run, run.Json["scenario"]!, "scenario", inputs);
         await ReferenceAsync(run, run.Json["environment"]!, "environment", inputs);
-        CheckScenarioIdentity(run.Json["identity"]!, scenario);
+        CheckScenarioIdentity(run, run.Json["identity"]!, scenario, inputs);
+        inputs.Diagnostics?.Focus(run, run.Json["mode"]);
         if (run.Json["plan"] is not null)
         {
             if (ContractSemantics.Text(run.Json, "mode") != "Replay") throw new ContractException("IdentityMismatch");
@@ -275,14 +278,22 @@ public sealed class StaticContractValidator
         if (plan.Json["scenario"]!["sha256"]!.GetValue<string>() != scenario.Sha256
             || plan.Json["recording"]!["sha256"]!.GetValue<string>() != recording.Sha256
             || ContractSemantics.Text(plan.Json, "completion") != "afterPlan") throw new ContractException("IdentityMismatch");
-        CheckScenarioIdentity(evidence.Json["identity"]!, scenario);
+        CheckScenarioIdentity(evidence, evidence.Json["identity"]!, scenario, inputs);
     }
 
-    private static void CheckScenarioIdentity(JsonNode identity, ValidatedFile scenario)
+    private static void CheckScenarioIdentity(ValidatedFile owner, JsonNode identity, ValidatedFile scenario,
+        Inputs inputs, bool checkHash = true)
     {
-        if (ContractSemantics.Text(identity, "scenarioId") != ContractSemantics.Text(scenario.Json, "scenarioId")
-            || ContractSemantics.Text(identity, "definitionVersion") != ContractSemantics.Text(scenario.Json, "definitionVersion")
-            || ContractSemantics.Text(identity, "scenarioSha256") != scenario.Sha256) throw new ContractException("IdentityMismatch");
+        Check("scenarioId", ContractSemantics.Text(scenario.Json, "scenarioId"));
+        Check("definitionVersion", ContractSemantics.Text(scenario.Json, "definitionVersion"));
+        if (checkHash) Check("scenarioSha256", scenario.Sha256);
+
+        void Check(string field, string expected)
+        {
+            if (ContractSemantics.Text(identity, field) == expected) return;
+            inputs.Diagnostics?.Focus(owner, identity[field]);
+            throw new ContractException("IdentityMismatch");
+        }
     }
 
     private static ContractDocument Deserialize(JsonObject json) => ContractSemantics.Text(json, "kind") switch

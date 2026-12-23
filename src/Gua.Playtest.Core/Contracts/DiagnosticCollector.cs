@@ -20,6 +20,7 @@ internal sealed class DiagnosticCollector
     private bool truncated;
     private ContractException? first;
     internal string? FirstCode => first?.Code;
+    internal void Remember(ContractException error) => first ??= error;
 
     internal void Begin(byte[] data, string format, string documentId)
     {
@@ -36,7 +37,7 @@ internal sealed class DiagnosticCollector
 
     internal void Capture(ContractException error, JsonNode node, bool hideName = false)
     {
-        first ??= error;
+        Remember(error);
         if (hideName)
         {
             var parent = Pointer(node.Parent!);
