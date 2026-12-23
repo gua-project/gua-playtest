@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Json.Pointer;
 
 namespace Gua.Playtest.Core.Contracts;
 
@@ -40,8 +41,45 @@ public sealed record ScenarioReview(string ScenarioName, string? ScenarioDescrip
 /// <summary>Use only contract field names and numeric positions in diagnostics, never user data.</summary>
 internal static class ScenarioFields
 {
-    public static void Validate(JsonObject document, bool plannerInput)
+    public static void Validate(JsonObject document, bool plannerInput, DiagnosticCollector? diagnostics = null)
     {
+        bool invalid = false;
+        void Reject(string code, string path, JsonPointer? location = null, bool key = false)
+        {
+            var error = new ContractException(code, path);
+            if (diagnostics is null) throw error;
+            invalid = true;
+            diagnostics.Remember(error);
+            diagnostics.Add(code, path, location: location, key: key);
+        }
+
+        string? Text(JsonObject map, string field, string path)
+        {
+            try
+            {
+                var text = ContractSemantics.Text(map, field);
+                Assertions.ValueReader.CheckUnicode(text);
+                return text;
+            }
+            catch (Exception e) when (e is InvalidOperationException or ContractException)
+            {
+                Reject("UnicodeInvalid", path + "/" + field);
+                return null;
+            }
+        }
+
+        void Name(JsonObject map, string path)
+        {
+            if (Text(map, "name", path) is { } name && !ScenarioReview.IsValidLabel(name))
+                Reject("DisplayNameInvalid", path + "/name", map.ContainsKey("name") ? null : JsonPointer.Parse(path));
+        }
+
+        void Description(JsonObject map, string path)
+        {
+            if (map.ContainsKey("description") && Text(map, "description", path) is { } text && !ScenarioReview.ValidDescription(text))
+                Reject("DescriptionInvalid", path + "/description");
+        }
+
         if (!plannerInput)
         {
             Description(document, "");
@@ -51,68 +89,64 @@ internal static class ScenarioFields
                 Description(goal, "/goal");
             }
         }
-        if (!document.ContainsKey("checkpoints")) return;
-        if (document["checkpoints"] is not JsonArray points)
-            throw new ContractException("CheckpointArrayRequired", "/checkpoints");
-        if (points.Count > 100) throw new ContractException("CheckpointLimitExceeded", "/checkpoints");
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        for (int index = 0; index < points.Count; index++)
+        if (document.ContainsKey("checkpoints"))
         {
-            string path = FormattableString.Invariant($"/checkpoints/{index}");
-            if (points[index] is not JsonObject point) throw new ContractException("CheckpointObjectRequired", path);
-            var id = Text(point, "id", path);
-            if (id.Length is < 1 or > 128 || !char.IsAsciiLetterOrDigit(id[0]) ||
-                !id.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-'))
-                throw new ContractException("CheckpointIdInvalid", path + "/id");
-            if (!ids.Add(id)) throw new ContractException("DuplicateCheckpointId", path + "/id");
-            Name(point, path);
-            if (plannerInput) continue; // The closed Planner schema permits only id and name.
-            Description(point, path);
-            foreach (var flag in new[] { "exposeToPlanner", "useForStagnation" })
-                if (point.ContainsKey(flag) && point[flag]?.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False))
-                    throw new ContractException("CheckpointBooleanRequired", path + "/" + flag);
-            if (point["condition"] is not JsonObject) throw new ContractException("CheckpointConditionInvalid", path + "/condition");
-            if (point.Any(pair => pair.Key is not ("id" or "name" or "description" or "condition" or "exposeToPlanner" or "useForStagnation")))
-                throw new ContractException("CheckpointFieldUnknown", path);
+            if (document["checkpoints"] is not JsonArray points) Reject("CheckpointArrayRequired", "/checkpoints");
+            else if (points.Count > 100) Reject("CheckpointLimitExceeded", "/checkpoints");
+            else CheckPoints(points);
+        }
+        // Invalid metadata can leave conditions absent. Stop before walking them.
+        if (invalid) diagnostics!.ThrowIfInvalid();
+
+        void CheckPoints(JsonArray points)
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            for (int index = 0; index < points.Count; index++)
+            {
+                string path = FormattableString.Invariant($"/checkpoints/{index}");
+                if (points[index] is not JsonObject point) { Reject("CheckpointObjectRequired", path); continue; }
+                if (Text(point, "id", path) is { } id)
+                {
+                    if (id.Length is < 1 or > 128 || !char.IsAsciiLetterOrDigit(id[0]) ||
+                        !id.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-'))
+                        Reject("CheckpointIdInvalid", path + "/id", point.ContainsKey("id") ? null : JsonPointer.Parse(path));
+                    else if (!ids.Add(id)) Reject("DuplicateCheckpointId", path + "/id");
+                }
+                Name(point, path);
+                if (plannerInput) continue; // The closed Planner schema permits only id and name.
+                Description(point, path);
+                foreach (var flag in new[] { "exposeToPlanner", "useForStagnation" })
+                    if (point.ContainsKey(flag) && point[flag]?.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False))
+                        Reject("CheckpointBooleanRequired", path + "/" + flag);
+                if (point["condition"] is not JsonObject)
+                    Reject("CheckpointConditionInvalid", path + "/condition", point.ContainsKey("condition") ? null : JsonPointer.Parse(path));
+                foreach (var pair in point)
+                    if (pair.Key is not ("id" or "name" or "description" or "condition" or "exposeToPlanner" or "useForStagnation"))
+                        Reject("CheckpointFieldUnknown", path, JsonPointer.Parse(path).Combine(pair.Key), key: true);
+            }
         }
     }
 
-    private static string Text(JsonObject map, string field, string path)
-    {
-        try
-        {
-            var text = ContractSemantics.Text(map, field);
-            Assertions.ValueReader.CheckUnicode(text);
-            return text;
-        }
-        catch (Exception e) when (e is InvalidOperationException or ContractException)
-        { throw new ContractException("UnicodeInvalid", path + "/" + field); }
-    }
-
-    private static void Name(JsonObject map, string path)
-    {
-        if (!ScenarioReview.IsValidLabel(Text(map, "name", path)))
-            throw new ContractException("DisplayNameInvalid", path + "/name");
-    }
-
-    private static void Description(JsonObject map, string path)
-    {
-        if (map.ContainsKey("description") && !ScenarioReview.ValidDescription(Text(map, "description", path)))
-            throw new ContractException("DescriptionInvalid", path + "/description");
-    }
+    internal static ContractException ConditionError(Exception error, string path) =>
+        new(error is ContractException { Code: not "SchemaInvalid" } e ? e.Code : "CheckpointConditionInvalid", path);
 
     // The exact-number pass, schema failure localization and static semantics all use the same locations.
-    public static void VisitConditions(JsonObject scenario, Action<JsonObject> visit)
+    public static void VisitConditions(JsonObject scenario, Action<JsonObject> visit, DiagnosticCollector? diagnostics = null)
     {
         if (scenario["checkpoints"] is not JsonArray points) return;
         for (int index = 0; index < points.Count; index++)
         {
+            string path = FormattableString.Invariant($"/checkpoints/{index}/condition");
+            if (diagnostics is not null) diagnostics.CheckpointPointer = path;
             try { visit(points[index]!["condition"]!.AsObject()); }
             catch (Exception e) when (Assertions.ValueReader.IsValueException(e))
             {
-                string code = e is ContractException { Code: not "SchemaInvalid" } error ? error.Code : "CheckpointConditionInvalid";
-                throw new ContractException(code, FormattableString.Invariant($"/checkpoints/{index}/condition"));
+                var error = ConditionError(e, path);
+                if (diagnostics is null) throw error;
+                diagnostics.Remember(error);
+                diagnostics.Add(error.Code, path);
             }
+            finally { if (diagnostics is not null) diagnostics.CheckpointPointer = null; }
         }
     }
 }

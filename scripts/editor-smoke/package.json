@@ -1,0 +1,7 @@
+{
+  "name": "playtest-editor-smoke",
+  "version": "0.0.0",
+  "private": true,
+  "publisher": "gua-project",
+  "engines": { "vscode": "^1.91.0" }
+}

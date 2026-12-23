@@ -123,7 +123,7 @@ public sealed class ExchangeContractsTests
         }
     }
 
-    private static async Task<JsonObject> PlannerInput()
+    internal static async Task<JsonObject> PlannerInput()
     {
         var environment = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"fixtures","environment.json")))!;
         var read = environment["permissions"]!["reads"]![0]!.DeepClone();

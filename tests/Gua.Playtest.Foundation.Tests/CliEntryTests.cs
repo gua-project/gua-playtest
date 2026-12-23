@@ -525,6 +525,31 @@ public sealed class CliEntryTests
     }
 
     [Fact]
+    public async Task SchemaExportRejectsLinkedOutputBeforeCreatingAnyFiles()
+    {
+        var root = PrivateRoot();
+        var link = Path.Combine(root.FullName, "export", "examples");
+        try
+        {
+            var export = root.CreateSubdirectory("export");
+            var outside = root.CreateSubdirectory("PRIVATE");
+            await CreateDirectoryLink(link, outside.FullName);
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(2, await CliApplication.ExecuteAsync(["schema", "export", "--json", "--output", export.FullName], output, error));
+            Assert.Equal("SchemaExportFailed", JsonNode.Parse(output.ToString())!["code"]!.ToString());
+            Assert.DoesNotContain(root.FullName, output.ToString() + error.ToString());
+            Assert.Empty(outside.GetFileSystemInfos());
+            Assert.Empty(export.GetFiles());
+        }
+        finally
+        {
+            if (Directory.Exists(link)) Directory.Delete(link);
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task PlanDispatchPreservesPinnedBytesAndRejectsForgedTrial()
     {
         var root = PrivateRoot();
