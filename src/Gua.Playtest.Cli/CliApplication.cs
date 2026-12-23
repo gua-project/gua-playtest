@@ -91,6 +91,10 @@ public static class CliApplication
             var help = "gua-playtest validate [--diagnostics] --allow-root <existing-directory> <json-or-yaml-file>\ngua-playtest validate --gua-schema <packaged-schema-name> <json-file>\ngua-playtest doctor --native\ngua-playtest plan create|accept (see docs/cli.md)\ngua-playtest report --allow-root <root> --trace <saved-trace-directory> [--output <new-html>]\ngua-playtest explore --allow-root <root> --scenario <file> --environment <file>\ngua-playtest replay --allow-root <root> --plan <file> --environment <file>\ngua-playtest dashboard --registry <file> --artifact-root <root> --allow-root <root> --port <1024..65535>\nUse --json for one final JSON document. Execution requires an approved runtime composition.";
             help += "\ngua-playtest explain <diagnostic-code>";
             help += "\ngua-playtest schema export --output <local-directory>";
+            help += "\ngua-playtest init [--output <local-directory>] [--editor] [--ai]";
+            help += "\ngua-playtest validate [--diagnostics] --allow-root <existing-directory> --project <playtest.json>";
+            help += "\ngua-playtest inspect --network-profile <local-json> --export <new-catalog.json> (Player, read-only)";
+            help += "\ngua-playtest inspect --catalog <catalog.json> (offline)";
             help += "\ngua-playtest runtime-network store-key|observe --profile <local-json>";
             help += "\ngua-playtest device add|update <name> --ios (macOS interactive terminal)";
             help += "\ngua-playtest observe-run --device <name> --scenario <file>";
@@ -117,7 +121,9 @@ public static class CliApplication
         }
         if (args.FirstOrDefault() is "validate" or "explain")
             return await ValidationCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
-        if (args.FirstOrDefault() == "schema")
+        if (args.FirstOrDefault() == "inspect")
+            return await InspectCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
+        if (args.FirstOrDefault() is "schema" or "init")
             return await SchemaCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "runtime-network")
             return await RuntimeNetworkCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);

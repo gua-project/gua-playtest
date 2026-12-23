@@ -72,6 +72,7 @@ if (!$BuildOnly) {
             'Combined_input_meets_the_fixed_wall_and_tick_expectation_in_both_spaces',
             'Guarded_input_command_distinguishes_two_presses_from_an_attack_that_misses',
             'One_scenario_loads_a_shop_on_launch_and_authenticated_attach_without_taking_process_ownership',
+            'Inspect_observes_only_the_current_public_shop_without_input',
             'Enemy_replacement_changes_registration_and_multiple_matches_cannot_satisfy_one')) {
             $matching = @($results | Where-Object { $_.testName -eq "Gua.Playtest.Foundation.Tests.FixtureIntegrationTests.$name" })
             if ($matching.Count -ne 1 -or $matching[0].outcome -ne 'Passed') { throw "Missing engine evidence for $name" }

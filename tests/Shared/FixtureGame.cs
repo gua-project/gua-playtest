@@ -57,6 +57,7 @@ public sealed class FixtureGame : IDisposable
     private readonly FaultHarness faults;
     private readonly GuaObserveOwner privateOwner;
     private readonly GuaObserveRegistration privateValue;
+    private GuaObserveRegistration? purchaseCount;
     private GuaObserveOwner? enemyOwner;
     private GuaObserveRegistration? phase, health;
     private int hp;
@@ -142,12 +143,15 @@ public sealed class FixtureGame : IDisposable
         {
             title = false;
             Shop();
+            purchaseCount = privateOwner.Property("purchaseCount", () => GuaValue.Integer(purchases), allowPlayer: true);
+            purchaseCount.Notify();
             Fact("loaded", new { coins, purchases });
             return;
         }
         if (coins < 5) return;
         coins -= 5;
         purchases++;
+        purchaseCount?.Notify();
         Fact("transaction", new { coins, purchases });
         Shop();
     }
@@ -246,7 +250,7 @@ public sealed class FixtureGame : IDisposable
 
     public void Dispose()
     {
-        phase?.Dispose(); health?.Dispose(); enemyOwner?.Dispose(); privateValue.Dispose(); privateOwner.Dispose();
+        phase?.Dispose(); health?.Dispose(); enemyOwner?.Dispose(); purchaseCount?.Dispose(); privateValue.Dispose(); privateOwner.Dispose();
         host.Dispose(); facts.Dispose();
     }
 }

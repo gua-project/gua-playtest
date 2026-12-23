@@ -1,0 +1,6 @@
+# Playtest authoring
+
+Run `gua-playtest validate --allow-root . --project playtest.json` after edits.
+Preserve the objective, success conditions, private checkpoints and permission limits.
+Never infer expectations from observed values. Connect only when explicitly requested.
+Keep credentials and private answers out of prompts and version control.

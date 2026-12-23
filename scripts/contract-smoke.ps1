@@ -38,6 +38,12 @@ try {
     if ($LASTEXITCODE -ne 0 -or $manifest.code -ne 'SchemasExported') { throw 'Native-free schema export failed' }
     $report = & dotnet $dll validate --json --diagnostics --allow-root $bundle (Join-Path $bundle 'examples/typo.scenario.yaml') | ConvertFrom-Json
     if ($LASTEXITCODE -ne 2 -or $report.code -ne 'SchemaInvalid' -or $report.details.diagnostics.Count -ne 3) { throw 'Native-free diagnostics failed' }
+    $init = & dotnet $dll init --json --output ./project | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $init.code -ne 'ProjectInitialized') { throw 'Native-free init failed' }
+    $project = & dotnet $dll validate --json --allow-root ./project --project ./project/playtest.json | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $project.details.results.Count -ne 2) { throw 'Native-free project validation failed' }
+    $catalog = & dotnet $dll inspect --json --catalog (Join-Path $root 'fixtures/authoring/shop.catalog.json') | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $catalog.details.observedStates[0].name -ne 'purchaseCount') { throw 'Offline catalog failed' }
     $lines = & dotnet $dll doctor --json --native
     if ($LASTEXITCODE -ne 2 -or (($lines -join "`n") | ConvertFrom-Json).code -ne 'native-package-unavailable-or-incompatible') { throw 'Missing-native control did not fail' }
 } finally { Set-Location $previous }
@@ -46,7 +52,8 @@ try {
     sdk = (& dotnet --version)
     guaVersion = '1.4.1'
     nativeFilesRemoved = $native.Count
-    authoring = @{ export=$manifest.code; diagnosticVersion=$report.details.version; errors=$report.details.diagnostics.Count }
+    authoring = @{ export=$manifest.code; diagnosticVersion=$report.details.version; errors=$report.details.diagnostics.Count
+        init=$init.code; project=$project.code; catalog=$catalog.code }
     tests = $checks
     scope = 'Actual published CLI with Gua native payload removed; static forms/paths only. No host, engine, Planner or Goal scoring.'
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $stage 'evidence.json') -Encoding utf8NoBOM

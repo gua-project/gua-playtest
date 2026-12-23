@@ -2,6 +2,67 @@
 
 配布版の実行ファイルか .NET Tool の `gua-playtest` を使います。スキーマと診断の説明は CLI に含まれています。検証にゲーム、Gua のネイティブライブラリ、ネットワーク接続、AI の認証は不要です。
 
+## init
+
+空の作業ディレクトリで `gua-playtest init` を実行します。出力先を指定する場合は次の手順を使います。すべて非対話で、ゲームには接続しません。
+
+```powershell
+gua-playtest init --output ./shop
+gua-playtest validate --allow-root ./shop ./shop/scenario.json
+gua-playtest validate --json --diagnostics --allow-root ./shop --project ./shop/playtest.json
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+```
+
+生成直後の検証は単独でも一括でも終了 0 です。実行前に `PLAYTEST.md` を読み、購入の成立を示すチェックボックスの例を、対象ゲームのセレクター、型、フィールド、期待値に置き換えます。目的と合否条件を別々に決め、Environment 側の読み取り許可も合わせます。ビルド ID、接続先、許可する操作、制限時間、秘密参照を見直してください。認証付き LAN 接続では `connection.credential` を省きます。
+
+| 生成物 | バージョン管理の目安 |
+| --- | --- |
+| `scenario.json`、`playtest.json`、`PLAYTEST.md` | テストの意図、対象一覧、手順を一緒に管理します。 |
+| `environment.json` | 共有用の例だけを管理します。個人の接続先を含むコピー、端末設定、鍵、Run 出力はローカルに置きます。 |
+| `*.schema.json`、`manifest.json`、`Gua.LICENSE` | ライセンスを含めて同じ版を管理するか、CLI を固定し別ディレクトリで再生成します。 |
+| `--editor` の `playtest.code-workspace`、`--ai` の `AGENTS.md` | それぞれ明示したときだけ生成します。チームで内容を合意した場合に共有します。既存のエディター設定は編集しません。 |
+
+自分が管理するローカルディレクトリを使い、生成中の外部変更は避けてください。リンク経由の出力は拒否します。生成予定の全ファイルを先に照合し、内容が異なる場合は `InitOutputConflict` で停止します。同じ内容なら不足分だけを追加します。ファイルごとに同じディレクトリの一時ファイルから新規公開するため、途中失敗で既に完成したファイルが残っても再実行できます。編集済みの場合は別の空ディレクトリに生成し、差分を確認します。
+
+### プロジェクトの検証
+
+```json
+{ "schemaVersion": 1, "files": ["scenario.json", "environment.json"] }
+```
+
+`playtest.json` は UTF-8 JSON（64 KiB 以内）です。`files` はこのファイルを基準にした相対パスを 1〜256 件列挙します。`.` や `..` を正規化したパス文字列の重複は拒否します。対象を増やしたら一覧にも追加します。自動探索やワイルドカード展開はありません。設定・各対象・固定参照はすべてコマンドで指定した `--allow-root` の下に限ります。設定から許可範囲を追加できません。
+
+成功は `ProjectValid`、対象ゼロは `NoValidationTargets`、設定不正は `InvalidProject`、対象が一つでも不正なら `ProjectInvalid` です。失敗は終了 2、中断は 4 です。`details.count` と `failed` は対象数と失敗数、`results[].index` は一覧の添字（0 始まり）です。`--json --diagnostics` では各結果の `details` に単一文書と同じ診断が入ります。一括検証は各文書の静的検証で、カタログとの照合や実行時の権限判定は行いません。
+
+## inspect
+
+Windows または macOS で [認証付き LAN 接続](cli.md#開発用-runtime-の-lan-観測)のプロファイルと共有キーを登録し、ゲームが Player 向けに公開した情報を取得します。ゲームの起動、入力、リセット、AI 認証は行いません。ゲームを手動でショップに進めた後は別名で保存します。
+
+```powershell
+gua-playtest inspect --network-profile ./local/device.json --export ./title.catalog.json
+# ここで手動でショップに入る
+gua-playtest inspect --network-profile ./local/device.json --export ./shop.catalog.json
+gua-playtest inspect --catalog ./shop.catalog.json --json
+```
+
+最後のコマンドは保存済みの [形式例](../fixtures/authoring/shop.catalog.json) でも試せます。接続先や鍵を参照せず、`details` にカタログを返します。取得と読み取りは成功 0、失敗 2、中断 4 です。出力は新規ファイルに限り、既存のカタログは置き換えません。ビルド識別ノード不一致、Debug 観測、取得失敗、不正な型、重複 ID は失敗になります。保存先はリンクを含まない管理下のディレクトリを使います。
+
+### 公開カタログ v1
+
+UTF-8 JSON、1 MiB 以内です。`schemaVersion` は 1、`buildId` は認証済み UI と照合したビルド、`profile` は `player`、`scope` は `currentSession`、`completeness` は `partial` です。各配列の上限は 4096 件です。同じ接続元とセッションを確認しますが、複数の問い合わせが同一フレームで完了したとは限りません。
+
+| 配列と取得元 | 記録するもの |
+| --- | --- |
+| `observedStates` / `stateSource: observe-v1` | 今回観測した `source`、`runtimeId`（world は空文字列）、`name` の組と `type`、`elementType`、`enumType`。取得不能な getter の型は null です。Runtime ID は次回の安定したセレクターを保証しません。 |
+| `observedUi` / `uiSource: ui-tree-v2` | 表示中の UI の ID と操作名。ビルド識別用ノードは除きます。 |
+| `declaredActions` / `actionSource: game-input-actions-v1` または `game-input-actions-v2` | 現在の Action Map の公開定義。ID、引数型（`valueType` を `argumentType` に記録）、数値範囲（不明なら null）、保持可否、危険度、確認要否を保存します。非対応なら取得元は `unsupported`、配列は null です。対応していて定義ゼロなら空配列です。 |
+
+ボタンの値は真偽値、axis1d は数値、vector2 は数値の x と y、text は文字列です。これは記述の参考情報です。実行時には現在の定義、操作許可、確認の要否を改めて照合します。
+
+[GuaIntegration](../src/Gua.Playtest.GuaIntegration/CatalogInspection.cs) は Gua.Testing 1.4.1 の `GuaNetworkBridgeEndpoint` で認証します。同じ接続で前後の Player 観測、UI のビルド、セッションと応答 ID を照合します。`semantic_game_input_metadata_v1` がある場合は `get_game_input_actions_v2`、従来の semantic game input の場合は `get_game_input_actions` を使います。v2 で公開された数値制約は `number` または `x`、`y` の `minimum` と `maximum`、文字数制限は `minLength` と `maxLength` に記録します。未指定は null です。別画面の未登録項目や全 Game State の宣言と制約の取得には追加の公開 API が必要です。現時点で見えない項目の不存在は断定できません。値、選択中の列挙値、ラベル、説明、例、バインド、接続先、共有キーを保存しません。公開 ID 自体に秘密や非公開の答えを入れず、共有前に内容を確認してください。
+
+[ショップ試験](../tests/Gua.Playtest.Foundation.Tests/FixtureCatalogTests.cs)では Windows の実 Gua 接続と Godot 4.7 .NET のゲームで、入店前の `load` が入店後に `purchase` へ変わり、world に整数型の `purchaseCount` が加わります。`enemy-a` の `phase` は string、`hp` は integer で、`right`、`forward`、`guard`、`attack` は button です。入店は別のドライバーが行い、取得中の入力・購入の有無をゲーム側の記録で調べます。[再現手順](fixture-evidence.md)を参照してください。
+
 ## 購入テストで試す
 
 ```powershell

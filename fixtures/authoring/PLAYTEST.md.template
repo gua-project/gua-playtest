@@ -1,0 +1,17 @@
+# Purchase example
+
+Run `gua-playtest validate --allow-root . --project playtest.json` here.
+Add relative paths to the files array for more scenarios or environments.
+This only checks documents. Complete these steps before running a game.
+
+* Replace the example Scenario ID, objective and checkbox assertion with your
+  game's public selector, field, type and independently chosen expected result.
+* Set the Environment ID, buildId and connection endpoint for the approved build.
+  Replace the example secretKey reference or remove credential for network-profile
+  attach. Never put an actual key in the project.
+* Match permissions.reads to the new read, restrict actionIds to approved actions
+  and review all limits. Keep the Player profile for public observations.
+* Commit playtest.json, scenarios and sanitized environment templates. Keep local
+  profiles, keys and run outputs private. Version schemas together with manifest.json
+  and Gua.LICENSE, or regenerate them with the pinned CLI. Review optional editor
+  and AI settings before sharing them.

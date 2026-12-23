@@ -65,6 +65,15 @@ dotnet run --project src/Gua.Playtest.Cli -- dashboard --json --registry registr
 
 ### Scenario を書いて検証する
 
+配布 CLI だけで[購入テストのひな形を作り、プロジェクト全体を検証](docs/authoring.md#init)できる。
+ゲーム固有の ID と型は [inspect](docs/authoring.md#inspect) で Player 向けに取得し、保存後はオフラインで読める。
+
+```powershell
+gua-playtest init --output ./playtest
+gua-playtest validate --allow-root ./playtest ./playtest/scenario.json
+gua-playtest validate --json --allow-root ./playtest --project ./playtest/playtest.json
+```
+
 ゲームを起動せず、[エディター補完と位置付き診断](docs/authoring.md)を試せる。書き出した `playtest.code-workspace` を VS Code で開くと、JSON と YAML の例で必須項目や列挙値を確認できる。YAML には Red Hat の YAML 拡張を使う。
 
 ```powershell

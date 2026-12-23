@@ -510,7 +510,7 @@ public sealed class CliEntryTests
         }
     }
 
-    private static async Task CreateDirectoryLink(string link, string target)
+    internal static async Task CreateDirectoryLink(string link, string target)
     {
         if (!OperatingSystem.IsWindows()) { Directory.CreateSymbolicLink(link, target); return; }
         var start = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true,

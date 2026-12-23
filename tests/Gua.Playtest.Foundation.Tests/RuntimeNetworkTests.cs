@@ -17,6 +17,85 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed class RuntimeNetworkTests
 {
+    [Theory]
+    [InlineData("player")]
+    [InlineData("unsupported")]
+    [InlineData("changed-profile")]
+    [InlineData("wrong-reply")]
+    [InlineData("fractional-ui-version")]
+    public async Task CatalogActionMapUsesTheSamePlayerConnectionAsTheSnapshot(string mode)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var key = RandomNumberGenerator.GetHexString(64, lowercase: true);
+        int connections = 0;
+        var calls = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0));
+        await using var server = builder.Build();
+        server.UseWebSockets();
+        server.Run(async context =>
+        {
+            using var socket = await context.WebSockets.AcceptWebSocketAsync();
+            bool player = Interlocked.Increment(ref connections) == 1;
+            var buffer = new byte[1024];
+            var received = await socket.ReceiveAsync(buffer.AsMemory(), deadline.Token);
+            if (Encoding.ASCII.GetString(buffer, 0, received.Count) != key) return;
+            async Task Send(object value) => await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(value).AsMemory(),
+                WebSocketMessageType.Text, true, deadline.Token);
+            await Send(new { type = "authenticated" });
+            while (socket.State == WebSocketState.Open)
+            {
+                received = await socket.ReceiveAsync(buffer.AsMemory(), deadline.Token);
+                if (received.MessageType != WebSocketMessageType.Text) return;
+                using var command = JsonDocument.Parse(buffer.AsMemory(0, received.Count));
+                var type = command.RootElement.GetProperty("type").GetString()!;
+                var id = command.RootElement.GetProperty("id").GetInt32();
+                calls.Enqueue(type);
+                object result = type switch
+                {
+                    "get_version" => new { protocolSchemaVersion = "2", abiVersion = 1, buildId = "sdk",
+                        capabilities = mode == "unsupported" ? new[] { "observe_v1", "semantic_ui_tree_v2" } :
+                            ["observe_v1", "semantic_ui_tree_v2", "semantic_game_input_v1", "guarded_dispatch_v1"] },
+                    "get_observe_snapshot" => new { document = new { schemaVersion = 1, kind = "snapshot",
+                        sourceId = "same", sessionEpoch = 7, profile = player && !(mode == "changed-profile" && id == 5) ? "player" : "debug", revision = 1,
+                        sequence = 1, uiFrame = 1, uiRevision = 1, worldFrame = 1, worldRevision = 1, entries = Array.Empty<object>() },
+                        catalogs = Array.Empty<object>() },
+                    "get_ui_tree" => new { schemaVersion = JsonSerializer.Deserialize<JsonElement>(
+                            mode == "fractional-ui-version" ? "2.0000000000000000000000000000001" : "2"),
+                        frameSequence = 1, revision = 1, screen = "fixture",
+                        nodes = new[] { new { id = "playtest-build.approved", role = "text", visible = true,
+                            enabled = true, bounds = new { }, actions = Array.Empty<string>() } } },
+                    "get_game_input_actions" => new { schemaVersion = 1, sessionEpoch = 7, revision = 1, context = "shop",
+                        actions = new[] { new { id = player ? "buy" : "private", description = "private",
+                            valueType = "button", holdable = false, active = true, bindings = Array.Empty<string>(),
+                            risk = "safe", requiresConfirmation = false } } },
+                    _ => throw new InvalidOperationException()
+                };
+                await Send(new { id = mode == "wrong-reply" && id == 4 ? 3 : id, ok = true, result });
+            }
+        });
+        await server.StartAsync(deadline.Token);
+        var profile = new RuntimeNetworkProfile(Guid.NewGuid(), server.Urls.Single().Replace("http", "ws"), true, "approved");
+        Task<PublicCatalog> Capture() => CatalogInspection.CaptureAsync(profile, Encoding.ASCII.GetBytes(key), deadline.Token);
+        if (mode is "wrong-reply" or "changed-profile" or "fractional-ui-version")
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(Capture);
+            return;
+        }
+        var catalog = await Capture();
+        if (mode == "unsupported")
+        {
+            Assert.Null(catalog.DeclaredActions);
+            Assert.Equal("unsupported", catalog.ActionSource);
+            Assert.DoesNotContain("get_game_input_actions", calls);
+            return;
+        }
+        Assert.Equal("buy", Assert.Single(catalog.DeclaredActions!).Id);
+        Assert.Equal(1, connections);
+        Assert.Equal(["get_version", "get_observe_snapshot", "get_ui_tree", "get_game_input_actions", "get_observe_snapshot"], calls);
+    }
+
     [Fact]
     public async Task A_bridge_echoing_the_credential_in_a_receipt_cannot_put_it_in_runtime_output()
     {
