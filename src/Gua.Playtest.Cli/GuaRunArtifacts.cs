@@ -20,6 +20,7 @@ internal sealed class RunDispatchProgress
 {
     internal GuardedDispatchProgress<GuardedUiReceipt> Setup { get; } = new();
     internal GuardedDispatchProgress<GuardedUiReceipt> Click { get; } = new();
+    internal ScriptedUiExplore.ProposalReference? ClickProposal { get; set; }
     internal GuardedDispatchProgress<GuardedInputReceipt> Input { get; } = new();
 }
 
@@ -89,6 +90,33 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
     private GuardedUiReceipt? completedLoad;
     internal RunDispatchProgress Dispatch { get; } = new();
     internal GuardedUiReceipt? SetupResult { get; private set; }
+
+    // A single consumer wins, either the first receipt or primary confirmation.
+    // A staged proposal without a published attempt never grants approval.
+    internal GuardedUiReceipt? TakeClickAttempt()
+    {
+        lock (gate)
+        {
+            if (Dispatch.Click.Take() is not { } click) return null;
+            var attempt = click with { RunId = RunId };
+            if (Dispatch.ClickProposal is not { } proposal) return attempt;
+            try
+            {
+                var step = Trace.BeginStep(GuaTraceStepKind.Mark, "Planner dispatch approval");
+                if (string.IsNullOrEmpty(step) || !RecordPlannerDecision(step,
+                    new(proposal.RunId, proposal.DecisionRequestId, proposal.BasedOnObservationId,
+                        PlannerFeedbackCode.Approved), "click")) captureFailed = true;
+                // The regular receipt handler is closed while the SDK is
+                // blocked. Retain the proposal link on this attempt too.
+                if (actionWaitsClosed && !Trace.Record(step, "runner.explore-ui-click",
+                    JsonSerializer.SerializeToElement(new { receipt = attempt, decisionReference = proposal }))) captureFailed = true;
+                Trace.EndStep(step, GuaTraceOutcome.Passed);
+            }
+            catch (Exception) { captureFailed = true; }
+            return attempt;
+        }
+    }
+
     // The transport receipt is immutable. Close the wait in a different event,
     // preserving both the original response and the latest confirmed stage.
     internal void CloseActionWaits(RunSnapshot snapshot, ref GuardedUiReceipt? lastClick,
@@ -102,7 +130,7 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
                 TraceSetup(SetupResult = reply);
             completedLoad = null;
             if (Dispatch.Setup.Take() is { } load) SetupResult = load with { RunId = RunId };
-            if (Dispatch.Click.Take() is { } click) lastClick = click with { RunId = RunId };
+            if (TakeClickAttempt() is { } click) lastClick = click;
             if (inputs is not null && Dispatch.Input.Take() is { } input) inputs[input.ActionExecutionId] = input;
             bool aborted = !snapshot.Events.Any(e => e.Reason is RunReason.WaitExpired or RunReason.MaxDuration or RunReason.PreparationTimeout)
                 && snapshot.Primary.Cause.Reason is not (RunReason.PreparationTimeout or RunReason.MaxDuration or RunReason.WaitExpired);

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using Gua.Core;
 using Gua.Runtime;
 using Gua.Testing;
@@ -8,6 +9,7 @@ using Gua.Playtest.Cli;
 using Gua.Playtest.Core;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.GuaIntegration;
+using Gua.Playtest.Runner.Artifacts;
 using Gua.Playtest.Runner.Execution;
 using Gua.Playtest.Runner.Preparation;
 using Gua.Playtest.Runner.Replay;
@@ -313,6 +315,69 @@ public sealed partial class GuaRunArtifactsTests
         Assert.Equal(0, calls.ConfirmedCount);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cancellation_at_replay_progress_preserves_the_accepted_receipt(bool success)
+    {
+        using var host = new GuaRuntime();
+        await using var capture = new GuaRunArtifacts(Store(), Metadata, Limits, Options(), Redactor);
+        using var source = new BridgeObservations(Serve(host), GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        using var click = source.CreateGuardedUiClick(capture.Dispatch.Click);
+        var clock = new ActionClock();
+        var run = clock.Begin();
+        var operation = run.ApproveReplay(1, run.Limits.WaitTimeout, default)!;
+        GuardedUiReceipt? latest = null, atProgress = null;
+        using var stop = new CancellationTokenSource();
+        using var calls = new ReplayCalls(run, operation, () => ReplayCheck.Approved, () => { }, count =>
+        {
+            atProgress = latest;
+            stop.Cancel();
+        });
+        var batch = new ReplayBatch(0, 1,
+            """{"schemaVersion":1,"steps":[{"action":"click","target":{"id":"load"},"relativeMilliseconds":0,"preRevision":1,"postRevision":1,"sensitive":false}]}""",
+            "conditionSynchronized", 0, TimeSpan.FromSeconds(5));
+        ulong? consumed = null;
+        var playback = new GuaGuardedUiReplay(new(["click"], [], 100, 65536), () => click,
+            _ => throw new InvalidOperationException("UnexpectedSuffix"), () => { }, _ => { }, (_, receipt) =>
+            {
+                capture.TakeClickAttempt();
+                latest = receipt;
+                if (receipt.State != GuaRemoteDispatchState.Enqueued) return;
+                Assert.True(host.TryConsumeAction(GuaActionType.Click, "load", out var request));
+                consumed = request.RequestId;
+                host.EmitActionResult(request, success, success ? GuaActionError.None : GuaActionError.InvalidArgument);
+            }, TimeSpan.FromMilliseconds(5));
+        Assert.Equal(ReplayCheck.Approved, playback.Check(batch));
+        var task = playback.PlayAsync(batch, calls, stop.Token).AsTask();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!task.IsCompleted)
+        {
+            var pending = calls.WaitAsync(timeout.Token).AsTask();
+            if (await Task.WhenAny(pending, task) == task) break;
+            await pending;
+            calls.Pump(timeout.Token);
+            await calls.ObservationReady.WaitAsync(timeout.Token);
+        }
+        try { await task; }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        Assert.True(stop.IsCancellationRequested);
+        Assert.Equal(1, calls.ConfirmedCount);
+        run.Evaluate(cancelled: true);
+        var snapshot = run.CapturePrimary();
+        Assert.DoesNotContain(snapshot.Events, e => e.Reason == RunReason.ActionUnconfirmed);
+        capture.CloseActionWaits(snapshot, ref latest);
+        Assert.NotNull(consumed);
+        Assert.Equal(consumed, latest!.RequestId);
+        Assert.Equal(success, latest.Succeeded);
+        Assert.Equal("HostCompleted", latest.Stage);
+        Assert.Equal(success ? "Succeeded" : "Failed", latest.Status);
+        Assert.Equal(latest, atProgress);
+        await ConfirmCore(capture, snapshot);
+        await capture.CompleteAsync(Outcome(snapshot.Primary), DateTimeOffset.UtcNow);
+        Assert.DoesNotContain(GuaTraceReader.Read(capture.Trace.ArtifactPath).Events, e => e.Type == "runner.action-unconfirmed");
+    }
+
     internal static async Task CheckBlockedClick(RunSession run, bool poll, Action expire,
         Func<GuardedUiClick, GuardedDispatchProgress<GuardedUiReceipt>, Task> execute)
     {
@@ -422,6 +487,120 @@ public sealed partial class GuaRunArtifactsTests
         Assert.Equal("move-1", frozen.ActionExecutionId);
         Assert.False(host.TryConsumeGameInput(out _));
     }
+
+    [Fact]
+    public async Task A_staged_scripted_proposal_without_dispatch_has_no_approval()
+    {
+        var store = Store();
+        await using var capture = new GuaRunArtifacts(store, Metadata, Limits, Options(), Redactor);
+        capture.Observe("basis", ObservationBoundary.Before, capture.Trace.Mark("public"),
+            "planner-public", "Player UI point snapshot", "snapshot", new("host", "1"));
+        capture.Dispatch.ClickProposal = new(capture.RunId, "rejected", "basis");
+        GuardedUiReceipt? latest = null;
+        var primary = Primary(false);
+        capture.CloseActionWaits(new(primary, [], []), ref latest);
+        Assert.Null(latest);
+        await Confirm(capture, primary);
+        await capture.CompleteAsync(Outcome(primary), DateTimeOffset.UtcNow);
+        using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(store.DirectoryPath, "primary.json")));
+        Assert.Empty(document.RootElement.GetProperty("decisions").EnumerateArray());
+        Assert.DoesNotContain(GuaTraceReader.Read(capture.Trace.ArtifactPath).Events, e => e.Type == "planner.reference");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task A_blocked_scripted_send_freezes_the_approved_public_observation(bool updateUnrelatedNode)
+        => ReplayProfileTests.WithProfileAsync("Player", updateUnrelatedNode ? "scripted-ui-click-host-refresh" : "scripted-ui-click-host-no-result",
+            async (profile, endpoint, pid) =>
+        {
+            Assert.Equal("player", profile);
+            var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var proxy = new GuardedReplyProxy(endpoint, _ => false, afterNativeReply: type =>
+            {
+                if (type != "guarded_click_node") return Task.CompletedTask;
+                accepted.TrySetResult();
+                return release.Task;
+            }, maxConnections: 24);
+            var clock = new ActionClock();
+            var run = clock.Begin();
+            var store = Store();
+            await using var capture = new GuaRunArtifacts(store, Metadata, Limits, Options(), Redactor);
+            var timeout = TimeSpan.FromSeconds(8);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            var connection = new GuaObservationConnection(new(endpoint), "fixture", "Player", clock,
+                null, null, 100, 65536, timeout, () => { }, (_, _) => { }) { Dispatch = capture.Dispatch };
+            var observations = new Dictionary<string, (string TraceId, ulong Revision)>();
+            GuardedClickRecording? recording = null;
+            GuardedUiReceipt? latest = null;
+            bool closed = false;
+            var explore = new ScriptedUiExplore(new(proxy.Endpoint), () => connection, clock, "start", 100, 65536,
+                timeout, () => { }, run.PostException, r => { if (!closed) latest = r; },
+                click => recording = new(click, "start", _ => true, data => data, 65536, 100, 1024, deadline.Token),
+                (id, snapshot) => observations.Add(id, (capture.Observe(id, ObservationBoundary.Before, capture.Trace.Mark("public"),
+                    "planner-public", "Player UI point snapshot", "snapshot", new(snapshot.Identity.SourceId,
+                        snapshot.Identity.SessionEpoch.ToString(System.Globalization.CultureInfo.InvariantCulture))), snapshot.Identity.Revision)));
+            try
+            {
+                await connection.IdentifyAsync(deadline.Token);
+                Assert.True(await explore.CheckAsync(deadline.Token));
+                if (updateUnrelatedNode)
+                {
+                    await File.WriteAllTextAsync(pid + ".refresh", "", deadline.Token);
+                    while (!File.Exists(pid + ".refreshed")) await Task.Delay(5, deadline.Token);
+                }
+                var initial = await clock.CaptureAsync(deadline.Token);
+                var prepared = new PreparedHost(new(run, clock.Elapsed, initial, "test"), clock, false);
+                var limits = new ResourceLimits(5000, 4, 2, 5000, 5000, 5000, 3000, 1000, 0, 100, 65536, 100, 1024,
+                    8, 3, 1, 100000, 1024, 1024, 100000);
+                var driver = explore.ExecuteAsync(run, prepared, limits, capture.RunId, "Start", null, false,
+                    new OwnedCleanup(), deadline.Token).AsTask();
+                await Task.WhenAny(accepted.Task, driver).WaitAsync(deadline.Token);
+                if (driver.IsCompleted) await driver;
+                Assert.True(accepted.Task.IsCompleted, JsonSerializer.Serialize(new { run.Events, run.Exceptions, explore.Requests }));
+                while (!File.Exists(pid + ".consumed")) await Task.Delay(5, deadline.Token);
+                clock.Reach(run.NextRealEvaluationAt);
+                Assert.False(await driver.WaitAsync(TimeSpan.FromSeconds(3)));
+                var snapshot = run.CapturePrimary();
+                Assert.Contains(snapshot.Events, e => e.Reason == RunReason.ActionUnconfirmed);
+                closed = true;
+                capture.CloseActionWaits(snapshot, ref latest);
+                Assert.Equal("DispatchAttempted", latest!.Stage);
+                Assert.Equal("TimedOut", latest.Status);
+                Assert.Null(latest.RequestId);
+                await ConfirmCore(capture, snapshot);
+                release.TrySetResult();
+                await recording!.ReleaseAsync(deadline.Token);
+                await explore.ReleaseAsync(deadline.Token);
+                await capture.CompleteAsync(Outcome(snapshot.Primary), DateTimeOffset.UtcNow);
+                var proposal = Assert.IsType<ScriptedUiExplore.ProposalReference>(explore.DecisionReference);
+                var basis = observations[proposal.BasedOnObservationId];
+                if (updateUnrelatedNode) Assert.True(latest.Revision > basis.Revision);
+                Assert.Equal(observations.Values.Max(x => x.Revision), latest.Revision);
+                using var primary = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(store.DirectoryPath, "primary.json")));
+                var decision = Assert.Single(primary.RootElement.GetProperty("decisions").EnumerateArray());
+                Assert.Equal(proposal.DecisionRequestId, decision.GetProperty("decisionId").GetString());
+                Assert.Equal(basis.TraceId, decision.GetProperty("observationId").GetString());
+                Assert.Equal("Approved", decision.GetProperty("reasonCode").GetString());
+                Assert.Equal("click", decision.GetProperty("actionId").GetString());
+                var events = GuaTraceReader.Read(capture.Trace.ArtifactPath).Events;
+                var reference = Assert.Single(events, e => e.Type == "planner.reference");
+                Assert.Equal(proposal.DecisionRequestId, reference.Data.GetProperty("decisionId").GetString());
+                Assert.Equal(basis.TraceId, reference.Data.GetProperty("observationId").GetString());
+                var click = Assert.Single(events, e => e.Type == "runner.explore-ui-click");
+                Assert.Equal(proposal.BasedOnObservationId, click.Data.GetProperty("decisionReference").GetProperty("BasedOnObservationId").GetString());
+                Assert.Single(events, e => e.Type == "runner.action-unconfirmed");
+                Assert.Equal("1", await File.ReadAllTextAsync(pid + ".clicks"));
+            }
+            finally
+            {
+                release.TrySetResult();
+                if (recording is not null) await recording.ReleaseAsync(deadline.Token);
+                await explore.ReleaseAsync(default);
+                await connection.ReleaseAsync(default);
+            }
+        });
 
     [Fact]
     public async Task An_unaccepted_explore_failure_retains_the_negative_reply_without_claiming_its_deadline()

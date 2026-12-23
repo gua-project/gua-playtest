@@ -57,10 +57,15 @@ public interface IReplayCalls
         Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken cancellationToken)
         => ReadAsync(callback, cancellationToken);
     /// <summary>Poll on a dedicated channel. The owner still adopts each
-    /// correlated result before its original deadline.</summary>
-    ValueTask<(bool Found, T Result, bool Succeeded)> PollGuardedAsync<T>(int actionIndex,
-        Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken cancellationToken)
-        => PollAsync(actionIndex, callback, cancellationToken);
+    /// correlated result before its original deadline. Publish accepted evidence
+    /// at adoption, before progress observers or cancellation can close the wait.</summary>
+    async ValueTask<(bool Found, T Result, bool Succeeded)> PollGuardedAsync<T>(int actionIndex,
+        Func<(bool Found, T Result, bool Succeeded)> callback, Action accepted, CancellationToken cancellationToken)
+    {
+        var reply = await PollAsync(actionIndex, callback, cancellationToken).ConfigureAwait(false);
+        if (reply.Found) accepted();
+        return reply;
+    }
     ValueTask<T> SendAsync<T>(int actionIndex, Func<Action, ReplaySend<T>> callback, CancellationToken cancellationToken);
     /// <summary>Dedicated transport. Publish immediately after the one-shot
     /// guard, before blocking on the reply. No further owner access is allowed.</summary>

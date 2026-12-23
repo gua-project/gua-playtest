@@ -13,7 +13,7 @@ internal sealed class GuardedReplyProxy : IAsyncDisposable
     private readonly Task serving;
     public string Endpoint { get; }
     public GuardedReplyProxy(string upstream, Func<string, bool> drop, Func<string,byte[],byte[]>? rewrite = null,
-        Func<string, Task>? afterNativeReply = null)
+        Func<string, Task>? afterNativeReply = null, int maxConnections = 4)
     {
         using var port = new TcpListener(IPAddress.Loopback, 0); port.Start(); int number = ((IPEndPoint)port.LocalEndpoint).Port; port.Stop();
         Endpoint = $"ws://127.0.0.1:{number}/"; listener.Prefixes.Add($"http://127.0.0.1:{number}/"); listener.Start();
@@ -22,7 +22,7 @@ internal sealed class GuardedReplyProxy : IAsyncDisposable
             var workers = new List<Task>();
             try
             {
-                while (workers.Count < 4)
+                while (workers.Count < maxConnections)
                 {
                     var request = await listener.GetContextAsync().WaitAsync(stop.Token);
                     workers.Add(Forward(request));

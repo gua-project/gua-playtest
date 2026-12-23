@@ -66,8 +66,10 @@ correlated result on that owner before the next UI operation. A timed
 result is associated with its original index even when it arrives
 out of order. The owner must observe the result strictly before the
 operation's result deadline. A late poll or batch receipt cannot increase
-the completed count. An earlier correlated result survives cancellation
-or expiry during later work. An outstanding delivery contributes one
+the completed count. For guarded UI playback, the owner records its accepted
+receipt before notifying progress, including when a progress observer cancels
+playback. An earlier correlated result survives cancellation or expiry during
+later work. An outstanding delivery contributes one
 `ActionUnconfirmed` cause, even when the adapter reports it in the same
 turn. A timing violation and actual deadline expiry remain separate causes.
 A confirmed failure still wins over cancellation.

@@ -36,7 +36,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
             return AcceptPoll(index, callback());
         }, token);
     public async ValueTask<(bool Found, T Result, bool Succeeded)> PollGuardedAsync<T>(int index,
-        Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken token)
+        Func<(bool Found, T Result, bool Succeeded)> callback, Action accepted, CancellationToken token)
     {
         var pending = await InvokeAsync(() =>
         {
@@ -46,20 +46,22 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
         var result = await pending.ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if (!result.Found) return result;
-        return await InvokeAsync(() => AcceptPoll(index, result), token).ConfigureAwait(false);
+        return await InvokeAsync(() => AcceptPoll(index, result, accepted), token).ConfigureAwait(false);
     }
     private void RequirePending(int index)
     {
         if (index < 0 || index >= next || operation.HasReplayReceipt(index) || operation.Actions!.Deliveries[index] != DeliveryState.Sent)
             throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
     }
-    private (bool Found, T Result, bool Succeeded) AcceptPoll<T>(int index, (bool Found, T Result, bool Succeeded) result)
+    private (bool Found, T Result, bool Succeeded) AcceptPoll<T>(int index, (bool Found, T Result, bool Succeeded) result,
+        Action? accepted = null)
     {
         if (!result.Found) return result;
         if (operation.ConfirmReplayAction(index, result.Succeeded) is not { } count)
             return (false, default!, false);
         ConfirmedCount = count;
-        progress?.Invoke(count);
+        try { accepted?.Invoke(); }
+        finally { progress?.Invoke(count); }
         return result;
     }
     public ValueTask<T> SendAsync<T>(int index, Func<Action, ReplaySend<T>> callback, CancellationToken token)

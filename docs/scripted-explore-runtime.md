@@ -67,8 +67,11 @@ metadata route as well as observe_v1 and guarded_dispatch_v1.
 The proposal carries actual Run/request/observation correlation IDs. PlannerGate
 validates it and reserves the operation. ExploreDriver marshals work through
 IExploreCalls. The Runner serializes preflight with observation and grants
-one request at the SDK's guard. Before the actual send, approval is rechecked against the public basis and
-fresh source/epoch/profile/revision. Host-side atomic guard remains authoritative
+one request at the SDK's guard. The latest Player snapshot must agree with the
+guard's source, epoch, profile and revision. A newer UI revision than the
+proposal is allowed after rechecking the same public target's visible and
+enabled values. A replacement ID, stale read or rollback fails this check.
+Host-side atomic guard remains authoritative
 for changes after that hook. Stale or cancelled unsent work is refused; a
 consumed/unconfirmed request is never resent.
 When opening the click owner's connections, a TCP connection error during
@@ -96,7 +99,11 @@ definitions, progress is unknown; UI revision changes are not invented progress.
 RunResult, primary snapshot, mandatory cleanup and postprocessing keep their
 existing owners. Official Gua Recording contains the actual click/request and
 native pre/post revisions; `runner.explore-ui-click` Trace receipts also carry
-the proposal's Run/request/observation references. Acquisition/capture/save
+the proposal's Run/request/observation references. The first receipt or primary
+confirmation consumes the published attempt once. If the enqueue reply is
+blocked, the attempt retains its original public observation and decision in
+the Trace and primary references, with no invented host request ID. A rejected
+preflight creates no approval. Acquisition/capture/save
 failures remain distinct from no execution and cannot overwrite the primary.
 The command reports action/decision counts and script request count separately.
 

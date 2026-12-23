@@ -131,7 +131,7 @@ internal static class ReplayRunCommand
                 lock (captureGate)
                 {
                     if (capturesClosed) return;
-                    artifacts.Dispatch.Click.Take();
+                    artifacts.TakeClickAttempt();
                     lastClick = receipt = receipt with { RunId = store.RunId };
                     if (capturesDisabled ||
                         receipt.State == GuaRemoteDispatchState.Completed && receipt.Status == nameof(ActionAttemptStatus.Pending)) return;

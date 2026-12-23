@@ -188,9 +188,12 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                 var found = click.TryRecordingEvent(requestId, out var completion);
                 ObservationCallDiagnostics.Replay(34, requestId, found ? 1 : 0);
                 return (found, completion, found && completion.Succeeded);
+            }, () =>
+            {
+                // Confirmation belongs to the owner even if cancellation
+                // prevents the scheduler from receiving the return value.
+                if (reply is not null) record(start + Completed, reply);
             }, token).AsTask().GetAwaiter().GetResult();
-            // The owner checks the result deadline after the synchronous poll.
-            if (reply is not null && value.Found) record(start + Completed, reply);
             result = value.Result;
             if (value.Found)
             {

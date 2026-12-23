@@ -173,7 +173,7 @@ internal static class ObservationRunCommand
                 lock (captureGate)
                 {
                     if (capturesClosed) return;
-                    artifacts.Dispatch.Click.Take();
+                    artifacts.TakeClickAttempt();
                     lastClick = receipt = receipt with { RunId = store.RunId };
                     if (receipt.State == GuaRemoteDispatchState.Completed && receipt.Status == nameof(ActionAttemptStatus.Pending)) return;
                     recording?.ObserveReceipt(receipt);
@@ -250,20 +250,6 @@ internal static class ObservationRunCommand
                                     step, "planner-public", "Player UI point snapshot", "snapshot",
                                     new(snapshot.Identity.SourceId, snapshot.Identity.SessionEpoch.ToString(CultureInfo.InvariantCulture)),
                                     JsonSerializer.SerializeToElement(snapshot), "snapshot"))) throw new InvalidOperationException("TraceCapacityReached");
-                                artifacts.Trace.EndStep(step, GuaTraceOutcome.Passed);
-                            }, artifacts.MarkCaptureFailure);
-                        }
-                    }, proposal =>
-                    {
-                        lock (captureGate)
-                        {
-                            if (capturesClosed || capturesDisabled) return;
-                            capturesDisabled = !CaptureWithoutPrimaryAuthority(() =>
-                            {
-                                var step = artifacts.Trace.BeginStep(GuaTraceStepKind.Mark, "Planner dispatch approval");
-                                if (string.IsNullOrEmpty(step) || !artifacts.RecordPlannerDecision(step,
-                                    new(proposal.RunId, proposal.DecisionRequestId, proposal.BasedOnObservationId,
-                                        Runner.Planning.PlannerFeedbackCode.Approved), "click")) throw new InvalidOperationException("TraceCapacityReached");
                                 artifacts.Trace.EndStep(step, GuaTraceOutcome.Passed);
                             }, artifacts.MarkCaptureFailure);
                         }

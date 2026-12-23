@@ -15,6 +15,14 @@ public sealed class ReplayProfileTests
     [InlineData("Player", "player")]
     [InlineData("Debug", "debug")]
     public async Task Launch_configuration_matches_actual_native_child_profile(string requested, string expected)
+        => await WithProfileAsync(requested, "scripted-ui-click-host", (actual, _, _) =>
+        {
+            Assert.Equal(expected, actual);
+            if (requested == "Debug") Assert.DoesNotContain("GUA_OBSERVATION_PROFILE", ReplayRunCommand.ChildEnvironment(12345, requested).Keys);
+            return Task.CompletedTask;
+        });
+
+    internal static async Task WithProfileAsync(string requested, string mode, Func<string, string, string, Task> check)
     {
         var repository = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
         var root = Path.Combine(repository, "artifacts/tests/replay-profile", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
@@ -24,7 +32,8 @@ public sealed class ReplayProfileTests
         var launch = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
         launch.Environment.Remove("GUA_OBSERVATION_PROFILE");
         foreach (var item in ReplayRunCommand.ChildEnvironment(port, requested)) launch.Environment[item.Key] = item.Value;
-        launch.ArgumentList.Add(probe); launch.ArgumentList.Add("scripted-ui-click-host"); launch.ArgumentList.Add(Path.Combine(root, "pid"));
+        var pid = Path.Combine(root, "pid");
+        launch.ArgumentList.Add(probe); launch.ArgumentList.Add(mode); launch.ArgumentList.Add(pid);
         using var child = Process.Start(launch)!;
         var stdout = child.StandardOutput.ReadToEndAsync(); var stderr = child.StandardError.ReadToEndAsync();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -46,8 +55,7 @@ public sealed class ReplayProfileTests
                 catch (Exception error) when (error is not (Xunit.Sdk.XunitException or OperationCanceledException))
                 { await Task.Delay(10, deadline.Token); }
             }
-            Assert.Equal(expected, actual);
-            if (requested == "Debug") Assert.DoesNotContain("GUA_OBSERVATION_PROFILE", ReplayRunCommand.ChildEnvironment(port, requested).Keys);
+            await check(actual, $"ws://127.0.0.1:{port}", pid);
         }
         finally
         {

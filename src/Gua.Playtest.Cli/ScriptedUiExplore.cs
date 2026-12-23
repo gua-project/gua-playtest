@@ -33,7 +33,6 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
     private readonly Action<GuardedUiReceipt> record;
     private readonly Func<GuardedUiClick, GuardedClickRecording> createRecording;
     private readonly Action<string, UiSnapshotReads> recordPublic;
-    private readonly Action<ProposalReference> recordApproval;
     private readonly JsonObject[] reads;
     private readonly JsonObject clickDecision;
     private GuardedUiClick? click;
@@ -52,12 +51,12 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
     internal ScriptedUiExplore(Uri endpoint, Func<GuaObservationConnection> judgement, IClock clock,
         string target, int maxNodes, int maxBytes, TimeSpan timeout, Action verify, Action<Exception> connectionFailure,
         Action<GuardedUiReceipt> record, Func<GuardedUiClick, GuardedClickRecording> createRecording,
-        Action<string, UiSnapshotReads> recordPublic, Action<ProposalReference> recordApproval)
+        Action<string, UiSnapshotReads> recordPublic)
     {
         this.judgement = judgement; this.clock = clock; this.target = target; this.maxBytes = maxBytes; this.maxNodes = maxNodes;
         this.verify = verify; this.record = record; this.createRecording = createRecording;
         this.connectionFailure = connectionFailure;
-        this.recordPublic = recordPublic; this.recordApproval = recordApproval;
+        this.recordPublic = recordPublic;
         createPublicSource = () => new(endpoint.AbsoluteUri, GuaObservationProfile.Player, timeout, maxNodes, maxBytes);
         reads = PublicReads(target);
         clickDecision = new JsonObject
@@ -218,13 +217,13 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
             using var source = createPublicSource(); Volatile.Write(ref activeRead, source);
             try
             {
-                click = AcquireClick(source, judgement().Dispatch.Click, verify, connectionFailure, token);
+                var dispatch = judgement().Dispatch;
+                click = AcquireClick(source, dispatch.Click, verify, connectionFailure, token);
                 token.ThrowIfCancellationRequested();
-                var proposal = DecisionReference ?? throw new InvalidOperationException("ExploreProposalMissing");
-                var result = createRecording(click).Start(before, timeout, token);
-                // No trace lock or persistence callback between final authorization and send.
-                if (result.DispatchBegan) recordApproval(proposal);
-                return result;
+                // Stage the immutable basis before entering the SDK. Only the
+                // guard's separate publication establishes a dispatch attempt.
+                dispatch.ClickProposal = DecisionReference ?? throw new InvalidOperationException("ExploreProposalMissing");
+                return createRecording(click).Start(before, timeout, token);
             }
             finally { Volatile.Write(ref activeRead, null); }
         }
@@ -335,16 +334,33 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
         if (actual is null || source is null || latest!.Observation["profile"]?.GetValue<string>() != "Player" ||
             basis.Observation["profile"]?.GetValue<string>() != "Player" ||
             !JsonNode.DeepEquals(actual["sourceId"], source["sourceId"]) || !JsonNode.DeepEquals(actual["sessionEpoch"], source["sessionEpoch"])) return false;
-        // The guarded click publishes its fresh pre-send identity before invoking the
-        // approval callback. Refuse a replacement since the proposal's public basis.
-        return guard is null ||
-            JsonNode.DeepEquals(actual["revision"], source["revision"]) &&
-            guard.SourceId == source["sourceId"]!.GetValue<string>() && guard.Profile == "Player" &&
-            guard.SessionEpoch == source["sessionEpoch"]!.GetValue<ulong>() && guard.Revision == source["revision"]!.GetValue<ulong>();
+        if (guard is null) return true;
+        // The guard must cover the latest public snapshot. A newer tree than
+        // the proposal can still authorize the same visible, enabled target.
+        if (guard.SourceId != source["sourceId"]!.GetValue<string>() || guard.Profile != "Player" ||
+            guard.SessionEpoch != source["sessionEpoch"]!.GetValue<ulong>() ||
+            !JsonNode.DeepEquals(actual["revision"], JsonValue.Create(guard.Revision))) return false;
+        var revision = source["revision"]!.GetValue<ulong>();
+        if (guard.Revision == revision) return true;
+        if (guard.Revision < revision || guard.NodeId is null) return false;
+        var expected = PublicReads(guard.NodeId);
+        return basis.PublicReads.Length == expected.Length &&
+            expected.Select((read, index) => JsonNode.DeepEquals(read, basis.PublicReads[index])).All(match => match) &&
+            TargetAvailable(latest, expected);
     }
-    public bool CheckTargets(JsonObject proposal, ProjectedPlannerState basis) => Finish(proposal) ||
-        latest?.Observation["reads"] is JsonArray items && items.Count == 2 && items.All(item =>
-            item?["status"]?.GetValue<string>() == "available" && item["value"]?["type"]?.GetValue<string>() == "bool" && item["value"]?["value"]?.GetValue<bool>() == true);
+    private static bool TargetAvailable(ProjectedPlannerState? state, JsonObject[] expected)
+    {
+        if (state?.Observation["complete"]?.GetValue<bool>() != true ||
+            state.Observation["reads"] is not JsonArray items || items.Count != expected.Length) return false;
+        for (int index = 0; index < items.Count; index++)
+        {
+            var item = items[index];
+            if (!JsonNode.DeepEquals(item?["read"], expected[index]) || item?["status"]?.GetValue<string>() != "available" ||
+                item["value"]?["type"]?.GetValue<string>() != "bool" || item["value"]?["value"]?.GetValue<bool>() != true) return false;
+        }
+        return true;
+    }
+    public bool CheckTargets(JsonObject proposal, ProjectedPlannerState basis) => Finish(proposal) || TargetAvailable(latest, reads);
 
     public ValueTask<bool> ReleaseAsync(CancellationToken token)
     {

@@ -185,6 +185,22 @@ public sealed class ScriptedExploreRuntimeTests
             Assert.True(result.RootElement.GetProperty("code").GetString() == "ActionUnconfirmed", Summary());
         Assert.Equal(expectedClicks, int.Parse(await File.ReadAllTextAsync(pid + ".clicks")));
         Assert.Equal(expectedClicks, details.GetProperty("actions").GetInt32());
+        if (mode is "ui-click-host" or "ui-click-host-fail" or "ui-click-host-already" or "zero")
+        {
+            var directory = details.GetProperty("artifactDirectory").GetString()!;
+            using var primary = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(directory, "primary.json")));
+            var decisions = primary.RootElement.GetProperty("decisions");
+            var trace = GuaTraceReader.Read(Path.GetDirectoryName(Assert.Single(Directory.GetFiles(directory, "manifest.json", SearchOption.AllDirectories)))!);
+            var approvals = trace.Events.Where(e => e.Type == "planner.reference").ToArray();
+            Assert.Equal(expectedClicks, decisions.GetArrayLength());
+            Assert.Equal(expectedClicks, approvals.Length);
+            if (expectedClicks == 1)
+            {
+                var proposal = details.GetProperty("plannerDecision");
+                Assert.Equal(proposal.GetProperty("decisionRequestId").GetString(), approvals[0].Data.GetProperty("decisionId").GetString());
+                Assert.Equal(decisions[0].GetProperty("observationId").GetString(), approvals[0].Data.GetProperty("observationId").GetString());
+            }
+        }
         if (mode == "ui-click-host-fail")
         {
             Assert.Equal("ActionFailed", result.RootElement.GetProperty("code").GetString());
@@ -411,6 +427,34 @@ public sealed class ScriptedExploreRuntimeTests
         if (mismatch == "basis-profile") basis.Observation["profile"] = "Debug";
         Assert.False(ScriptedUiExplore.ContextCurrent(current, basis, guard));
     }
+    [Fact]
+    public void A_public_revision_change_requires_rechecking_the_click_target_not_the_original_counter()
+    {
+        ProjectedPlannerState State(ulong revision)
+        {
+            var identity = new UiSnapshotIdentity("host", 1, "Player", revision, 10);
+            var reads = ScriptedUiExplore.PublicReads("start");
+            var source = new ObservationIdentity("host", 1, "player", "ui", "start", revision, 10);
+            var point = new BridgeRead(ReadAvailability.Available, "value", source,
+                JsonSerializer.SerializeToElement(new { type = "bool", value = true }));
+            var ready = new BridgeReadCollection(DateTimeOffset.UnixEpoch, ReadAvailability.Available, [point]);
+            var id = $"public-{revision}";
+            return new(id, ScriptedUiExplore.ProjectPublic(id, new(identity, [ready, ready]), reads), new(), reads, []);
+        }
+        var basis = State(8);
+        var current = State(9);
+        var guard = new GuardedUiReceipt(GuaRemoteDispatchState.Rejected, false, null, null, "preflight", "host", 1, "Player", 9, "start");
+        Assert.True(ScriptedUiExplore.ContextCurrent(current, basis, guard));
+        Assert.False(ScriptedUiExplore.ContextCurrent(current, basis, guard with { NodeId = "replacement" }));
+        Assert.False(ScriptedUiExplore.ContextCurrent(State(7), basis, guard with { Revision = 7 }));
+        Assert.False(ScriptedUiExplore.ContextCurrent(ScriptedUiExplore.StaleWhileSettling(current), basis, guard));
+        current.Observation["reads"]![1]!["value"]!["value"] = false;
+        Assert.False(ScriptedUiExplore.ContextCurrent(current, basis, guard));
+        current = State(9);
+        current.Observation["reads"]![0]!["read"]!["target"]!["selector"]!["id"]!["value"] = "replacement";
+        Assert.False(ScriptedUiExplore.ContextCurrent(current, basis, guard));
+    }
+
     [Fact]
     public void Planner_cannot_see_a_value_from_truncated_private_or_replaced_reads()
     {

@@ -167,6 +167,8 @@ if (args is ["replay-plan-host", var replayMode, var dispatchLog])
         Thread.Sleep(1);
     }
 }
+bool refreshUiFixture = args is ["scripted-ui-click-host-refresh", _];
+if (refreshUiFixture) args[0] = "scripted-ui-click-host-no-result";
 bool scriptedUiFixture = args.Length == 2 && args[0].StartsWith("scripted-ui-click-host", StringComparison.Ordinal);
 if (scriptedUiFixture) args[0] = args[0][9..];
 bool semanticFixture = args is ["input-goal-delayed" or "input-no-goal", _];
@@ -192,6 +194,15 @@ if (args is [var clickMode, var clickPid] && clickMode is "ui-click-host" or "ui
     long? goalAt = null;
     while (true)
     {
+        if (refreshUiFixture && File.Exists(clickPid + ".refresh"))
+        {
+            refreshUiFixture = false;
+            host.BeginFrame("title");
+            host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10), Checked: false));
+            host.RegisterNode(new("extra", "text", "Unrelated", new(20, 0, 10, 10)));
+            host.EndFrame();
+            File.WriteAllText(clickPid + ".refreshed", "");
+        }
         if (goalAt is { } due && elapsed.ElapsedMilliseconds >= due)
         {
             host.BeginFrame("play"); host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10), Checked: true)); host.EndFrame();
