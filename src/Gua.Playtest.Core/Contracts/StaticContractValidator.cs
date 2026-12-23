@@ -27,6 +27,7 @@ public sealed record StaticValidationReport(string Code, ContractDocument? Docum
 {
     public bool IsValid => Code == "Valid";
     public bool RuntimeVerified => false;
+    public string? Pointer { get; init; }
 }
 
 /// <summary>Validates forms and explicit fixed local references. Never launches code, resolves secrets or grades a Goal.</summary>
@@ -81,7 +82,7 @@ public sealed class StaticContractValidator
             return new("Valid", model, new ReadOnlyDictionary<string, ValidatedFile>(files));
         }
         catch (OperationCanceledException) { return Failed("Interrupted"); }
-        catch (ContractException e) { return Failed(e.Code); }
+        catch (ContractException e) { return Failed(e.Code) with { Pointer = e.Pointer }; }
         catch (YamlException) { return Failed("MalformedDocument"); }
         catch (JsonException) { return Failed("MalformedDocument"); }
         catch (UnauthorizedAccessException) { return Failed("ReferenceUnreadable"); }

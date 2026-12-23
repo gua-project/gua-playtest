@@ -203,6 +203,30 @@ public static class CliApplication
             { result = new(ValidationStatus.Invalid, "document-unreadable"); }
         }
         else result = new(ValidationStatus.Unavailable, args.FirstOrDefault() == "validate" ? "explicit-validation-arguments-required" : "unsupported-command");
+        if (result.Pointer is { } pointer)
+        {
+            var message = result.Code switch
+            {
+                "DisplayNameInvalid" => "Use 1 to 128 characters on one line, with non-whitespace text and no control characters.",
+                "DescriptionInvalid" => "Use 1 to 4096 characters with non-whitespace text. Only LF line breaks are allowed.",
+                "CheckpointArrayRequired" => "Provide an array of checkpoints or omit the field.",
+                "CheckpointObjectRequired" => "Each checkpoint must be an object.",
+                "CheckpointLimitExceeded" => "Specify at most 100 checkpoints.",
+                "CheckpointIdInvalid" => "Use 1 to 128 ASCII letters, digits, dots, hyphens or underscores. Start with a letter or digit.",
+                "DuplicateCheckpointId" => "Use a unique checkpoint ID within the Scenario.",
+                "CheckpointBooleanRequired" => "Use true or false, without quotes.",
+                "CheckpointFieldUnknown" => "Use only id, name, description, condition, exposeToPlanner and useForStagnation.",
+                "UnicodeInvalid" => "Use valid Unicode text.",
+                "TypeMismatch" => "Match the checkpoint operator and expected value to the declared read type.",
+                "IntegerRange" => "Use an exact integer in the allowed range.",
+                "SelectorDistanceInvalid" => "Use a finite, nonnegative maximum distance in the object selector.",
+                "RegexInvalid" => "Use a valid regular expression.",
+                _ => "Use a valid checkpoint condition with the same syntax as goal.success."
+            };
+            if (!json) await diagnostics.WriteLineAsync($"{pointer} {message}");
+            return await CommandOutput.WriteAsync(output, diagnostics, json, result.Status.ToString(), result.Code,
+                result.ExitCode, new { pointer, message });
+        }
         return await CommandOutput.WriteAsync(output, diagnostics, json, result.Status.ToString(), result.Code,
             result.Status == ValidationStatus.Interrupted ? 4 : result.ExitCode);
     }

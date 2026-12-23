@@ -23,14 +23,19 @@ Player source. It does not implement arbitrary strategy or external Codex
 isolation, and never uses a Debug response as public Planner input.
 
 `PlannerGate(run, realClock, authority, runId, publicObjective, effectiveLimits)`
-accepts the objective and resolved secret-free limits only. Its advertised Run
+omits checkpoints. The overload accepting `publicCheckpoints` takes a copy of
+`ScenarioDocument.GetPlannerCheckpoints()`. This projection includes only the
+`id` and `name` of entries with `exposeToPlanner: true` in display order.
+It omits the array when empty. Review descriptions, scoring conditions and
+[stagnation settings](scenario-checkpoints.md) stay private, including on retries.
+Labels confer no permission to read or act. The advertised Run
 ceilings must equal the execution owner's limits. `Begin(ProjectedPlannerState,
 recovering)` consumes #6's one active `PlannerPermit`; the request ID is generated
 by the Run owner.
 Request namespace/counter, active request, feedback and recovery/unsafe state are
 attached to the Run lifetime. Reconstructing a gate cannot reuse an ID, reset
 recovery accounting, forget feedback or reopen uncertain dispatch authority.
-`CopyInput()` returns a defensive copy of objective, real limits,
+`CopyInput()` returns a defensive copy of objective, any shared labels, real limits,
 remaining duration/actions/decisions after this request, bounded structured
 feedback, approved public observation and original Gua action definitions.
 Recovery request/retry decision remainder is clamped to the recovery allowance,

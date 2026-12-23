@@ -62,6 +62,16 @@ internal static class RunReportConsumptionAssertions
             var viaHttp = Assert.Single(snapshot.RootElement.GetProperty("runs").EnumerateArray(),
                 item => item.GetProperty("runId").GetString() == saved.Result.RunId);
             Assert.Equal(saved.Result.Status.ToString(), viaHttp.GetProperty("result").GetProperty("status").GetString());
+            var review = viaHttp.GetProperty("review");
+            Assert.Equal(definition.GetProperty("name").GetString(), review.GetProperty("scenarioName").GetString());
+            var goal = definition.GetProperty("goal");
+            Assert.Equal(goal.TryGetProperty("name", out var title) ? title.GetString() : "最終目標",
+                review.GetProperty("goalName").GetString());
+            if (goal.TryGetProperty("description", out var description))
+                Assert.Equal(description.GetString(), review.GetProperty("goalDescription").GetString());
+            Assert.DoesNotContain("REVIEW_CHECKPOINT", viaHttp.GetRawText());
+            Assert.False(review.TryGetProperty("objective", out _));
+            Assert.False(review.TryGetProperty("success", out _));
             var link = Assert.Single(viaHttp.GetProperty("details").EnumerateArray(),
                 item => item.TryGetProperty("report", out var value) && value.ValueKind == JsonValueKind.String)
                 .GetProperty("report").GetString()!;

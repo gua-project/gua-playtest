@@ -282,7 +282,8 @@ internal static class ObservationRunCommand
                 async (session, cancel) =>
                 {
                     if (explore is not null)
-                        return await explore.ExecuteAsync(session, prepared!, limits, store.RunId, scenario.Goal.Objective, success is not null, cleanup, token);
+                        return await explore.ExecuteAsync(session, prepared!, limits, store.RunId,
+                            scenario.Goal.Objective, scenario.GetPlannerCheckpoints(), success is not null, cleanup, token);
                     if (presses is not null)
                         return await presses.ExecuteAsync(session, clock, connector.Connection!, prepared!.Feed, RecordInput, token, cancel);
                     if (sequence)

@@ -233,7 +233,8 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
             new Dictionary<string, Runner.Conditions.ConditionObservationUnit>(), new Dictionary<string, Runner.Conditions.ConditionLeafObservation>()));
 
     internal ValueTask<bool> ExecuteAsync(RunSession run, PreparedHost prepared, ResourceLimits limits,
-        string runId, string publicObjective, bool hasSuccess, OwnedCleanup cleanup, CancellationToken caller)
+        string runId, string publicObjective, PlannerCheckpoint[]? publicCheckpoints,
+        bool hasSuccess, OwnedCleanup cleanup, CancellationToken caller)
     {
         monitored = prepared.Feed;
         var planner = new Script(clickDecision, () => !hasSuccess && click?.Receipt is { State: GuaRemoteDispatchState.Completed, Succeeded: true }, input =>
@@ -241,7 +242,7 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
             Requests++;
             DecisionReference = new(input.RunId, input.DecisionRequestId, input.BasedOnObservationId);
         });
-        var gate = new PlannerGate(run, clock, this, runId, publicObjective, limits);
+        var gate = new PlannerGate(run, clock, this, runId, publicObjective, limits, publicCheckpoints);
         return ExploreDriver.ExecuteRunningAsync(run, gate, planner, this, new Work(this, run.Limits.WaitTimeout),
             new ProgressDefinitions([], []), limits, Frame(prepared.Boundary.InitialObservation, latest!),
             _ => ValueTask.FromResult(true), cleanup, caller);

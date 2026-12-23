@@ -892,6 +892,37 @@ public sealed class ReplayTests
         var copy = replay.CopyScenario(); copy.Goal.Success!.Clear(); Assert.NotEmpty(replay.CopyScenario().Goal.Success!);
     }
     [Fact]
+    public async Task ScenarioCheckpointIsNotAReplayWaitAndRetainedDefinitionsAreIsolated()
+    {
+        using var files = new Fixture(checkpoints: [1]);
+        var path = Path.Combine(files.Root, "scenario.json");
+        var scenario = JsonNode.Parse(File.ReadAllText(path))!;
+        var never = JsonNode.Parse(Assertion)!;
+        never["expected"]!["value"] = false;
+        scenario["checkpoints"] = new JsonArray(new JsonObject
+        {
+            ["id"] = "review", ["name"] = "Optional", ["condition"] = never, ["exposeToPlanner"] = true
+        });
+        File.WriteAllText(path, scenario.ToJsonString());
+        var plan = JsonNode.Parse(File.ReadAllText(files.PlanPath))!;
+        plan["scenario"]!["sha256"] = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+        File.WriteAllText(files.PlanPath, plan.ToJsonString());
+        var replay = await files.Load();
+        var copy = replay.CopyScenario();
+        copy.Checkpoints![0].Condition.Clear();
+        copy.Checkpoints[0] = copy.Checkpoints[0] with { Id = "changed" };
+        var original = Assert.Single(replay.CopyScenario().Checkpoints!);
+        Assert.Equal("review", original.Id);
+        Assert.True(JsonNode.DeepEquals(never, original.Condition));
+        var clock = new MonotonicClock(); var playback = new Playback();
+        var result = await Run(replay, new Feed(clock), playback, clock);
+        Assert.Equal(ResultStatus.Passed, result.Run.Primary.Status);
+        Assert.Equal([0, 1], playback.Order);
+        Assert.Equal(1, result.Progress.CompletedCheckpoints);
+        Assert.True(result.Progress.PlanCompleted);
+    }
+
+    [Fact]
     public async Task AfterPlanRetainsInitialGoalAndRunsWholeRecordingAndRepeatedFinalCheckpoints()
     {
         using var files = new Fixture(checkpoints: [0, 1, 2, 2]); var replay = await files.Load();

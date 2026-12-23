@@ -7,9 +7,10 @@ using YamlDotNet.Core.Events;
 
 namespace Gua.Playtest.Core.Contracts;
 
-internal sealed class ContractException(string code) : Exception
+internal sealed class ContractException(string code, string? pointer = null) : Exception
 {
     public string Code { get; } = code;
+    public string? Pointer { get; } = pointer;
 }
 
 internal static class ContractDecoder

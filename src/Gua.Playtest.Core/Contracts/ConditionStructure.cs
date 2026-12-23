@@ -54,6 +54,7 @@ public static class ConditionStructure
                 copy[field.Key] = ReadNonnegativeInteger(field.Value, field.Key == "count" ? 9007199254740991 : 86400000);
             else copy[field.Key] = field.Value?.DeepClone();
         }
+        if (kind == "targets") ValueReader.NormalizeTarget(copy["target"]);
         return copy;
     }
 }

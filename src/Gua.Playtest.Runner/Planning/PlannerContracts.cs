@@ -55,6 +55,7 @@ public sealed class PlannerRequest
     {
         Remaining = (JsonObject)Input.Remaining.DeepClone(), Observation = (JsonObject)Input.Observation.DeepClone(),
         ActionDefinitions = (JsonObject)Input.ActionDefinitions.DeepClone(),
+        Checkpoints = Input.Checkpoints?.ToArray(),
         Feedback = Input.Feedback.Select(x => (JsonObject)x.DeepClone()).ToArray()
     };
 }

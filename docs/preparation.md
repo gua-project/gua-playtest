@@ -29,6 +29,8 @@ the owner's token normalization; unrelated provider cancellation remains a failu
 
 `Scenario.setup` には、ゲーム開始時に満たしたい条件を書きます。例えば、店をロードして購入を試す場合は、購入欄の `state.checked` が開始時は false、成功時は true となる条件を指定します。両方の読み取りを Environment で許可してください。
 
+[Scenario の Checkpoint](scenario-checkpoints.md) は途中目標です。Planner に公開した ID や名前でゲームのロード先を指定したり、開始条件の判定を省いたりすることはできません。
+
 | 開始方法 | Environment | 信頼するローカル実行者が追加する引数 |
 | --- | --- | --- |
 | 現在の状態から始める | `fixture` を省略、または `"fixture":{"fixtureId":"current"}` | ロード指定なし |

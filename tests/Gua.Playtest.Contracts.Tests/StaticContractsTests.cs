@@ -21,6 +21,7 @@ public sealed class StaticContractsTests
     [InlineData("1.0", true)]
     [InlineData("4294967295.0", true)]
     [InlineData("4294967296", false)]
+    [InlineData("1e308", false)]
     [InlineData("1.000000000000000000000000000001", false)]
     public async Task WorldSelectorLimitIsExactForReadsAndTargetSearches(string token, bool valid)
     {
