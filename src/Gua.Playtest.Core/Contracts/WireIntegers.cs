@@ -38,25 +38,30 @@ internal static class WireIntegers
 
     // Gua action-map epochs and revisions are not restricted to Playtest's
     // safe integer range. Check integrality without rewriting their tokens.
-    internal static void CheckFields(JsonObject map, params string[] names)
+    internal static void CheckFields(JsonObject map, params string[] names) => CheckFields(map, null, names);
+
+    private static void CheckFields(JsonObject map, DiagnosticCollector? diagnostics, params string[] names)
     {
         foreach (var name in names)
             if (map[name] is JsonValue value && value.GetValueKind() == JsonValueKind.Number)
-                Parts(value.ToJsonString());
+            {
+                try { Parts(value.ToJsonString()); }
+                catch (ContractException error) when (diagnostics is not null) { diagnostics.Capture(error, value); }
+            }
     }
 
-    internal static void CheckActionDefinitions(JsonObject definitions)
+    internal static void CheckActionDefinitions(JsonObject definitions, DiagnosticCollector? diagnostics = null)
     {
-        CheckFields(definitions, "schemaVersion", "sessionEpoch", "revision");
+        CheckFields(definitions, diagnostics, "schemaVersion", "sessionEpoch", "revision");
         if (definitions["actions"] is JsonArray actions)
             foreach (var item in actions.OfType<JsonObject>())
                 if (item["valueSchema"] is JsonObject schema)
-                    CheckFields(schema, "minLength", "maxLength");
+                    CheckFields(schema, diagnostics, "minLength", "maxLength");
     }
 
     // Canonicalize only the contract's integer control fields on the decoded model.
     // Keep source bytes, hashes, opaque input arguments and typed Values intact.
-    internal static void NormalizeControls(JsonObject document)
+    internal static void NormalizeControls(JsonObject document, DiagnosticCollector? diagnostics = null)
     {
         Normalize(document, "schemaVersion");
         switch (ContractSemantics.Text(document, "kind"))
@@ -73,7 +78,7 @@ internal static class WireIntegers
                 if (document["remaining"] is JsonObject remaining) Normalize(remaining, "actions", "decisions", "durationMilliseconds");
                 if (document["observation"] is JsonObject observation && observation["sources"] is JsonArray sources)
                     foreach (var source in sources.OfType<JsonObject>()) Normalize(source, "sessionEpoch", "revision", "frameSequence");
-                if (document["actionDefinitions"] is JsonObject definitions) CheckActionDefinitions(definitions);
+                if (document["actionDefinitions"] is JsonObject definitions) CheckActionDefinitions(definitions, diagnostics);
                 if (document["navigation"] is JsonObject navigation)
                 {
                     Normalize(navigation, "schemaVersion", "spaceEpoch");
@@ -97,14 +102,27 @@ internal static class WireIntegers
                 break;
         }
 
-        static void NormalizeInput(JsonObject input) =>
+        void NormalizeInput(JsonObject input) =>
             Normalize(input, "offsetMilliseconds", "kind", "operation", "leaseMilliseconds", "deviceIndex", "semanticValueType");
 
-        static void Normalize(JsonObject map, params string[] names)
+        void Normalize(JsonObject map, params string[] names)
         {
             foreach (var name in names)
                 if (map[name] is JsonValue value && value.GetValueKind() == JsonValueKind.Number && !value.TryGetValue<long>(out _))
-                    map[name] = JsonValue.Create(JsonSerializer.SerializeToElement(Read(value.ToJsonString())));
+                {
+                    try { map[name] = JsonValue.Create(JsonSerializer.SerializeToElement(Read(value.ToJsonString()))); }
+                    catch (ContractException e) when (diagnostics is not null)
+                    {
+                        // Two legacy numeric maps enumerate unvalidated keys. Only
+                        // include a name in a pointer if the corresponding schema declares it.
+                        var scope = map == document["limits"] ? "common.schema.json#/$defs/limits/properties" :
+                            document["navigation"] is JsonObject nav && map == nav["budgets"]
+                                ? "navigation-profile.schema.json#/properties/budgets/properties" : null;
+                        bool declared = scope is null || ContractSchemas.At(new Uri("https://gua-playtest.dev/schema/" + scope)) is JsonObject fields
+                            && fields.ContainsKey(name);
+                        diagnostics.Capture(e, value, hideName: !declared);
+                    }
+                }
         }
     }
 }

@@ -53,7 +53,7 @@ internal static class ValueReader
         return result;
     }
 
-    internal static JsonObject SchemaDocument(JsonObject document)
+    internal static JsonObject SchemaDocument(JsonObject document, DiagnosticCollector? diagnostics = null)
     {
         var result = document.DeepClone().AsObject();
         // Only descend through contract-defined fields. Input arguments can be
@@ -82,7 +82,7 @@ internal static class ValueReader
         }
         return result;
 
-        static void Condition(JsonNode? node)
+        void Condition(JsonNode? node)
         {
             if (node is not JsonObject map) return;
             // Check original lexemes before JsonSchema.Net can round a tiny
@@ -104,30 +104,45 @@ internal static class ValueReader
                     NormalizeValue(map["expected"]);
                     if (map["tolerance"] is { } tolerance)
                     {
-                        if (tolerance.GetValueKind() != JsonValueKind.Number) throw new ContractException("ToleranceInvalid");
-                        double number = double.Parse(tolerance.ToJsonString(), CultureInfo.InvariantCulture);
-                        if (!double.IsFinite(number) || number < 0) throw new ContractException("ToleranceInvalid");
+                        if (tolerance.GetValueKind() != JsonValueKind.Number ||
+                            !double.TryParse(tolerance.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ||
+                            !double.IsFinite(number) || number < 0)
+                        {
+                            var error = new ContractException("ToleranceInvalid");
+                            if (diagnostics is null) throw error;
+                            diagnostics.Capture(error, tolerance);
+                            break;
+                        }
                         map["tolerance"] = 0;
                     }
                     break;
             }
         }
 
-        static void NormalizeValue(JsonNode? node)
+        void NormalizeValue(JsonNode? node)
         {
             if (node is not JsonObject map || !map.ContainsKey("value")) return;
             var type = ValueTypeIdentity.Read(map);
             if (type.Kind is "number" or "integer" || (type.IsCollection && type.ElementKind is "number" or "integer"))
             {
-                var value = Read(map, null);
-                map["value"] = SchemaValue(map, value)["value"]!.DeepClone();
+                try
+                {
+                    var value = Read(map, null);
+                    map["value"] = SchemaValue(map, value)["value"]!.DeepClone();
+                }
+                catch (ContractException error) when (diagnostics is not null)
+                { diagnostics.Capture(error, map["value"] ?? map); }
             }
         }
 
-        static void NormalizeInteger(JsonObject map, string field)
+        void NormalizeInteger(JsonObject map, string field)
         {
             if (map[field] is { } number && number.GetValueKind() == JsonValueKind.Number)
-                map[field] = ExactInteger(number.ToJsonString());
+            {
+                try { map[field] = ExactInteger(number.ToJsonString()); }
+                catch (ContractException error) when (diagnostics is not null)
+                { diagnostics.Capture(error, number); }
+            }
         }
     }
 

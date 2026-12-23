@@ -6,7 +6,9 @@
 
 | コマンド | ゲームへの接続と入力 | 結果の読み方 |
 | --- | --- | --- |
-| `validate` | なし | 文書やスキーマを検証します。終了 0 は検証の成功です。 |
+| [`validate`](authoring.md) | なし | 文書やスキーマを検証します。終了 0 は検証の成功です。`--json --diagnostics` で位置と候補を取得できます。 |
+| [`explain`](authoring.md) | なし | 診断コードの意味と例を表示します。 |
+| [`schema export`](authoring.md) | なし | 補完用のスキーマ・設定・例を指定したローカルディレクトリに書き出します。 |
 | `doctor --native` | なし | インストール済みの Gua SDK のネイティブ配布物を検査します。 |
 | `report` | なし | 保存済み Trace を読み、必要に応じて HTML を出力します。終了 0 はレポート処理の成功です。Run の合否は保存した結果で確認します。 |
 | [`cloud-auth forget`](#cloud-runner-の資格情報windows) | なし | Windows の共有登録資格情報を削除します。保存には `gua-qa cloud-auth store` を使います。 |
@@ -27,8 +29,10 @@
 Windows でゲームを起動するコマンドの引数は、上の表から各手順を参照してください。
 
 ```text
-validate --allow-root <existing-directory> <json-or-yaml-file>
-validate --gua-schema <packaged-schema-name> <json-file>
+validate [--diagnostics] --allow-root <existing-directory> <json-or-yaml-file>
+validate [--diagnostics] --gua-schema <packaged-schema-name> <json-file>
+explain <diagnostic-code>
+schema export --output <local-directory>
 doctor --native
 dashboard --registry <file> --artifact-root <existing-directory> --allow-root <existing-directory> --port <1024..65535>
 plan create --managed-root <private-root> --allow-root <input-root> --scenario <file> (--recording <file> | --from-run <run-directory>) --timing <recorded|conditionSynchronized>

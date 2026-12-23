@@ -1,0 +1,18 @@
+{
+  "folders": [{ "path": "." }],
+  "settings": {
+    "json.schemaDownload.enable": false,
+    "json.schemas": [
+      { "fileMatch": ["scenario.json", "*.scenario.json"], "url": "./scenario.schema.json" },
+      { "fileMatch": ["environment.json", "*.environment.json"], "url": "./environment.schema.json" },
+      { "fileMatch": ["plan.json", "*.plan.json"], "url": "./replay-plan.schema.json" }
+    ],
+    "yaml.schemaStore.enable": false,
+    "yaml.kubernetesCRDStore.enable": false,
+    "yaml.schemas": {
+      "./scenario.schema.json": ["**/{scenario,*.scenario}.{yaml,yml}", "**/.*/**/{scenario,*.scenario}.{yaml,yml}"],
+      "./environment.schema.json": ["**/{environment,*.environment}.{yaml,yml}", "**/.*/**/{environment,*.environment}.{yaml,yml}"],
+      "./replay-plan.schema.json": ["**/{plan,*.plan}.{yaml,yml}", "**/.*/**/{plan,*.plan}.{yaml,yml}"]
+    }
+  }
+}

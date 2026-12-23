@@ -5,34 +5,76 @@ namespace Gua.Playtest.Core.Contracts;
 
 internal static class ContractSemantics
 {
-    public static void Validate(JsonObject document)
+    public static void Validate(JsonObject document, DiagnosticCollector? diagnostics = null)
     {
+        // Only collect errors in independent, schema-checked subtrees. The first
+        // failure still prevents all reference access and model construction.
+        void Report(ContractException error, JsonNode node)
+        {
+            var target = error.Code switch
+            {
+                "RegexInvalid" => node["expected"]?["value"],
+                "UnknownStandardField" => node["field"],
+                "TypeMismatch" when node["region"] is not null => node["valueType"],
+                "TypeMismatch" when node["expected"] is not null => node["expected"],
+                "IntegerRange" => node["target"]?["selector"]?["limit"],
+                _ => null
+            };
+            diagnostics!.Capture(error, target ?? node);
+        }
+
+        void Walk(JsonNode node)
+        {
+            if (node is JsonObject map)
+            {
+                try { CheckNode(map); }
+                catch (ContractException error) when (diagnostics is not null) { Report(error, map); }
+                foreach (var pair in map) if (pair.Value is not null) Walk(pair.Value);
+            }
+            else if (node is JsonArray list) foreach (var child in list) if (child is not null) Walk(child);
+        }
+
+        void Read(JsonNode read)
+        {
+            try { CheckRead(read.AsObject()); }
+            catch (ContractException error) when (diagnostics is not null) { Report(error, read); }
+        }
+
         foreach (var field in new[] { "setup", "initial" }) if (document[field] is { } condition) Walk(condition);
         if (document["goal"] is JsonObject goal)
             foreach (var field in new[] { "success", "failure" }) if (goal[field] is { } condition) Walk(condition);
         if (document["checkpoints"] is JsonArray checkpoints)
             foreach (var checkpoint in checkpoints) Walk(checkpoint!["condition"]!);
-        if (document["permissions"]?["reads"] is JsonArray reads) foreach (var read in reads) CheckRead(read!.AsObject());
+        if (document["permissions"]?["reads"] is JsonArray reads) foreach (var read in reads) Read(read!);
         switch (Text(document, "kind"))
         {
             case "environment":
                 if (!Uri.TryCreate(Text(document["connection"]!, "endpoint"), UriKind.Absolute, out var endpoint)
                     || endpoint.Scheme is not ("ws" or "wss") || string.IsNullOrEmpty(endpoint.Host)
                     || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0)
-                    throw new ContractException("EndpointInvalid");
+                {
+                    if (diagnostics is null) throw new ContractException("EndpointInvalid");
+                    Report(new("EndpointInvalid"), document["connection"]!["endpoint"]!);
+                }
                 if (document["navigation"] is { } navigation)
                 {
                     var p = System.Text.Json.JsonSerializer.Deserialize<NavigationProfile>(navigation, ContractJson.Options)!;
-                    NavigationProfileValidation.ValidateSemantics(p);
-                    if (Text(document["fixture"] ?? new JsonObject(), "fixtureId") != p.Preparation.FixtureId)
-                        throw new ContractException("NavigationFixtureMismatch");
+                    try
+                    {
+                        NavigationProfileValidation.ValidateSemantics(p);
+                        if (Text(document["fixture"] ?? new JsonObject(), "fixtureId") != p.Preparation.FixtureId)
+                            throw new ContractException("NavigationFixtureMismatch");
+                    }
+                    catch (ContractException error) when (diagnostics is not null) { Report(error, navigation); }
                 }
                 break;
             case "plannerDecision":
                 var decision = document["decision"]!.AsObject();
                 if (decision["condition"] is { } condition) Walk(condition);
-                if (decision["reads"] is JsonArray requested) foreach (var read in requested) CheckRead(read!.AsObject());
-                CheckDecision(decision); break;
+                if (decision["reads"] is JsonArray requested) foreach (var read in requested) Read(read!);
+                try { CheckDecision(decision); }
+                catch (ContractException error) when (diagnostics is not null) { Report(error, decision); }
+                break;
             case "plannerInput":
                 if (Text(document, "basedOnObservationId") != Text(document["observation"]!, "observationId")) throw new ContractException("IdentityMismatch");
                 var sourceNames = new HashSet<string>(StringComparer.Ordinal);
@@ -50,35 +92,31 @@ internal static class ContractSemantics
                 }
                 break;
         }
+        diagnostics?.ThrowIfInvalid();
     }
 
-    private static void Walk(JsonNode node)
+    private static void CheckNode(JsonObject map)
     {
-        if (node is JsonObject map)
+        if (Text(map, "kind") == "assertion")
         {
-            if (Text(map, "kind") == "assertion")
+            CheckAssertion(map);
+            if (Text(map, "operator") == "matches")
             {
-                CheckAssertion(map);
-                if (Text(map, "operator") == "matches")
-                {
-                    // Parse all branches offline. Matching and the effective length
-                    // and timeout limits stay with PreparedAssertion at Run setup.
-                    try { _ = new Regex(map["expected"]!["value"]!.GetValue<string>(), RegexOptions.CultureInvariant); }
-                    catch (RegexParseException) { throw new ContractException("RegexInvalid"); }
-                }
+                // Parse all branches offline. Matching and the effective length
+                // and timeout limits stay with PreparedAssertion at Run setup.
+                try { _ = new Regex(map["expected"]!["value"]!.GetValue<string>(), RegexOptions.CultureInvariant); }
+                catch (RegexParseException) { throw new ContractException("RegexInvalid"); }
             }
-            if (Text(map, "kind") == "targets")
-            {
-                CheckTarget(map["target"]!);
-                bool count = Text(map, "operator").StartsWith("count", StringComparison.Ordinal);
-                if (count != map.ContainsKey("count")) throw new ContractException("ConditionShapeInvalid");
-            }
-            if (Text(map, "kind") == "time" && !map.ContainsKey("withinMilliseconds") && !map.ContainsKey("forMilliseconds"))
-                throw new ContractException("ConditionShapeInvalid");
-            if (map.ContainsKey("region")) CheckRead(map);
-            foreach (var pair in map) if (pair.Value is not null) Walk(pair.Value);
         }
-        else if (node is JsonArray list) foreach (var child in list) if (child is not null) Walk(child);
+        if (Text(map, "kind") == "targets")
+        {
+            CheckTarget(map["target"]!);
+            bool count = Text(map, "operator").StartsWith("count", StringComparison.Ordinal);
+            if (count != map.ContainsKey("count")) throw new ContractException("ConditionShapeInvalid");
+        }
+        if (Text(map, "kind") == "time" && !map.ContainsKey("withinMilliseconds") && !map.ContainsKey("forMilliseconds"))
+            throw new ContractException("ConditionShapeInvalid");
+        if (map.ContainsKey("region")) CheckRead(map);
     }
 
     private static void CheckTarget(JsonNode target)

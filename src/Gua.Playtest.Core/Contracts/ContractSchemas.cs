@@ -5,7 +5,7 @@ using Json.Schema;
 namespace Gua.Playtest.Core.Contracts;
 
 /// <summary>Pinned offline schemas with serialized access to the evaluator's mutable caches.</summary>
-public static class ContractSchemas
+public static partial class ContractSchemas
 {
     private static readonly Assembly Assembly = typeof(ContractSchemas).Assembly;
     private const string Prefix = "Gua.Playtest.Schemas.";
@@ -31,29 +31,42 @@ public static class ContractSchemas
         return reader.ReadToEnd();
     }
 
-    internal static void ValidateDocument(JsonObject document)
+    internal static void ValidateDocument(JsonObject document, DiagnosticCollector? diagnostics = null)
     {
         var kind = document["kind"]?.GetValueKind() == System.Text.Json.JsonValueKind.String ? document["kind"]!.GetValue<string>() : "";
-        if (!KindNames.TryGetValue(kind, out var name)) throw new ContractException("SchemaInvalid");
-        WireIntegers.NormalizeControls(document);
-        Validate(name + ".schema.json", Assertions.ValueReader.SchemaDocument(document));
+        if (!KindNames.TryGetValue(kind, out var name))
+        {
+            if (document.ContainsKey("kind")) diagnostics?.Add("InvalidChoice", "/kind", KindNames.Keys.ToArray());
+            else diagnostics?.Add("RequiredProperty", "/kind", ["kind"], Json.Pointer.JsonPointer.Empty);
+            throw new ContractException("SchemaInvalid");
+        }
+        WireIntegers.NormalizeControls(document, diagnostics);
+        var structural = Assertions.ValueReader.SchemaDocument(document, diagnostics);
+        diagnostics?.ThrowIfInvalid();
+        Validate(name + ".schema.json", structural, diagnostics);
     }
 
-    internal static void ValidateRecording(JsonObject recording)
+    internal static void ValidateRecording(JsonObject recording, DiagnosticCollector? diagnostics = null)
     {
-        Validate("recording.schema.json", recording);
+        Validate("recording.schema.json", recording, diagnostics);
         // Recording integers have no Playtest Value range limit. Check their
         // lexemes independently of the schema evaluator's decimal precision.
-        WireIntegers.Parts(recording["schemaVersion"]!.ToJsonString());
+        void Check(JsonNode number)
+        {
+            try { WireIntegers.Parts(number.ToJsonString()); }
+            catch (ContractException e) when (diagnostics is not null) { diagnostics.Capture(e, number); }
+        }
+        Check(recording["schemaVersion"]!);
         string[] names = ["requestId", "eventId", "relativeMilliseconds", "preRevision", "postRevision", "scrollUnit", "modifiers"];
         foreach (var step in recording["steps"]!.AsArray())
             foreach (var field in names)
-                if (step![field] is { } number) WireIntegers.Parts(number.ToJsonString());
+                if (step![field] is { } number) Check(number);
+        diagnostics?.ThrowIfInvalid();
     }
 
-    internal static void Validate(string schemaName, JsonNode document)
+    internal static void Validate(string schemaName, JsonNode document, DiagnosticCollector? diagnostics = null)
     {
-        lock (EvaluationGate) Evaluate(Schemas[schemaName], document);
+        lock (EvaluationGate) Evaluate(Schemas[schemaName], document, diagnostics);
     }
 
     internal static void ValidateCondition(JsonObject condition)
@@ -65,12 +78,18 @@ public static class ContractSchemas
         }
     }
 
-    private static void Evaluate(JsonSchema root, JsonNode document)
+    private static void Evaluate(JsonSchema root, JsonNode document, DiagnosticCollector? diagnostics = null)
     {
         var options = new EvaluationOptions { RequireFormatValidation = true };
         options.SchemaRegistry.Fetch = _ => throw new ContractException("SchemaReferenceMissing");
         foreach (var schema in Schemas.Values) options.SchemaRegistry.Register(schema);
-        if (!root.Evaluate(document, options).IsValid) throw new ContractException("SchemaInvalid");
+        if (root.Evaluate(document, options).IsValid) return;
+        if (diagnostics is not null)
+        {
+            options.OutputFormat = OutputFormat.Hierarchical;
+            new SchemaDiagnostics(document, diagnostics).Visit(root.Evaluate(document, options));
+        }
+        throw new ContractException("SchemaInvalid");
     }
 
     private static IReadOnlyDictionary<string, JsonSchema> Load()

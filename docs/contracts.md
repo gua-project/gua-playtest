@@ -107,6 +107,8 @@ The API accepts an explicit file and explicit allowed roots. A relative entry ar
 
 Static validation proves structure, bounded decoding, finite values, fixed-reference hashes, declared kinds and cross-file identity consistency. It distinguishes successful form validation from unverified runtime capabilities, fixture availability, credential supply, provider support, observation schema, permissions, clock guarantees and Goal scoring. Success never indicates runtime Passed.
 
+`StaticContractValidator.DiagnoseFileAsync` returns the same validation result as the existing adapter plus [version 1 diagnostics](authoring.md). Positions come from the admitted bytes. Lines and UTF-16 columns are one-based, end exclusive. The CLI exports local editor copies using `ContractSchemas.ReadEditorSchemas()`. Rewriting schema references for editors leaves the pinned resources, document fields, numeric checks and fixed-reference rules unchanged.
+
 ## Dashboard registration and matching
 
 The explicit scenarioRegistry file is the population; no discovery from Run directories or parent files occurs. It lists unique stable scenarioId, definitionVersion, and hash-pinned Scenario file; both ID and definitionVersion must agree with the referenced Scenario. Names and paths are not identity. Content changes require a new hash even when a definitionVersion was mistakenly kept. The registry file may be updated explicitly outside the read-only dashboard.
