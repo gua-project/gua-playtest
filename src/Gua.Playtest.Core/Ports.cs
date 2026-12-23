@@ -27,6 +27,7 @@ public interface IHostSession : IAsyncDisposable
 public enum ValidationStatus { Valid, Invalid, Unavailable, Interrupted }
 public sealed record ValidationResult(ValidationStatus Status, string Code)
 {
+    public string? Pointer { get; init; }
     public int ExitCode => Status switch
     {
         ValidationStatus.Valid => 0,

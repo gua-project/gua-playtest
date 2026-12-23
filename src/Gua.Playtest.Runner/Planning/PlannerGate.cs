@@ -14,6 +14,7 @@ public sealed class PlannerGate
     private readonly IClock clock;
     private readonly IPlannerAuthority authority;
     private readonly string runId, objective;
+    private readonly PlannerCheckpoint[]? checkpoints;
     private readonly ResourceLimits limits;
     private sealed class RunPlannerState
     {
@@ -28,9 +29,14 @@ public sealed class PlannerGate
 
     public PlannerGate(RunSession run, IClock realClock, IPlannerAuthority authority,
         string runId, string publicObjective, ResourceLimits effectiveLimits)
+        : this(run, realClock, authority, runId, publicObjective, effectiveLimits, null) { }
+
+    public PlannerGate(RunSession run, IClock realClock, IPlannerAuthority authority,
+        string runId, string publicObjective, ResourceLimits effectiveLimits, PlannerCheckpoint[]? publicCheckpoints)
     {
         this.run = run; clock = run.AuthoritativeRealClock; this.authority = authority; this.runId = runId;
         objective = publicObjective; limits = effectiveLimits;
+        checkpoints = publicCheckpoints?.ToArray();
         // Do not advertise ceilings greater or different from the execution owner's actual limits.
         if (limits.MaxActions != run.Limits.MaxActions || limits.MaxDecisions != run.Limits.MaxDecisions ||
             limits.MaxDurationMilliseconds != run.Limits.MaxDuration.TotalMilliseconds ||
@@ -67,7 +73,8 @@ public sealed class PlannerGate
         };
         var input = new PlannerInputDocument(runId, requestId, basis.ObservationId, objective, limits,
             remaining, basis.Observation, basis.ActionDefinitions, shared.Feedback.Select(x => new JsonObject
-            { ["code"] = x.Code.ToString(), ["relatedDecisionRequestId"] = x.DecisionRequestId }).ToArray());
+            { ["code"] = x.Code.ToString(), ["relatedDecisionRequestId"] = x.DecisionRequestId }).ToArray())
+            { Checkpoints = checkpoints };
         if (!PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(input)), "plannerInput").IsValid)
             throw new ArgumentException("ProjectedPlannerInputInvalid");
         var permit = run.RequestPlanner(recovering);

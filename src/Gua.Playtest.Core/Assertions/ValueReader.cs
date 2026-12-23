@@ -67,6 +67,7 @@ internal static class ValueReader
                     Condition(goal["success"]);
                     Condition(goal["failure"]);
                 }
+                ScenarioFields.VisitConditions(result, Condition);
                 break;
             case "replayPlan":
                 Condition(result["initial"]);

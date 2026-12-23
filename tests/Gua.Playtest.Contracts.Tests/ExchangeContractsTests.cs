@@ -171,6 +171,30 @@ public sealed class ExchangeContractsTests
     }
 
     [Fact]
+    public async Task PlannerCheckpointWireAllowsOnlyUniquePublicIdsAndLabels()
+    {
+        var input = await PlannerInput();
+        PlannerExchangeResult Exchange() => PlannerExchange.Validate(System.Text.Encoding.UTF8.GetBytes(input.ToJsonString()), "plannerInput");
+        var label = new JsonObject { ["id"] = "chest-C", ["name"] = "宝箱Cを回収" };
+        var checkpoints = new JsonArray(label);
+        input["checkpoints"] = checkpoints;
+        var parsed = Assert.IsType<PlannerInputDocument>(Exchange().Document);
+        Assert.Equal(new PlannerCheckpoint("chest-C", "宝箱Cを回収"), Assert.Single(parsed.Checkpoints!));
+        foreach (string extra in new[] { "description", "condition", "useForStagnation", "exposeToPlanner", "beforeStep" })
+        {
+            label[extra] = "PRIVATE";
+            Assert.False(Exchange().IsValid);
+            label.Remove(extra);
+        }
+        checkpoints.Add(label.DeepClone());
+        Assert.Equal("DuplicateCheckpointId", Exchange().Code);
+        checkpoints.Clear();
+        Assert.False(Exchange().IsValid);
+        input.Remove("checkpoints");
+        Assert.Null(Assert.IsType<PlannerInputDocument>(Exchange().Document).Checkpoints);
+    }
+
+    [Fact]
     public async Task PlannerInputKeepsIndependentSourcesCompletenessAndValueType()
     {
         using var scope = new Scope();

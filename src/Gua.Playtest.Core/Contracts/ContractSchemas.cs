@@ -36,7 +36,15 @@ public static class ContractSchemas
         var kind = document["kind"]?.GetValueKind() == System.Text.Json.JsonValueKind.String ? document["kind"]!.GetValue<string>() : "";
         if (!KindNames.TryGetValue(kind, out var name)) throw new ContractException("SchemaInvalid");
         WireIntegers.NormalizeControls(document);
-        Validate(name + ".schema.json", Assertions.ValueReader.SchemaDocument(document));
+        if (kind is "scenario" or "plannerInput") ScenarioFields.Validate(document, kind == "plannerInput");
+        var structural = Assertions.ValueReader.SchemaDocument(document);
+        try { Validate(name + ".schema.json", structural); }
+        catch (ContractException error) when (kind == "scenario" && error.Code == "SchemaInvalid")
+        {
+            // Only pay for individual schema evaluations on malformed documents.
+            ScenarioFields.VisitConditions(structural, ValidateCondition);
+            throw;
+        }
     }
 
     internal static void ValidateRecording(JsonObject recording)

@@ -87,6 +87,69 @@ public sealed class ExploreTests
         Assert.Equal(ExplorePhase.Exploring, tracker.Phase);
     }
     [Fact]
+    public void ScenarioCheckpointStagnationUsesOnlyOptedInDefinitionsRegardlessOfVisibility()
+    {
+        var condition = new JsonObject
+        {
+            ["kind"] = "assertion", ["read"] = Read("bool"), ["quantifier"] = "one", ["operator"] = "equals",
+            ["expected"] = new JsonObject { ["type"] = "bool", ["value"] = true }
+        };
+        var scenario = new ScenarioDocument("test", "v1", "Test", new("Explore", null, null), new(5000, 10, null), null)
+        {
+            Checkpoints = [
+                new("private", "Review only", condition),
+                new("public", "Hint", condition, ExposeToPlanner: true),
+                new("milestone", "Hidden progress", condition, UseForStagnation: true)
+            ]
+        };
+        var definitions = ProgressDefinitions.FromScenarioCheckpoints(scenario, new(100, 1024));
+        Assert.Equal("milestone", Assert.Single(definitions.Milestones).Id);
+        Assert.Equal("public", Assert.Single(scenario.GetPlannerCheckpoints()!).Id);
+        var clock = new Clock();
+        var tracker = new ProgressTracker(definitions, Limits(), clock, Progress(clock, milestone: false));
+        Assert.True(tracker.ObserveBoundary(Progress(clock, milestone: true), Action()).Improved);
+        Assert.False(tracker.ObserveBoundary(Progress(clock, milestone: true), Action()).Improved);
+        Assert.Null(scenario.Goal.Success);
+    }
+
+    [Theory]
+    [InlineData("ABC")]
+    [InlineData("CAB")]
+    [InlineData("BCA")]
+    public async Task TreasureGoalRequiresCollectionAndReturnInAnyOrder(string order)
+    {
+        string root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../fixtures/contracts"));
+        var report = await new StaticContractValidator([root]).ValidateFileAsync(Path.Combine(root, "treasure.yaml"));
+        var scenario = Assert.IsType<ScenarioDocument>(report.Document);
+        var clock = new Clock();
+        var goal = PreparedCondition.Create(scenario.Goal.Success!, new(100, 1024)).Start(clock);
+        var points = scenario.Checkpoints!.ToDictionary(p => p.Id,
+            p => PreparedCondition.Create(p.Condition, new(100, 1024)).Start(clock));
+        static ConditionLeafObservation Leaf(string json) => new("world", true, [new("world-1", json)]);
+        ConditionLeafObservation Collected(string ids) => Leaf(System.Text.Json.JsonSerializer.Serialize(
+            new { type = "set", elementType = "string", value = ids.Select(c => c.ToString()) }));
+        TruthValue Goal(string ids, string location) => goal.Evaluate(new(new Dictionary<string, ConditionLeafObservation>
+        {
+            ["$/conditions/0"] = Collected(ids),
+            ["$/conditions/1"] = Leaf(System.Text.Json.JsonSerializer.Serialize(new { type = "string", value = location }))
+        })).Evaluation.Truth;
+        for (int i = 1; i <= order.Length; i++)
+        {
+            var ids = order[..i];
+            foreach (char chest in order)
+            {
+                var unit = new ConditionObservationUnit([KeyValuePair.Create("$", Collected(ids))]);
+                Assert.Equal(ids.Contains(chest) ? TruthValue.True : TruthValue.False,
+                    points["chest-" + chest].Evaluate(unit).Evaluation.Truth);
+            }
+            Assert.Equal(TruthValue.False, Goal(ids, "forest"));
+        }
+        // Previous True readings cannot turn an incomplete current set into proof of collection.
+        Assert.Equal(TruthValue.False, Goal(order[..2], "village"));
+        Assert.Equal(TruthValue.True, Goal(order, "village"));
+    }
+
+    [Fact]
     public void MilestoneCountsOnlyFirstProvenRuntimeReachAndNeverInitialTrue()
     {
         var clock = new Clock(); var definitions = new ProgressDefinitions([new("milestone", Condition())], []);

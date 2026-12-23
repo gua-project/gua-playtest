@@ -20,6 +20,18 @@
     "expected": "Valid"
   },
   {
+    "file": "treasure.json",
+    "expected": "Valid"
+  },
+  {
+    "file": "treasure.yaml",
+    "expected": "Valid"
+  },
+  {
+    "file": "duplicate-checkpoint.json",
+    "expected": "DuplicateCheckpointId"
+  },
+  {
     "file": "unknown-goal-field.json",
     "expected": "SchemaInvalid"
   },

@@ -25,6 +25,47 @@ public sealed class CliEntryTests
     private static DirectoryInfo PrivateRoot() => Directory.CreateDirectory(Path.Combine(Repository, "TestResults", "cli-private-" + Guid.NewGuid().ToString("N")));
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScenarioCheckpointValidateReportsTheItemAndReasonWithoutEchoingInput(bool json)
+    {
+        var root = PrivateRoot();
+        try
+        {
+            foreach (var (file, code, pointer) in new[]
+            {
+                ("duplicate-checkpoint.json", "DuplicateCheckpointId", "/checkpoints/1/id"),
+                ("treasure.yaml", "TypeMismatch", "/checkpoints/2/condition")
+            })
+            {
+                var path = Path.Combine(root.FullName, "PRIVATE_PATH" + Path.GetExtension(file));
+                var text = await File.ReadAllTextAsync(Fixture(file));
+                text = text.Replace("chest-A", "PRIVATE_ID", StringComparison.Ordinal)
+                    .Replace("type: string, value: C", "type: bool, value: true", StringComparison.Ordinal);
+                await File.WriteAllTextAsync(path, text);
+                using var stdout = new StringWriter();
+                using var stderr = new StringWriter();
+                string[] args = ["validate", "--allow-root", root.FullName, path];
+                Assert.Equal(2, await CliApplication.ExecuteAsync(json ? ["--json", .. args] : args, stdout, stderr));
+                Assert.DoesNotContain("PRIVATE", stdout.ToString() + stderr);
+                Assert.DoesNotContain(root.FullName, stdout.ToString() + stderr);
+                Assert.Contains(code, stderr.ToString());
+                if (json)
+                {
+                    using var response = JsonDocument.Parse(stdout.ToString());
+                    Assert.Equal("Invalid", response.RootElement.GetProperty("status").GetString());
+                    Assert.Equal(code, response.RootElement.GetProperty("code").GetString());
+                    var details = response.RootElement.GetProperty("details");
+                    Assert.Equal(pointer, details.GetProperty("pointer").GetString());
+                    Assert.False(string.IsNullOrWhiteSpace(details.GetProperty("message").GetString()));
+                }
+                else Assert.Contains(pointer, stderr.ToString());
+            }
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task InterruptedPlanValidationPreservesExitFourBeforePublication(bool create)

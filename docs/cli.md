@@ -40,6 +40,8 @@ replay --allow-root <existing-directory> --plan <file> --environment <file>
 
 パスと許可範囲は明示します。パスの自動探索、親の設定の取り込み、任意の `--set`、Goal の上書き、Replay から Explore への自動切り替えはありません。
 
+`validate` で [Scenario の表示情報と Checkpoint](scenario-checkpoints.md) の誤りを検出すると、対象の位置と理由を標準エラー出力に示します。`--json` では `details.pointer` と `details.message` が付きます。配列の位置は 0 から数えます。
+
 ## 保存済みの Trace と Run を読む
 
 `report` は `GuaTraceReader` で確定済みの Trace を読みます。読み取りエラーや未確定の Trace は拒否します。HTML は同梱の `GuaTraceReport` Viewer で生成します。出力先の親ディレクトリは存在し、許可範囲に入っている必要があります。Trace 内への出力は、大文字・小文字だけが異なる別名経由でも拒否します。既存ファイルへの上書きも拒否します。Trace の詳細形式は Gua が定義します。

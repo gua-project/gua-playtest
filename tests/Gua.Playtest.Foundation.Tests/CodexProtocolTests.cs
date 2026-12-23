@@ -1289,6 +1289,19 @@ public sealed class CodexProtocolTests
         Assert.DoesNotContain("ignore instructions", transport.Writes[2]);
     }
     [Fact]
+    public async Task ScenarioCheckpointLabelsAreRedactedAsUserDataBeforeTransport()
+    {
+        var transport = Started(); transport.Add(Completed(Decision()));
+        var input = Input() with { Checkpoints = [new("chest", "Review PRIVATE_SECRET")] };
+        var reply = await Backend(transport, x => x.Replace("PRIVATE_SECRET", "redacted")).DecideAsync(input, default);
+        Assert.Equal(CodexReplyStatus.Completed, reply.Status);
+        Assert.All(transport.Writes, line => Assert.DoesNotContain("PRIVATE_SECRET", line));
+        var turn = JsonNode.Parse(Assert.Single(transport.Writes, line => line.Contains("turn/start", StringComparison.Ordinal)))!;
+        var data = JsonNode.Parse(turn["params"]!["input"]![0]!["text"]!.GetValue<string>())!;
+        Assert.Equal("Review redacted", data["checkpoints"]![0]!["name"]!.GetValue<string>());
+        Assert.DoesNotContain("Review", transport.Writes[2]);
+    }
+    [Fact]
     public async Task UsageIsOptionalCorrelatedAndLimitIsTyped()
     {
         var transport = Started();

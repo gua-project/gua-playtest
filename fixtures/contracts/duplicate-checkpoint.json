@@ -1,0 +1,91 @@
+{
+  "kind": "scenario",
+  "schemaVersion": 1,
+  "scenarioId": "shop.purchase",
+  "definitionVersion": "v1",
+  "name": "Purchase one item",
+  "goal": {
+    "objective": "Purchase one item through the exposed UI.",
+    "success": {
+      "kind": "assertion",
+      "read": {
+        "target": {
+          "source": "ui",
+          "selector": {
+            "role": {
+              "value": "checkbox"
+            }
+          }
+        },
+        "region": "standard",
+        "field": "state.checked",
+        "valueType": {
+          "type": "bool"
+        }
+      },
+      "quantifier": "one",
+      "operator": "equals",
+      "expected": {
+        "type": "bool",
+        "value": true
+      }
+    }
+  },
+  "constraints": {
+    "maxDurationMilliseconds": 30000,
+    "maxActions": 50
+  },
+  "checkpoints": [
+    {
+      "id": "chest-A",
+      "name": "宝箱Aを回収",
+      "description": "森の宝箱",
+      "exposeToPlanner": false,
+      "condition": {
+        "kind": "assertion",
+        "read": {
+          "target": {
+            "source": "world"
+          },
+          "region": "property",
+          "name": "collectedChestIds",
+          "valueType": {
+            "type": "set",
+            "elementType": "string"
+          }
+        },
+        "quantifier": "one",
+        "operator": "contains",
+        "expected": {
+          "type": "string",
+          "value": "A"
+        }
+      }
+    },
+    {
+      "id": "chest-A",
+      "name": "宝箱Bを回収",
+      "useForStagnation": true,
+      "condition": {
+        "kind": "assertion",
+        "read": {
+          "target": {
+            "source": "world"
+          },
+          "region": "property",
+          "name": "collectedChestIds",
+          "valueType": {
+            "type": "set",
+            "elementType": "string"
+          }
+        },
+        "quantifier": "one",
+        "operator": "contains",
+        "expected": {
+          "type": "string",
+          "value": "B"
+        }
+      }
+    }
+  ]
+}

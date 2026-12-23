@@ -1,0 +1,143 @@
+{
+  "kind": "scenario",
+  "schemaVersion": 1,
+  "scenarioId": "treasure.return",
+  "definitionVersion": "v1",
+  "name": "宝箱回収テスト",
+  "description": "回収順は自由。\n村に戻った時点で確認する。",
+  "goal": {
+    "name": "全て回収して村に帰還",
+    "description": "途中で中身を使っても、回収した事実は残る。",
+    "objective": "周囲を探索し、村へ戻ってください。",
+    "success": {
+      "kind": "all",
+      "conditions": [
+        {
+          "kind": "assertion",
+          "read": {
+            "target": {
+              "source": "world"
+            },
+            "region": "property",
+            "name": "collectedChestIds",
+            "valueType": {
+              "type": "set",
+              "elementType": "string"
+            }
+          },
+          "quantifier": "one",
+          "operator": "containsAll",
+          "expected": {
+            "type": "set",
+            "elementType": "string",
+            "value": [
+              "A",
+              "B",
+              "C"
+            ]
+          }
+        },
+        {
+          "kind": "assertion",
+          "read": {
+            "target": {
+              "source": "world"
+            },
+            "region": "property",
+            "name": "location",
+            "valueType": {
+              "type": "string"
+            }
+          },
+          "quantifier": "one",
+          "operator": "equals",
+          "expected": {
+            "type": "string",
+            "value": "village"
+          }
+        }
+      ]
+    }
+  },
+  "checkpoints": [
+    {
+      "id": "chest-A",
+      "name": "宝箱Aを回収",
+      "description": "森の宝箱",
+      "exposeToPlanner": false,
+      "condition": {
+        "kind": "assertion",
+        "read": {
+          "target": {
+            "source": "world"
+          },
+          "region": "property",
+          "name": "collectedChestIds",
+          "valueType": {
+            "type": "set",
+            "elementType": "string"
+          }
+        },
+        "quantifier": "one",
+        "operator": "contains",
+        "expected": {
+          "type": "string",
+          "value": "A"
+        }
+      }
+    },
+    {
+      "id": "chest-B",
+      "name": "宝箱Bを回収",
+      "useForStagnation": true,
+      "condition": {
+        "kind": "assertion",
+        "read": {
+          "target": {
+            "source": "world"
+          },
+          "region": "property",
+          "name": "collectedChestIds",
+          "valueType": {
+            "type": "set",
+            "elementType": "string"
+          }
+        },
+        "quantifier": "one",
+        "operator": "contains",
+        "expected": {
+          "type": "string",
+          "value": "B"
+        }
+      }
+    },
+    {
+      "id": "chest-C",
+      "name": "宝箱Cを回収",
+      "condition": {
+        "kind": "assertion",
+        "read": {
+          "target": {
+            "source": "world"
+          },
+          "region": "property",
+          "name": "collectedChestIds",
+          "valueType": {
+            "type": "set",
+            "elementType": "string"
+          }
+        },
+        "quantifier": "one",
+        "operator": "contains",
+        "expected": {
+          "type": "string",
+          "value": "C"
+        }
+      }
+    }
+  ],
+  "constraints": {
+    "maxDurationMilliseconds": 120000,
+    "maxActions": 100
+  }
+}

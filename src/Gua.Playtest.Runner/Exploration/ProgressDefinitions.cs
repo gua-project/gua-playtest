@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Gua.Playtest.Core.Assertions;
+using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Conditions;
 
 namespace Gua.Playtest.Runner.Exploration;
@@ -37,6 +38,12 @@ public sealed class ProgressDefinitions
 {
     public IReadOnlyList<MilestoneDefinition> Milestones { get; }
     public IReadOnlyList<MetricDefinition> Metrics { get; }
+    /// <summary>Private definitions only. The host still owns read authorization and observation coverage.</summary>
+    public static ProgressDefinitions FromScenarioCheckpoints(ScenarioDocument scenario, AssertionOptions options,
+        EnumCatalogSnapshot? catalog = null)
+        => new((scenario.Checkpoints ?? []).Where(point => point.UseForStagnation)
+            .Select(point => new MilestoneDefinition(point.Id, PreparedCondition.Create(point.Condition, options, catalog))), []);
+
     public ProgressDefinitions(IEnumerable<MilestoneDefinition> milestones, IEnumerable<MetricDefinition> metrics)
     {
         var m = milestones.ToArray(); var n = metrics.ToArray();
