@@ -39,7 +39,7 @@ Other transition requests fail with fixed codes. `BeginRunning` uses one real Ru
 | Priority | Reasons in tie-break order | Status |
 | --- | --- | --- |
 | 0 | InvalidContract, ObservationContractViolation | Invalid |
-| 1 | FailureCondition, PreparationTimeout, ActionFailed, ActionUnconfirmed, PlannerTimeout, ExecutionError, PlannerOutputInvalid, PlannerUsageLimit, PlannerConnectionFailure | Failed |
+| 1 | FailureCondition, PreparationTimeout, ActionFailed, ActionUnconfirmed, PlannerTimeout, ExecutionError, PlannerOutputInvalid, PlannerUsageLimit, PlannerConnectionFailure, ReplayTimingViolation | Failed |
 | 2 | Cancelled | Aborted |
 | 3 | MaxDuration | TimedOut |
 | 4 | GoalImpossible, ActionsExhausted, DecisionsExhausted, RecoveryExhausted, WaitExpired, SuccessUnconfirmed, ExplorationFinished | Failed, except ExplorationFinished and no-success budget completion are Unverified |

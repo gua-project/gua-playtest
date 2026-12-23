@@ -200,8 +200,22 @@ public sealed class ReplayPlanRuntimeTests
         await manager.AcceptAsync(plan, trialId, true, true);
         Assert.True(await manager.IsAcceptedAsync(plan));
         if (mode != "full") return;
+        // Environment is an explicit Run input. A different authorized limit
+        // changes its identity but cannot change the approved Scenario or steps.
+        limits["maxSegmentMilliseconds"] = 4000;
+        File.WriteAllText(FileAt("environment.json"), environment.ToJsonString());
         var replay = await Execute(FileAt("replayed"), false);
         Assert.NotEqual(trial.GetProperty("runId").GetString(), replay.GetProperty("runId").GetString());
+        Assert.NotEqual(trial.GetProperty("effectiveEnvironmentSha256").GetString(), replay.GetProperty("effectiveEnvironmentSha256").GetString());
+        foreach (var key in new[] { "scenarioSha256", "recordingSha256", "planSha256" })
+            Assert.Equal(trial.GetProperty(key).GetString(), replay.GetProperty(key).GetString());
+        environment["permissions"]!["actionIds"] = new JsonArray("focus");
+        File.WriteAllText(FileAt("environment.json"), environment.ToJsonString());
+        using var refused = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync([.. Args(FileAt("revoked")), "--allow-candidate"], refused));
+        Assert.Contains("ReplayLaneUnsupported", refused.ToString());
+        Assert.False(File.Exists(FileAt("revoked")));
+        Assert.True(await manager.IsAcceptedAsync(plan));
         model["checkpoints"]![1]!["timeoutMilliseconds"] = 4999;
         File.WriteAllText(plan, model.ToJsonString());
         await Assert.ThrowsAsync<InvalidDataException>(() => manager.IsAcceptedAsync(plan).AsTask());

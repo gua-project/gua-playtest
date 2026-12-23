@@ -19,6 +19,14 @@ process modifying the trusted root or stealing its key. HMAC authenticates local
 host provenance, not publisher approval, permissions or safe actions. Losing the
 key invalidates old receipts.
 
+The [packaged CLI](cli.md#plan-候補の作成と採用) also accepts
+`--from-run <private-run-directory>` instead of `--recording`. It verifies the
+saved summaries, Scenario identity and exact Recording receipt before passing
+the checked file and expected hashes to the standalone handler. A valid
+Recording from a failed Run can be useful input. Neither its outcome nor any
+of its observations supplies a trial, expectation or approval. The source Run
+can be removed after the managed candidate has been created.
+
 The Replay composition opens its Run store and calls `BeginReplayPreparation`
 with the effective host-certified identity before invoking the driver,
 passes that store as `trialStore` to `ReplayDriver.ExecuteAsync` to bind its Run ID,
@@ -62,8 +70,11 @@ plan create --managed-root <root> --allow-root <input-root> --scenario <file> --
 plan accept --managed-root <root> --plan <managed-plan.json> --trial <trial-id> --approve --approve-expectations
 ```
 
-The Replay integration must check `IsAcceptedAsync`; an unaccepted candidate requires
-explicit `--allow-candidate` and must retain all normal host safety limits. Persist
-the trial through the sequence above and return the trial ID for adoption. The
-Plan handler creates candidates or accepts trials; engine execution belongs to
-Replay composition.
+The runtime uses `PlanManager.OpenExisting` and `CheckAcceptanceAsync` to
+compare the retained graph with managed files and verify any existing
+adoption. A missing key cannot be regenerated during Replay or acceptance.
+A new candidate without a marker requires `--allow-candidate`. This permission
+cannot override a damaged or stale marker or relax execution limits. Create
+a fresh candidate after changing an already adopted Plan. Trial progress
+must match the current Recording length and checkpoint count exactly. See
+[the complete CLI sequence](replay-runtime.md#trial-and-adoption).

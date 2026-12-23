@@ -11,8 +11,9 @@
 | Windows でゲームを起動して観測したい | [observe-run](observation-runtime.md) |
 | 指定した UI を最大１回クリックしたい | [click-run](single-ui-runtime.md) |
 | Player の公開 UI を台本型 Planner で操作したい | [scripted-explore-run](scripted-explore-runtime.md) |
-| 保存した固定１クリック Plan を Windows で試したい | [replay-run](replay-runtime.md) |
+| 初期条件と検証点を含む UI 操作列を再生したい | [replay / replay-run](replay-runtime.md) |
 | Player の Recording を候補・試行・明示採用・別 Run での再生に使いたい | [Player Recording からの再生手順](scripted-explore-replay.md) |
+| Replay と Plan 採用で何を検証したか調べたい | [要件別の試験と証拠の範囲](replay-plan-evidence.md) |
 | Scenario、Environment、Plan、結果の形式を確かめたい | [文書契約](contracts.md)、[スキーマ](schemas/) |
 | 値の比較、複数対象、時間条件を調べたい | [Assertion](assertions.md)、[Condition](conditions.md) |
 | 起動、接続、開始状態、プロセスの所有権を調べたい | [実行の準備](preparation.md) |

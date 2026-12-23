@@ -15,12 +15,12 @@
 | `device add` / `device update` / `deploy-ios` / `runtime-network` | [端末登録と LAN 接続](#開発用-runtime-の-lan-観測) | 登録には認証済みゲームのビルド照合が必要です。 |
 | `dashboard` | なし | 保存済み Run の一覧をローカルで表示します。 |
 | `plan create` / `plan accept` | なし | Plan 候補を作り、保存された試行の証拠に基づいて明示採用します。 |
-| `explore` / `replay` | なし。入力の検証と上限の解決まで | 有効な入力でも終了 2 の `ProductionRuntimeUnavailable` を返します。 |
+| `explore` / 接続先指定のない `replay` | なし。入力の検証と上限の解決まで | 有効な入力でも終了 2 の `ProductionRuntimeUnavailable` を返します。 |
 | [`observe-run`](observation-runtime.md) | Windows でゲームを起動・接続し、観測のみ | 実行ファイルと接続先の所有権を確かめ、Scenario を評価します。 |
 | [`click-run`](single-ui-runtime.md) | Windows で明示した UI を最大１回クリック | 開始時に Goal が成立していればクリックを省きます。クリックした場合は操作の完了と Goal の成立を別々に確かめます。 |
 | [`fixed-click-run`](guild-herb.md) | Windows で Player の UI を指定順にクリック | 薬草依頼サンプルはゲームの依頼状態と所持金を照合します。 |
 | [`scripted-explore-run`](scripted-explore-runtime.md) | Windows で Player に接続し、台本型 Planner で明示した UI を最大１回クリック | 外部モデルや任意のスクリプトを使いません。開始時に Goal が成立していれば、提案もクリックも行いません。 |
-| [`replay-run`](replay-runtime.md) | Windows で保存した固定１クリック Plan を再生 | `conditionSynchronized` に対応します。採用前の候補を試すには `--allow-candidate` が必要です。 |
+| [`replay-run` / 接続先を指定した `replay`](replay-runtime.md) | 管理された Plan の UI 操作列を再生 | `conditionSynchronized` に対応します。採用前の候補を試すには `--allow-candidate` が必要です。 |
 
 ## 引数
 
@@ -31,7 +31,7 @@ validate --allow-root <existing-directory> <json-or-yaml-file>
 validate --gua-schema <packaged-schema-name> <json-file>
 doctor --native
 dashboard --registry <file> --artifact-root <existing-directory> --allow-root <existing-directory> --port <1024..65535>
-plan create --managed-root <private-root> --allow-root <input-root> --scenario <file> --recording <file> --timing <recorded|conditionSynchronized>
+plan create --managed-root <private-root> --allow-root <input-root> --scenario <file> (--recording <file> | --from-run <run-directory>) --timing <recorded|conditionSynchronized>
 plan accept --managed-root <private-root> --plan <managed-plan.json> --trial <trial-id> --approve --approve-expectations
 report --allow-root <existing-directory> --trace <saved-trace-directory> [--output <new-html>]
 explore --allow-root <existing-directory> --scenario <file> --environment <file>
@@ -55,6 +55,8 @@ replay --allow-root <existing-directory> --plan <file> --environment <file>
 
 ## Plan 候補の作成と採用
 
+`--from-run` には保存済みの非公開 Run ディレクトリ（Explore の `details.artifactDirectory`）を指定します。`--scenario` にはその Run の元の Scenario が必要です。１つの `--allow-root` 内で、Run の ID・保存結果、Scenario の ID・定義版・元バイト列の SHA-256、保存済みの `recording/recording.json` のパス・長さ・SHA-256 を照合します。`--managed-root` は元の Run の外に置きます。手元の公式 Recording を直接取り込む `--recording` との併用はできません。どちらも観測値や探索結果から期待値を生成しません。
+
 候補には検証済みの Scenario と Recording の元バイト列をハッシュとともに保持します。採用には２つの承認フラグと、`ReplayDriver` と保存処理を通じて AI なしで最後まで実行した試行が必要です。偽造・古い証拠、未完了や `onGoal` の試行は拒否します。証拠 JSON だけでは採用できません。詳しくは [Plan の採用契約](plan-adoption.md) を参照してください。
 
 秘密情報を参照する場合は、どちらの Plan コマンドでも `--secret-env <secretKey>=<environment-variable-name>` を必要な数だけ指定できます。
@@ -65,6 +67,8 @@ replay --allow-root <existing-directory> --plan <file> --environment <file>
 - テキストでも JSON でも、診断コードや候補のパスを含む応答全体を公開前に検査します。別の指定が欠けている場合や中断・ポリシー構築の失敗時にも、解決済みの値を保護します。秘密と衝突する診断は出しません。通常のフィールド名から漏れる場合は内容を含まない JSON を返します。どの JSON 値でも漏れる場合は出力せず、候補や採用結果も公開しません。
 
 ## `explore` と `replay` が決める上限
+
+ここでの上限指定はオフラインの入力検証用です。`--executable` または `--network-profile` を明示した `replay` は `replay-run` と同じ引数と事前検査を使い、Scenario と Environment の両方が許す範囲で実行します。実行用コマンドに以下の上限変更や操作除外のオプションを渡すと拒否します。
 
 両コマンドは複数の `--allow-root`、正の `--max-actions` と `--max-duration-ms`、複数の `--deny-action` を受け付けます。元の入力のバイト列とハッシュを保持し、Scenario、Environment、CLI の上限をそれぞれ示します。その最小値を適用するので、大きい値を CLI に渡しても既存の上限は上がりません。他の上限は Environment の明示値を使います。操作 ID は Scenario と Environment の両方が許すものに絞り、最後に `--deny-action` の指定を除きます。この計算では接続先の許可や実行時の識別情報を確認せず、認証情報も解決しません。
 
@@ -297,7 +301,7 @@ replay-run --network-profile <local.json> --managed-root <plans> --plan <candida
 
 Replay 前にゲームを承認済みの初期状態へ戻す。`observe-run` でも同じプロファイルを利用できる。
 Scenario・Plan・入力権限の制限、Run 結果と Trace の保存規則は各コマンドと共通。
-開発端末への自動インストール、Android、一般操作列の Replay はこの CLI の対象外。
+開発端末への自動インストール、Android、生入力や座標へのフォールバックを含む Replay はこの CLI の対象外。
 
 ## プレイテストパイプライン
 
