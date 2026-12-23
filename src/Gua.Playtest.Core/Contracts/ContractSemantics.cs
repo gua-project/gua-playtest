@@ -5,16 +5,60 @@ namespace Gua.Playtest.Core.Contracts;
 
 internal static class ContractSemantics
 {
-    public static void Validate(JsonObject document)
+    public static void Validate(JsonObject document, DiagnosticCollector? diagnostics = null)
     {
+        // Only collect errors in independent, schema-checked subtrees. The first
+        // failure still prevents all reference access and model construction.
+        void Report(ContractException error, JsonNode node)
+        {
+            if (error.Code == "TypeMismatch" && node["read"] is JsonObject read)
+            {
+                // CheckAssertion runs before the nested read. Keep its verdict,
+                // but do not blame an operand derived from an invalid read.
+                diagnostics!.Remember(error);
+                if (!Read(read)) return;
+                var supported = SupportsOperator(Text(node, "operator"), Text(read["valueType"]!, "type"));
+                diagnostics.Capture(error, node[supported ? "expected" : "operator"] ?? node);
+                return;
+            }
+            var target = error.Code switch
+            {
+                "RegexInvalid" => node["expected"]?["value"],
+                "UnknownStandardField" => node["field"],
+                "TypeMismatch" when node["region"] is not null => node["valueType"],
+                "IntegerRange" => node["target"]?["selector"]?["limit"],
+                _ => null
+            };
+            diagnostics!.Capture(error, target ?? node);
+        }
+
+        void Walk(JsonNode node)
+        {
+            if (node is JsonObject map)
+            {
+                try { CheckNode(map); }
+                catch (ContractException error) when (diagnostics is not null) { Report(error, map); }
+                foreach (var pair in map) if (pair.Value is not null) Walk(pair.Value);
+            }
+            else if (node is JsonArray list) foreach (var child in list) if (child is not null) Walk(child);
+        }
+
+        bool Read(JsonNode read)
+        {
+            try { CheckRead(read.AsObject()); return true; }
+            catch (ContractException error) when (diagnostics is not null) { Report(error, read); return false; }
+        }
+
+        void Reject(string code, JsonNode location) => DiagnosticCollector.Reject(diagnostics, code, location);
+
         foreach (var field in new[] { "setup", "initial" }) if (document[field] is { } condition) Walk(condition);
         if (document["goal"] is JsonObject goal)
             foreach (var field in new[] { "success", "failure" }) if (goal[field] is { } condition) Walk(condition);
-        if (document["permissions"]?["reads"] is JsonArray reads) foreach (var read in reads) CheckRead(read!.AsObject());
+        if (document["permissions"]?["reads"] is JsonArray reads) foreach (var read in reads) Read(read!);
         switch (Text(document, "kind"))
         {
             case "scenario":
-                ScenarioFields.VisitConditions(document, Walk);
+                ScenarioFields.VisitConditions(document, Walk, diagnostics);
                 break;
             case "replayPlan":
                 foreach (var checkpoint in document["checkpoints"]!.AsArray()) Walk(checkpoint!["condition"]!);
@@ -23,66 +67,82 @@ internal static class ContractSemantics
                 if (!Uri.TryCreate(Text(document["connection"]!, "endpoint"), UriKind.Absolute, out var endpoint)
                     || endpoint.Scheme is not ("ws" or "wss") || string.IsNullOrEmpty(endpoint.Host)
                     || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0)
-                    throw new ContractException("EndpointInvalid");
+                    Reject("EndpointInvalid", document["connection"]!["endpoint"]!);
                 if (document["navigation"] is { } navigation)
                 {
                     var p = System.Text.Json.JsonSerializer.Deserialize<NavigationProfile>(navigation, ContractJson.Options)!;
-                    NavigationProfileValidation.ValidateSemantics(p);
+                    NavigationProfileValidation.ValidateSemantics(p, diagnostics);
                     if (Text(document["fixture"] ?? new JsonObject(), "fixtureId") != p.Preparation.FixtureId)
-                        throw new ContractException("NavigationFixtureMismatch");
+                        Reject("NavigationFixtureMismatch", navigation["preparation"]!["fixtureId"]!);
                 }
                 break;
             case "plannerDecision":
                 var decision = document["decision"]!.AsObject();
                 if (decision["condition"] is { } condition) Walk(condition);
-                if (decision["reads"] is JsonArray requested) foreach (var read in requested) CheckRead(read!.AsObject());
-                CheckDecision(decision); break;
+                if (decision["reads"] is JsonArray requested) foreach (var read in requested) Read(read!);
+                try { CheckDecision(decision, diagnostics); }
+                catch (ContractException error) when (diagnostics is not null) { Report(error, decision); }
+                break;
             case "plannerInput":
-                if (Text(document, "basedOnObservationId") != Text(document["observation"]!, "observationId")) throw new ContractException("IdentityMismatch");
+                var observation = document["observation"]!;
+                if (Text(document, "basedOnObservationId") != Text(observation, "observationId"))
+                    Reject("IdentityMismatch", document["basedOnObservationId"]!);
                 var sourceNames = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var source in document["observation"]!["sources"]!.AsArray())
-                    if (!sourceNames.Add(Text(source!, "source"))) throw new ContractException("ObservationShapeInvalid");
-                foreach (var read in document["observation"]!["reads"]!.AsArray())
+                foreach (var source in observation["sources"]!.AsArray())
+                    if (!sourceNames.Add(Text(source!, "source"))) Reject("ObservationShapeInvalid", source!["source"]!);
+                foreach (var entry in observation["reads"]!.AsArray())
                 {
-                    CheckRead(read!["read"]!.AsObject());
-                    if (!sourceNames.Contains(Text(read["read"]!["target"]!, "source"))) throw new ContractException("ObservationShapeInvalid");
-                    if ((Text(read!, "status") == "available") != (read!["value"] is not null)) throw new ContractException("ObservationShapeInvalid");
-                    if (document["observation"]!["complete"]!.GetValue<bool>() && Text(read!, "status") is "omitted" or "truncated" or "stale" or "gap") throw new ContractException("ObservationShapeInvalid");
-                    if (read["value"] is { } value)
+                    // Stop within the failing read, then check the next independent entry.
+                    var read = entry!["read"]!;
+                    if (!Read(read)) continue;
+                    var target = read["target"]!;
+                    if (!sourceNames.Contains(Text(target, "source")))
+                    {
+                        Reject("ObservationShapeInvalid", target["source"]!);
+                        continue;
+                    }
+                    var status = Text(entry, "status");
+                    if ((status == "available") != (entry["value"] is not null) ||
+                        (observation["complete"]!.GetValue<bool>() && status is "omitted" or "truncated" or "stale" or "gap"))
+                    {
+                        Reject("ObservationShapeInvalid", entry["status"]!);
+                        continue;
+                    }
+                    if (entry["value"] is { } value)
                         foreach (var field in new[] { "type", "elementType", "enumType" })
-                            if (Text(read["read"]!["valueType"]!, field) != Text(value, field)) throw new ContractException("TypeMismatch");
+                            if (Text(read["valueType"]!, field) != Text(value, field))
+                            {
+                                Reject("TypeMismatch", value[field] ?? value);
+                                break;
+                            }
                 }
                 break;
         }
+        diagnostics?.ThrowIfInvalid();
     }
 
-    private static void Walk(JsonNode node)
+    private static void CheckNode(JsonObject map)
     {
-        if (node is JsonObject map)
+        if (Text(map, "kind") == "assertion")
         {
-            if (Text(map, "kind") == "assertion")
+            CheckAssertion(map);
+            if (Text(map, "operator") == "matches")
             {
-                CheckAssertion(map);
-                if (Text(map, "operator") == "matches")
-                {
-                    // Parse all branches offline. Matching and the effective length
-                    // and timeout limits stay with PreparedAssertion at Run setup.
-                    try { _ = new Regex(map["expected"]!["value"]!.GetValue<string>(), RegexOptions.CultureInvariant); }
-                    catch (RegexParseException) { throw new ContractException("RegexInvalid"); }
-                }
+                // Parse all branches offline. Matching and the effective length
+                // and timeout limits stay with PreparedAssertion at Run setup.
+                try { _ = new Regex(map["expected"]!["value"]!.GetValue<string>(), RegexOptions.CultureInvariant); }
+                catch (RegexParseException) { throw new ContractException("RegexInvalid"); }
             }
-            if (Text(map, "kind") == "targets")
-            {
-                CheckTarget(map["target"]!);
-                bool count = Text(map, "operator").StartsWith("count", StringComparison.Ordinal);
-                if (count != map.ContainsKey("count")) throw new ContractException("ConditionShapeInvalid");
-            }
-            if (Text(map, "kind") == "time" && !map.ContainsKey("withinMilliseconds") && !map.ContainsKey("forMilliseconds"))
-                throw new ContractException("ConditionShapeInvalid");
-            if (map.ContainsKey("region")) CheckRead(map);
-            foreach (var pair in map) if (pair.Value is not null) Walk(pair.Value);
         }
-        else if (node is JsonArray list) foreach (var child in list) if (child is not null) Walk(child);
+        if (Text(map, "kind") == "targets")
+        {
+            CheckTarget(map["target"]!);
+            bool count = Text(map, "operator").StartsWith("count", StringComparison.Ordinal);
+            if (count != map.ContainsKey("count")) throw new ContractException("ConditionShapeInvalid");
+        }
+        if (Text(map, "kind") == "time" && !map.ContainsKey("withinMilliseconds") && !map.ContainsKey("forMilliseconds"))
+            throw new ContractException("ConditionShapeInvalid");
+        if (map.ContainsKey("region")) CheckRead(map);
     }
 
     private static void CheckTarget(JsonNode target)
@@ -120,6 +180,18 @@ internal static class ContractSemantics
         if (actual is null && declared is not ("bool" or "integer" or "number" or "string")) throw new ContractException("TypeMismatch");
     }
 
+    private static bool SupportsOperator(string op, string kind)
+    {
+        if (op == "approximatelyEquals") return kind == "number";
+        if (op is "greaterThan" or "greaterThanOrEqual" or "lessThan" or "lessThanOrEqual")
+            return kind is "integer" or "number";
+        if (op is "startsWith" or "endsWith" or "matches") return kind == "string";
+        if (op.Contains("Sequence", StringComparison.Ordinal) || op == "sequenceEquals") return kind == "list";
+        if (op.StartsWith("count", StringComparison.Ordinal) || op is "isEmpty" or "isNotEmpty" or "notContains" or "containsAll" or "containsAny")
+            return kind is "list" or "set";
+        return op != "contains" || kind is "string" or "list" or "set";
+    }
+
     internal static void CheckAssertion(JsonObject assertion)
     {
         var type = assertion["read"]!["valueType"]!;
@@ -128,16 +200,7 @@ internal static class ContractSemantics
         bool noExpected = op is "isEmpty" or "isNotEmpty";
         if (noExpected == assertion.ContainsKey("expected")) throw new ContractException("ConditionShapeInvalid");
         if ((op == "approximatelyEquals") != assertion.ContainsKey("tolerance")) throw new ContractException("ConditionShapeInvalid");
-        if (op is "greaterThan" or "greaterThanOrEqual" or "lessThan" or "lessThanOrEqual" or "approximatelyEquals")
-        {
-            if (kind is not ("integer" or "number") || (op == "approximatelyEquals" && kind != "number")) throw new ContractException("TypeMismatch");
-        }
-        if (op is "startsWith" or "endsWith" or "matches" && kind != "string") throw new ContractException("TypeMismatch");
-        if (op.Contains("Sequence", StringComparison.Ordinal) || op == "sequenceEquals")
-            if (kind != "list") throw new ContractException("TypeMismatch");
-        if (noExpected || op.StartsWith("count", StringComparison.Ordinal) || op is "notContains" or "containsAll" or "containsAny")
-            if (kind is not ("list" or "set")) throw new ContractException("TypeMismatch");
-        if (op == "contains" && kind is not ("string" or "list" or "set")) throw new ContractException("TypeMismatch");
+        if (!SupportsOperator(op, kind)) throw new ContractException("TypeMismatch");
         if (noExpected) return;
         if (expected is null) throw new ContractException("ConditionShapeInvalid");
         string requiredKind = op.StartsWith("count", StringComparison.Ordinal) ? "integer" : op is "contains" or "notContains" && kind is "list" or "set" ? Text(type, "elementType") : kind;
@@ -157,7 +220,7 @@ internal static class ContractSemantics
         }
     }
 
-    private static void CheckDecision(JsonObject decision)
+    private static void CheckDecision(JsonObject decision, DiagnosticCollector? diagnostics)
     {
         if (Text(decision, "kind") != "execute") return;
         if (Text(decision, "mode") == "timed")
@@ -168,9 +231,14 @@ internal static class ContractSemantics
             foreach (var input in segment["inputs"]!.AsArray())
             {
                 var offset = input!["offsetMilliseconds"]!.GetValue<long>();
-                if (offset < last || offset > duration) throw new ContractException("SegmentTimingInvalid");
-                if (input["kind"]!.GetValue<int>() == 6 || (input["kind"]!.GetValue<int>() == 4 && input["operation"]!.GetValue<int>() == 9)) throw new ContractException("ActionForbidden");
-                last = offset;
+                if (offset < last || offset > duration)
+                    DiagnosticCollector.Reject(diagnostics, "SegmentTimingInvalid", input["offsetMilliseconds"]!);
+                else last = offset;
+                var inputKind = input["kind"]!.GetValue<int>();
+                if (inputKind == 6)
+                    DiagnosticCollector.Reject(diagnostics, "ActionForbidden", input["kind"]!);
+                if (inputKind == 4 && input["operation"]!.GetValue<int>() == 9)
+                    DiagnosticCollector.Reject(diagnostics, "ActionForbidden", input["operation"]!);
             }
         }
         else
@@ -179,8 +247,12 @@ internal static class ContractSemantics
             if (kind == "raw")
             {
                 var input = action["input"]!;
-                if (input["offsetMilliseconds"]!.GetValue<long>() != 0 || input["kind"]!.GetValue<int>() is 1 or 5 or 6
-                    || input["operation"]!.GetValue<int>() == 9) throw new ContractException("ActionForbidden");
+                if (input["offsetMilliseconds"]!.GetValue<long>() != 0)
+                    DiagnosticCollector.Reject(diagnostics, "ActionForbidden", input["offsetMilliseconds"]!);
+                if (input["kind"]!.GetValue<int>() is 1 or 5 or 6)
+                    DiagnosticCollector.Reject(diagnostics, "ActionForbidden", input["kind"]!);
+                if (input["operation"]!.GetValue<int>() == 9)
+                    DiagnosticCollector.Reject(diagnostics, "ActionForbidden", input["operation"]!);
             }
             else
             {

@@ -291,9 +291,15 @@ public sealed class ReplayDriver
             reached.TrySetResult(true); return ValueTask.CompletedTask;
         }
     }
-    private sealed class PumpFeed(IRunObservationFeed feed, ReplayCalls calls, RunSession run, Action beforeCapture) : IRunObservationFeed
+    internal sealed class PumpFeed(IRunObservationFeed feed, ReplayCalls calls, RunSession run, Action beforeCapture) : IRunObservationFeed
     {
-        public ValueTask<RunObservation> CaptureAsync(CancellationToken token) { beforeCapture(); calls.Pump(token); return feed.CaptureAsync(token); }
+        public async ValueTask<RunObservation> CaptureAsync(CancellationToken token)
+        {
+            beforeCapture();
+            calls.Pump(token);
+            await calls.ObservationReady.WaitAsync(token).ConfigureAwait(false);
+            return await feed.CaptureAsync(token).ConfigureAwait(false);
+        }
         public ValueTask WaitForChangeAsync(CancellationToken token) => WaitAnyAsync(run, token, feed.WaitForChangeAsync, calls.WaitAsync);
     }
     private static async ValueTask WaitAnyAsync(RunSession run, CancellationToken token, params Func<CancellationToken, ValueTask>[] waits)

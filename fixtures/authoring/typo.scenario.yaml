@@ -1,0 +1,18 @@
+kind: scenario
+schemaVersion: 1
+scenarioId: shop.purchase
+definitionVersion: v1
+name: 購入画面の確認
+goal:
+  objectve: 購入ボタンを確認する
+  success:
+    kind: targets
+    target:
+      source: ui
+      selector:
+        role:
+          value: button
+    operator: exist
+constraints:
+  maxDurationMilliseconds: 30000
+  maxActions: 50

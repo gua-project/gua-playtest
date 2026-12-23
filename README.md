@@ -15,6 +15,7 @@ C#/.NET 10 のゲーム外 Playtest 基盤。五つのプロジェクトで文�
 Explore と Replay では、開始時の所持、実行中の取得・再取得、観測の欠損を録画なしで確認できる。実行コマンドに `--json` を付けると、各項目の結果が `details.checkpoints` に残る。
 
 Windowsの明示的な固定1クリックと公式Recording保存は [click-run](docs/single-ui-runtime.md)、読取専用実行は [observe-run](docs/observation-runtime.md) を参照する。
+ゲームが公開したボタンや物理キーの入力には [input-run](docs/gua-bridge.md#input-run) を使う。[開始条件とロードの承認](docs/preparation.md#fixture-load) は起動時と既存ゲームへの接続時で分ける。
 保存済みの UI 操作列を再生し、初期条件・途中の検証点・Goal を確認するには [replay / replay-run](docs/replay-runtime.md) を参照する。
 Player の公開 UI を使う台本型 Planner／ExploreDriver 接続は [scripted-explore-run](docs/scripted-explore-runtime.md) を参照する。外部 LLM や一般探索戦略は使わない。
 同じ公式 Recording を候補・AIなし試験・明示採用・別 Run Replay へ渡す有限経路は [Player round trip](docs/scripted-explore-replay.md) を参照する。
@@ -63,7 +64,23 @@ dotnet run --project src/Gua.Playtest.Cli -- doctor --json --native
 dotnet run --project src/Gua.Playtest.Cli -- dashboard --json --registry registry.json --artifact-root ./runs --allow-root . --port 9000
 ```
 
-`validate --json --gua-schema` は Gua の embedded schema に対する構造検証だけを行う。成功は exit 0、不正/未実装/取得不能は exit 2、中断は exit 4。`--json` の stdout は status/code の単一 JSON。通常表示はテキスト、診断は stderr。ファイルは UTF-8、1 MiB 上限。文書値・例外・ローカルパスは診断へ出さない。Scenario validate は明示 allowed root で静的検証する。[CLI](docs/cli.md) は Plan 候補・明示採用と保存済み report を接続する。Explore/Replay は入力解決後、実行前提不足を非ゼロで示す。
+### Scenario を書いて検証する
+
+ゲームを起動せず、[エディター補完と位置付き診断](docs/authoring.md)を試せる。書き出した `playtest.code-workspace` を VS Code で開くと、JSON と YAML の例で必須項目や列挙値を確認できる。YAML には Red Hat の YAML 拡張を使う。
+
+```powershell
+dotnet run --project src/Gua.Playtest.Cli -- schema export --output ./artifacts/editor
+dotnet run --project src/Gua.Playtest.Cli -- validate --allow-root ./artifacts/editor ./artifacts/editor/examples/scenario.yaml
+# 誤記例は終了 2。詳細診断に修正候補が並ぶ。
+dotnet run --project src/Gua.Playtest.Cli -- validate --json --diagnostics --allow-root ./artifacts/editor ./artifacts/editor/examples/typo.scenario.json
+dotnet run --project src/Gua.Playtest.Cli -- explain InvalidChoice
+```
+
+`validate --allow-root` は UTF-8 の Playtest 文書と固定参照を静的に検証する（1 ファイル 4 MiB まで）。`validate --gua-schema` は Gua SDK の埋め込みスキーマに対する構造検証を行う（UTF-8、1 MiB まで）。成功は exit 0、不正・取得不能は exit 2、中断は exit 4。`--json` の stdout は status/code を持つ単一 JSON。通常表示はテキスト、診断は stderr。文書値・例外・ローカルパスは診断へ出さない。
+
+### 実行環境と依存関係
+
+[CLI](docs/cli.md) は Plan 候補・明示採用と保存済み report を接続する。Explore/Replay は入力解決後、実行前提不足を非ゼロで示す。
 
 `doctor --json --native` は package の core/runtime の ABI/protocol/buildId、両 DLL の manifest hash、immutable build-info と embedded Viewer の commit を確認する。公開テスト SDK は Development / remote ON / Debug 上限を明示して配布される。ゲームを起動・接続・操作しない。native のない配置、欠落・不一致 manifest、native override は非ゼロ。[配布用途とゲーム側の準備](docs/gua-bridge.md#distribution-purpose)も参照する。起動成功は engine/bridge の機能証拠ではない。
 

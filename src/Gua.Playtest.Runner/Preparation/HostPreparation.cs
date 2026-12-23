@@ -33,6 +33,11 @@ public sealed class HostPreparation
     private int pendingReleases;
     private int pendingAcquisitions;
     private int pendingPreparationWork;
+    // The diagnostic trace may run after primary capture. Publish only results
+    // accepted by the bounded owner, independently of that trace's scheduling.
+    internal sealed record SetupResult(int Index, SetupReceipt Receipt);
+    private volatile SetupResult? acceptedSetup;
+    internal SetupResult? AcceptedSetup => acceptedSetup;
     private bool ownershipClosed;
     private IOwnedProcess? preparationProcess;
     private bool executionTraceOverflow;
@@ -67,6 +72,9 @@ public sealed class HostPreparation
             throw new ArgumentException("PreparationPolicyInvalid", nameof(policy));
         if (policy.AttachedDeviceId is { } id && (id == Guid.Empty || device is not null || policy.HostMode != HostMode.Attach || !policy.RequireBuildAttestation))
             throw new ArgumentException("AttestedDeviceAttachRequired", nameof(policy));
+        if (policy.RequiredFixtureId is { } fixture && (string.IsNullOrWhiteSpace(fixture) || fixture.Length > 128 ||
+            policy.Navigation is { } nav && fixture != nav.FixtureId))
+            throw new ArgumentException("PreparationFixtureInvalid", nameof(policy));
         foreach (var duration in new[] { policy.OperationTimeout, policy.RetryDelay, policy.ShutdownTimeout })
             if (duration <= TimeSpan.Zero || duration > TimeSpan.FromDays(1)) throw new ArgumentException("PreparationLimitInvalid", nameof(policy));
         if (policy.Navigation is { } navigation && (NavigationPreparationCheck.ValidatePolicy(navigation) != "Valid" ||
@@ -241,7 +249,7 @@ public sealed class HostPreparation
         var connected = connection!;
         var identity = await Step(PreparationStage.Identity, preparationDeadline, connected.IdentifyAsync, cancellationToken).ConfigureAwait(false);
         await ValidateIdentityAsync(identity, preparationDeadline, cancellationToken).ConfigureAwait(false);
-        if (policy.Navigation is not null && setup is null)
+        if ((policy.Navigation is not null || policy.RequiredFixtureId is not null) && setup is null)
             await FailAsync(PreparationStage.Setup, PreparationCode.SetupForbidden);
         if (setup is not null)
         {
@@ -260,14 +268,22 @@ public sealed class HostPreparation
                 setupDeadline = Min(setupDeadline, setupStartedAt + current.Timeout);
                 if (current.Operations.Length != operations.Length || current.Operations[index] != operations[index])
                     await FailAsync(PreparationStage.Setup, PreparationCode.SetupForbidden);
-                var receipt = await Step(PreparationStage.Setup, setupDeadline,
-                    token => setup.ExecuteOperationAsync(index, connected, token), cancellationToken).ConfigureAwait(false);
-                if (receipt != SetupReceipt.Confirmed)
-                    await FailAsync(PreparationStage.Setup, receipt == SetupReceipt.Failed ? PreparationCode.SetupFailed : PreparationCode.SetupUnconfirmed);
+                int operationIndex = index;
+                await StepWithDeadline(PreparationStage.Setup, setupDeadline,
+                    (deadline, token) => setup.ExecuteOperationAsync(operationIndex, connected,
+                        () => run.VerifySetupDispatch(deadline, token), token), cancellationToken, receipt =>
+                    {
+                        acceptedSetup = new(operationIndex, receipt);
+                        if (receipt != SetupReceipt.Confirmed)
+                            throw new PreparationException(PreparationStage.Setup,
+                                receipt == SetupReceipt.Failed ? PreparationCode.SetupFailed : PreparationCode.SetupUnconfirmed);
+                    }).ConfigureAwait(false);
             }
             // Approved scene/save setup can establish a new epoch. Verify it rather than assuming old identity survived.
+            var priorSource = identity.SourceId;
             identity = await Step(PreparationStage.Identity, preparationDeadline, connected.IdentifyAsync, cancellationToken).ConfigureAwait(false);
             await ValidateIdentityAsync(identity, preparationDeadline, cancellationToken).ConfigureAwait(false);
+            if (identity.SourceId != priorSource) await FailAsync(PreparationStage.Identity, PreparationCode.IdentityMismatch);
         }
         if (policy.PlayMode == PlayMode.Explore)
         {
@@ -452,15 +468,16 @@ public sealed class HostPreparation
             // blocking getter cannot prevent its original timer/cancellation from running.
             // A late worker may finish reading, but has no Run, cleanup or dispatch authority.
             if (!setup.IsAuthorized(policy.HostMode)) throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
-              if (policy.Navigation is { } navigation && setup.FixtureId != navigation.FixtureId)
-                  throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
+            if ((policy.RequiredFixtureId ?? policy.Navigation?.FixtureId) is { } fixture && setup.FixtureId != fixture)
+                throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
             var source = setup.OperationIds; var allowed = setup.AllowedOperationIds;
             var maximum = setup.MaximumOperations; var timeout = setup.Timeout;
             if (source is null || allowed is null || maximum is < 1 or > 1000 ||
                 timeout <= TimeSpan.Zero || timeout > TimeSpan.FromDays(1))
                 throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
             var count = source.Count;
-            if (count < 0 || count > maximum) throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
+            if (count < 0 || count > maximum || count == 0 && policy.RequiredFixtureId is not null)
+                throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
             var operations = new string[count];
             for (var index = 0; index < count; index++)
             {
@@ -533,8 +550,12 @@ public sealed class HostPreparation
             Interlocked.Decrement(ref pendingReleases);
     }
 
-    private async ValueTask<T> Step<T>(PreparationStage stage, TimeSpan deadline,
+    private ValueTask<T> Step<T>(PreparationStage stage, TimeSpan deadline,
         Func<CancellationToken, ValueTask<T>> action, CancellationToken cancellationToken)
+        => StepWithDeadline(stage, deadline, (_, token) => action(token), cancellationToken);
+
+    private async ValueTask<T> StepWithDeadline<T>(PreparationStage stage, TimeSpan deadline,
+        Func<TimeSpan, CancellationToken, ValueTask<T>> action, CancellationToken cancellationToken, Action<T>? accept = null)
     {
         try
         {
@@ -550,7 +571,7 @@ public sealed class HostPreparation
                 BeginOwnedWork(acquisition, tracked, token);
                 async Task<T> ExecuteOwnedAsync()
                 {
-                    try { return await action(token).ConfigureAwait(false); }
+                    try { return await action(operationDeadline, token).ConfigureAwait(false); }
                     finally
                     {
                         if (tracked)
@@ -562,6 +583,7 @@ public sealed class HostPreparation
                 }
                 return await WatchPreparationAsync(ExecuteOwnedAsync(), token).ConfigureAwait(false);
             }, cancellationToken, recordException).ConfigureAwait(false);
+            accept?.Invoke(result);
             await TraceAsync(new(stage, PreparationCode.Completed), required: true).ConfigureAwait(false); return result;
         }
         catch (TimeoutException exception) when (FiniteOperation.IsDeadline(exception)) { RecordDiagnosticTrace(new(stage, PreparationCode.Timeout)); throw; }

@@ -17,12 +17,31 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed class RuntimeNetworkTests
 {
+    [Fact]
+    public async Task A_bridge_echoing_the_credential_in_a_receipt_cannot_put_it_in_runtime_output()
+    {
+        var key = RandomNumberGenerator.GetHexString(64, lowercase: true);
+        var redactor = RuntimeRunTarget.CreateRedactor(key);
+        var receipt = new GuardedUiReceipt(GuaRemoteDispatchState.Rejected, true, null, null, "host-rejected",
+            "game", 1, "Player", 3, DispatchError: "remote-" + key);
+        using var output = new StringWriter();
+        using var diagnostics = new StringWriter();
+        var exit = await CommandOutput.WriteAsync(output, diagnostics, true, "Failed", "ActionFailed", 1,
+            new { setupClick = receipt }, redactor);
+        Assert.Equal(1, exit);
+        Assert.DoesNotContain(key, output.ToString() + diagnostics);
+        using var result = JsonDocument.Parse(output.ToString());
+        Assert.Equal("ActionFailed", result.RootElement.GetProperty("code").GetString());
+    }
+
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task LaterBuildMismatchOverridesTheInitialReadyConnection(bool beforeClick)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task LaterBuildMismatchOverridesTheInitialReadyConnection(bool beforeClick, bool beforeInput)
     {
         using var runtime = new Gua.Runtime.GuaRuntime();
+        if (beforeInput) runtime.EnableGameInput(Gua.Runtime.GuaGameInputCapabilities.Semantic, () => { });
         void Publish(string build)
         {
             runtime.BeginFrame("test");
@@ -41,13 +60,19 @@ public sealed class RuntimeNetworkTests
         var endpoint = new GuaNetworkBridgeEndpoint(profile.Endpoint.AbsoluteUri, key);
         var connector = new RuntimeRunConnector(uri => new GuaObservationConnection(uri, "approved", "Debug",
             new FakeClock(), null, null, 100, 65536, TimeSpan.FromSeconds(3), () => { }, (_, _) => { },
-            beforeClick, null, false, endpoint, profile));
+            beforeClick, null, false, endpoint, profile)
+        {
+            CreateInput = beforeInput ? source => source.CreateGuardedGameInput("run", 1, ["attack"]) : null
+        });
         var acquired = await connector.ConnectAsync(profile.Endpoint, default);
         try
         {
             Assert.Equal("ready", connector.Status(RunReason.ExecutionError));
             Publish("other");
-            var error = beforeClick
+            var error = beforeInput
+                ? Assert.Throws<InvalidDataException>(() => connector.Connection!.Input!.Send("one", GameInputVerb.Press,
+                    "attack", () => Assert.Fail("unexpected dispatch")))
+                : beforeClick
                 ? Assert.Throws<InvalidDataException>(() => connector.Connection!.Click!.Click("play", () => Assert.Fail("unexpected dispatch"), default))
                 : await Assert.ThrowsAsync<InvalidDataException>(() => acquired.IdentifyAsync(default).AsTask());
             Assert.Equal("RuntimeBuildMismatch", error.Message);

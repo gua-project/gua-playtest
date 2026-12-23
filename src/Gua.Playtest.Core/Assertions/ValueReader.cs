@@ -21,7 +21,9 @@ internal static class ValueReader
 {
     internal static bool IsValueException(Exception ex) => ex is ContractException or JsonException or InvalidOperationException or FormatException or OverflowException or ArgumentException;
 
-    public static AssertionValue Read(JsonObject node, EnumCatalogSnapshot? catalog)
+    public static AssertionValue Read(JsonObject node, EnumCatalogSnapshot? catalog) => Read(node, catalog, null)!;
+
+    private static AssertionValue? Read(JsonObject node, EnumCatalogSnapshot? catalog, DiagnosticCollector? diagnostics)
     {
         var type = ValueTypeIdentity.Read(node);
         if (type.Kind == "enum" || (type.IsCollection && type.ElementKind == "enum"))
@@ -31,13 +33,46 @@ internal static class ValueReader
             catalog.RequireType(type.EnumType); // including empty enum collections
         }
         if (node["value"] is null || (type.IsCollection && node["value"] is not JsonArray)) throw new ContractException("ValueShapeInvalid");
-        var items = type.IsCollection
-            ? node["value"]!.AsArray().Select(item => item is null ? throw new ContractException("ValueShapeInvalid") : Scalar(item, type.ElementKind, type.EnumType, catalog)).ToArray()
+        object[]? items = type.IsCollection
+            ? ReadCollection(node["value"]!.AsArray(), type, catalog, diagnostics)
             : [Scalar(node["value"]!, type.Kind, type.EnumType, catalog)];
+        if (items is null) return null; // Already reported by the collecting path.
         var value = new AssertionValue(type, items);
-        if (type.Kind == "set" && items.Distinct().Count() != items.Length) throw new ContractException("SetDuplicate");
-        ContractSchemas.Validate("value-v1.schema.json", SchemaValue(node, value));
+        ContractSchemas.Validate("value-v1.schema.json", SchemaValue(node, value), diagnostics, node);
         return value;
+    }
+
+    private static object[]? ReadCollection(JsonArray array, ValueTypeIdentity type, EnumCatalogSnapshot? catalog,
+        DiagnosticCollector? diagnostics)
+    {
+        var items = new object[array.Count];
+        string? prefix = null;
+        void Invalid(ContractException error, int index)
+        {
+            if (diagnostics is null) throw error;
+            diagnostics.Remember(error);
+            // Null elements have no JsonNode. Use the index in the admitted
+            // array directly, avoiding a repeated linear search for each error.
+            prefix ??= DiagnosticCollector.Pointer(array) + "/";
+            diagnostics.Add(error.Code, prefix + index.ToString(CultureInfo.InvariantCulture));
+        }
+        for (var i = 0; i < array.Count; i++)
+        {
+            try
+            {
+                var item = array[i] ?? throw new ContractException("ValueShapeInvalid");
+                items[i] = Scalar(item, type.ElementKind, type.EnumType, catalog);
+            }
+            catch (ContractException error) when (diagnostics is not null) { Invalid(error, i); }
+        }
+        // Preserve the original precedence of element checks over uniqueness.
+        if (prefix is null && type.Kind == "set")
+        {
+            var distinct = new HashSet<object>();
+            for (var i = 0; i < items.Length; i++)
+                if (!distinct.Add(items[i])) Invalid(new("SetDuplicate"), i);
+        }
+        return prefix is null ? items : null;
     }
 
     internal static JsonObject SchemaValue(JsonObject wire, AssertionValue value)
@@ -54,7 +89,7 @@ internal static class ValueReader
     }
 
     // Call only on structural copies. Keep the actual selector and its numeric tokens for host reads.
-    internal static void NormalizeTarget(JsonNode? target)
+    internal static void NormalizeTarget(JsonNode? target, DiagnosticCollector? diagnostics = null)
     {
         if (target is not JsonObject map || ContractSemantics.Text(map, "source") != "object" ||
             map["selector"] is not JsonObject selector) return;
@@ -64,13 +99,18 @@ internal static class ValueReader
             value.GetValueKind() == JsonValueKind.String)
         {
             try { CheckUnicode(value.GetValue<string>()); }
-            catch (InvalidOperationException) { throw new ContractException("UnicodeInvalid"); }
+            catch (Exception e) when (e is InvalidOperationException or ContractException)
+            { DiagnosticCollector.Reject(diagnostics, "UnicodeInvalid", value); }
         }
         if (selector["limit"] is JsonValue limit && limit.GetValueKind() == JsonValueKind.Number)
         {
-            var count = WireIntegers.Read(limit.ToJsonString(), uint.MaxValue);
-            if (count < 1) throw new ContractException("IntegerRange");
-            selector["limit"] = count;
+            try
+            {
+                var count = WireIntegers.Read(limit.ToJsonString(), uint.MaxValue);
+                if (count < 1) throw new ContractException("IntegerRange");
+                selector["limit"] = count;
+            }
+            catch (ContractException error) when (diagnostics is not null) { diagnostics.Capture(error, limit); }
         }
         if (selector["near"] is not JsonObject near || near["maxDistance"] is not JsonValue distance ||
             distance.GetValueKind() != JsonValueKind.Number) return;
@@ -80,11 +120,11 @@ internal static class ValueReader
         var mantissa = token.AsSpan(0, exponent < 0 ? token.Length : exponent);
         if ((token[0] == '-' && mantissa.ContainsAnyInRange('1', '9')) ||
             !double.IsFinite(double.Parse(token, CultureInfo.InvariantCulture)))
-            throw new ContractException("SelectorDistanceInvalid");
-        near["maxDistance"] = 0;
+            DiagnosticCollector.Reject(diagnostics, "SelectorDistanceInvalid", distance);
+        else near["maxDistance"] = 0;
     }
 
-    internal static JsonObject SchemaDocument(JsonObject document)
+    internal static JsonObject SchemaDocument(JsonObject document, DiagnosticCollector? diagnostics = null)
     {
         var result = document.DeepClone().AsObject();
         // Only descend through contract-defined fields. Input arguments can be
@@ -98,7 +138,7 @@ internal static class ValueReader
                     Condition(goal["success"]);
                     Condition(goal["failure"]);
                 }
-                ScenarioFields.VisitConditions(result, Condition);
+                ScenarioFields.VisitConditions(result, Condition, diagnostics);
                 break;
             case "replayPlan":
                 Condition(result["initial"]);
@@ -115,20 +155,20 @@ internal static class ValueReader
             case "plannerInput" when result["observation"] is JsonObject observation && observation["reads"] is JsonArray reads:
                 foreach (var read in reads.OfType<JsonObject>())
                 {
-                    if (read["read"] is JsonObject definition) NormalizeTarget(definition["target"]);
+                    if (read["read"] is JsonObject definition) NormalizeTarget(definition["target"], diagnostics);
                     NormalizeValue(read["value"]);
                 }
                 break;
         }
         return result;
 
-        static void NormalizeReads(JsonNode? node)
+        void NormalizeReads(JsonNode? node)
         {
             if (node is JsonArray reads)
-                foreach (var read in reads.OfType<JsonObject>()) NormalizeTarget(read["target"]);
+                foreach (var read in reads.OfType<JsonObject>()) NormalizeTarget(read["target"], diagnostics);
         }
 
-        static void Condition(JsonNode? node)
+        void Condition(JsonNode? node)
         {
             if (node is not JsonObject map) return;
             // Check original lexemes before JsonSchema.Net can round a tiny
@@ -144,38 +184,57 @@ internal static class ValueReader
                     Condition(map["condition"]);
                     break;
                 case "targets":
-                    NormalizeTarget(map["target"]);
+                    NormalizeTarget(map["target"], diagnostics);
                     NormalizeInteger(map, "count");
                     break;
                 case "assertion":
-                    if (map["read"] is JsonObject read) NormalizeTarget(read["target"]);
+                    if (map["read"] is JsonObject read) NormalizeTarget(read["target"], diagnostics);
                     NormalizeValue(map["expected"]);
                     if (map["tolerance"] is { } tolerance)
                     {
-                        if (tolerance.GetValueKind() != JsonValueKind.Number) throw new ContractException("ToleranceInvalid");
-                        double number = double.Parse(tolerance.ToJsonString(), CultureInfo.InvariantCulture);
-                        if (!double.IsFinite(number) || number < 0) throw new ContractException("ToleranceInvalid");
+                        if (tolerance.GetValueKind() != JsonValueKind.Number ||
+                            !double.TryParse(tolerance.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ||
+                            !double.IsFinite(number) || number < 0)
+                        {
+                            var error = new ContractException("ToleranceInvalid");
+                            if (diagnostics is null) throw error;
+                            diagnostics.Capture(error, tolerance);
+                            break;
+                        }
                         map["tolerance"] = 0;
                     }
                     break;
             }
         }
 
-        static void NormalizeValue(JsonNode? node)
+        void NormalizeValue(JsonNode? node)
         {
             if (node is not JsonObject map || !map.ContainsKey("value")) return;
             var type = ValueTypeIdentity.Read(map);
             if (type.Kind is "number" or "integer" || (type.IsCollection && type.ElementKind is "number" or "integer"))
             {
-                var value = Read(map, null);
-                map["value"] = SchemaValue(map, value)["value"]!.DeepClone();
+                try
+                {
+                    var value = Read(map, null, diagnostics);
+                    if (value is not null) map["value"] = SchemaValue(map, value)["value"]!.DeepClone();
+                }
+                catch (ContractException error) when (diagnostics is not null)
+                {
+                    // The schema evaluator has already located structural errors
+                    // (e.g. unknown fields) on the original typed Value.
+                    if (error.Code != "SchemaInvalid") diagnostics.Capture(error, map["value"] ?? map);
+                }
             }
         }
 
-        static void NormalizeInteger(JsonObject map, string field)
+        void NormalizeInteger(JsonObject map, string field)
         {
             if (map[field] is { } number && number.GetValueKind() == JsonValueKind.Number)
-                map[field] = ExactInteger(number.ToJsonString());
+            {
+                try { map[field] = ExactInteger(number.ToJsonString()); }
+                catch (ContractException error) when (diagnostics is not null)
+                { diagnostics.Capture(error, number); }
+            }
         }
     }
 

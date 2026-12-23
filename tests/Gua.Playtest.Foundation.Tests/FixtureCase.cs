@@ -122,7 +122,7 @@ internal sealed class FixtureCase
         return rows.SkipLast(1).Select(line => JsonNode.Parse(line)!.AsObject()).ToArray();
     }
 
-    internal async Task<Process> StartExternalAsync(CancellationToken token)
+    internal async Task<Process> StartExternalAsync(CancellationToken token, string? networkKey = null)
     {
         var start = new ProcessStartInfo(Executable) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Repository };
         SystemProcessLauncher.RemovePlannerCredentials(start);
@@ -130,6 +130,7 @@ internal sealed class FixtureCase
         start.Environment["FACTORY_SAVE_DIR"] = DirectoryPath;
         start.Environment["GUA_BRIDGE_PORT"] = Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
         start.Environment["GUA_OBSERVATION_PROFILE"] = "player";
+        if (networkKey is not null) start.Environment["PLAYTEST_FIXTURE_NETWORK_KEY"] = networkKey;
         var game = Process.Start(start)!;
         try
         {

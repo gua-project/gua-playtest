@@ -7,9 +7,12 @@
 | 知りたいこと | 参照先 |
 | --- | --- |
 | どのコマンドでゲームを起動できるか | [CLI のコマンド一覧](cli.md) |
+| JSON・YAML の補完を使い、ゲーム起動前に誤りを直したい | [スキーマの書き出し、validate と explain](authoring.md) |
 | 旧 Runner の資格情報・端末名・ビルド設定を移行したい | [Gua QA 1.0.0 への移行](qa-migration.md) |
 | Windows でゲームを起動して観測したい | [observe-run](observation-runtime.md) |
 | 指定した UI を最大１回クリックしたい | [click-run](single-ui-runtime.md) |
+| 公開されたゲーム操作や物理キーを送信したい | [input-run](gua-bridge.md#input-run) |
+| ゲーム開始前にセーブやチェックポイントをロードしたい | [開始条件とロードの承認](preparation.md#fixture-load) |
 | Player の公開 UI を台本型 Planner で操作したい | [scripted-explore-run](scripted-explore-runtime.md) |
 | 初期条件と検証点を含む UI 操作列を再生したい | [replay / replay-run](replay-runtime.md) |
 | Player の Recording を候補・試行・明示採用・別 Run での再生に使いたい | [Player Recording からの再生手順](scripted-explore-replay.md) |

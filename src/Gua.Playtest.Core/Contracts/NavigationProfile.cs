@@ -92,53 +92,95 @@ public static class NavigationProfileValidation
         { return "NavigationProfileInvalid"; }
     }
 
-    internal static void ValidateSemantics(NavigationProfile p)
+    internal static void ValidateSemantics(NavigationProfile p, DiagnosticCollector? diagnostics = null)
     {
-        if (!ValidPlane(p.Plane)) Reject("NavigationBasisInvalid");
-        if (p.Capsule.Height < 2 * p.Capsule.Radius) Reject("NavigationShapeInvalid");
+        // The profile is a deserialized copy. Use only declared wire fields
+        // and array indices to locate the checks in the original Environment.
+        void Reject(string code, string field)
+        {
+            var error = new ContractException(code);
+            if (diagnostics is null) throw error;
+            diagnostics.Remember(error);
+            diagnostics.Add(code, "/navigation/" + field);
+        }
+
+        bool validPlane = ValidPlane(p.Plane);
+        if (!validPlane) Reject("NavigationBasisInvalid", "plane");
+        if (p.Capsule.Height < 2 * p.Capsule.Radius) Reject("NavigationShapeInvalid", "capsule/radius");
         var expectedCenter = p.Capsule.FootOffset.Add(p.Plane.Up.Scale(p.Capsule.Height / 2));
-        if (!Near(expectedCenter, p.Capsule.CenterOffset)) Reject("NavigationShapeInvalid");
+        if (validPlane && !Near(expectedCenter, p.Capsule.CenterOffset)) Reject("NavigationShapeInvalid", "capsule/centerOffset");
         if (p.Movement.RelativeTo == "world" ? p.Movement.Basis is not null : p.Movement.Basis is null)
-            Reject("NavigationBasisRequired");
-        if (p.Movement.AxisX.Minimum >= 0 || p.Movement.AxisX.Maximum <= 0 || p.Movement.AxisY.Minimum >= 0 || p.Movement.AxisY.Maximum <= 0)
-            Reject("NavigationInputRangeInvalid");
-        if (p.Arrival.SpeedTolerance > p.Motion.MaxSpeed || !double.IsFinite(p.Motion.MaxSpeed * p.Motion.MaxSpeed) ||
-            p.Budgets.MaxInputMilliseconds > 60000)
-            Reject("NavigationLimitInvalid");
+            Reject("NavigationBasisRequired", "movement/relativeTo");
+        if (p.Movement.AxisX.Minimum >= 0 || p.Movement.AxisX.Maximum <= 0) Reject("NavigationInputRangeInvalid", "movement/axisX");
+        if (p.Movement.AxisY.Minimum >= 0 || p.Movement.AxisY.Maximum <= 0) Reject("NavigationInputRangeInvalid", "movement/axisY");
+        if (p.Arrival.SpeedTolerance > p.Motion.MaxSpeed) Reject("NavigationLimitInvalid", "arrival/speedTolerance");
+        if (!double.IsFinite(p.Motion.MaxSpeed * p.Motion.MaxSpeed)) Reject("NavigationLimitInvalid", "motion/maxSpeed");
+        if (p.Budgets.MaxInputMilliseconds > 60000) Reject("NavigationLimitInvalid", "budgets/maxInputMilliseconds");
         var s = p.Survey;
-        if (s.Min.X >= s.Max.X || s.Min.Y >= s.Max.Y || s.Min.Z >= s.Max.Z || s.MinHeight >= s.MaxHeight)
-            Reject("NavigationRegionInvalid");
+        bool validBounds = !(s.Min.X >= s.Max.X || s.Min.Y >= s.Max.Y || s.Min.Z >= s.Max.Z || s.MinHeight >= s.MaxHeight);
+        if (!validBounds) Reject("NavigationRegionInvalid", "survey");
         var up = p.Plane.Up;
         double Project(bool maximum) => ((up.X >= 0) == maximum ? s.Max.X : s.Min.X) * up.X +
             ((up.Y >= 0) == maximum ? s.Max.Y : s.Min.Y) * up.Y + ((up.Z >= 0) == maximum ? s.Max.Z : s.Min.Z) * up.Z;
         var projectedMin = Project(false); var projectedMax = Project(true);
-        if (!double.IsFinite(projectedMin) || !double.IsFinite(projectedMax) || projectedMax < s.MinHeight || projectedMin > s.MaxHeight)
-            Reject("NavigationRegionInvalid");
+        var validProjection = validPlane && validBounds && double.IsFinite(projectedMin) && double.IsFinite(projectedMax)
+            && projectedMax >= s.MinHeight && projectedMin <= s.MaxHeight;
+        if (validPlane && validBounds && !validProjection) Reject("NavigationRegionInvalid", "survey");
         // Bound arithmetic as well as declared budgets. Overflow/degenerate scales cannot create an unbounded grid.
         double cells = Math.Ceiling((s.Max.X - s.Min.X) / s.CellSize) * Math.Ceiling((s.Max.Y - s.Min.Y) / s.CellSize)
             * Math.Ceiling((s.Max.Z - s.Min.Z) / s.CellSize);
-        if (!double.IsFinite(cells) || !double.IsFinite((s.Max.X - s.Min.X + s.Max.Y - s.Min.Y + s.Max.Z - s.Min.Z) / s.SupportSpacing))
-            Reject("NavigationLimitInvalid");
-        NumberVector(p.Motion.Velocity);
-        if (Components(p.Motion.Velocity).Any(r => !SameActor(r, p.ActorSelector))) Reject("NavigationIdentityInvalid");
-        Scalar(p.Motion.Grounded, "bool");
-        if (p.Movement.Basis is { } basis) { NumberVector(basis.AxisX); NumberVector(basis.AxisY); }
+        if (validBounds && !double.IsFinite(cells)) Reject("NavigationLimitInvalid", "survey/cellSize");
+        if (validBounds && !double.IsFinite((s.Max.X - s.Min.X + s.Max.Y - s.Min.Y + s.Max.Z - s.Min.Z) / s.SupportSpacing))
+            Reject("NavigationLimitInvalid", "survey/supportSpacing");
+        List<string>? uiReads = null;
+        NumberVector(p.Motion.Velocity, "motion/velocity");
+        if (Components(p.Motion.Velocity).Any(r => !SameActor(r, p.ActorSelector))) Reject("NavigationIdentityInvalid", "motion/velocity");
+        Scalar(p.Motion.Grounded, "bool", "motion/grounded");
+        if (p.Movement.Basis is { } basis)
+        {
+            NumberVector(basis.AxisX, "movement/basis/axisX");
+            NumberVector(basis.AxisY, "movement/basis/axisY");
+        }
         var domains = new HashSet<string>(StringComparer.Ordinal) { p.ActorDomainId };
         var selectors = new List<JsonObject> { p.ActorSelector };
-        foreach (var t in p.Targets)
+        for (int i = 0; i < p.Targets.Length; i++)
         {
-            if (!domains.Add(t.DomainId) || selectors.Any(s => JsonNode.DeepEquals(s, t.Selector))) Reject("NavigationIdentityInvalid");
+            var t = p.Targets[i];
+            var field = FormattableString.Invariant($"targets/{i}/");
+            if (!domains.Add(t.DomainId)) Reject("NavigationIdentityInvalid", field + "domainId");
+            if (selectors.Any(s => JsonNode.DeepEquals(s, t.Selector))) Reject("NavigationIdentityInvalid", field + "selector");
             selectors.Add(t.Selector);
-            Scalar(t.Uncollected, "bool");
-            if (!SameActor(t.Uncollected, t.Selector)) Reject("NavigationIdentityInvalid");
-            if (t.ApproachPoints.LongLength > p.Budgets.MaxApproachCandidates) Reject("NavigationLimitInvalid");
-            foreach (var point in t.ApproachPoints)
+            Scalar(t.Uncollected, "bool", field + "uncollected");
+            if (!SameActor(t.Uncollected, t.Selector)) Reject("NavigationIdentityInvalid", field + "uncollected/target");
+            if (t.ApproachPoints.LongLength > p.Budgets.MaxApproachCandidates) Reject("NavigationLimitInvalid", field + "approachPoints");
+            if (!validProjection) continue;
+            for (int j = 0; j < t.ApproachPoints.Length; j++)
+            {
+                var point = t.ApproachPoints[j];
                 if (!Contains(s, point) || point.Dot(p.Plane.Up) < s.MinHeight || point.Dot(p.Plane.Up) > s.MaxHeight)
-                    Reject("NavigationApproachInvalid");
+                    Reject("NavigationApproachInvalid", field + FormattableString.Invariant($"approachPoints/{j}"));
+            }
         }
-        foreach (var read in Reads(p))
-            if (read["target"]?["source"]?.GetValue<string>() == "ui") Reject("NavigationObservationInvalid");
-        if (!SameActor(p.Motion.Grounded, p.ActorSelector)) Reject("NavigationIdentityInvalid");
+        // Keep the legacy ordering of source checks after all target checks.
+        if (uiReads is not null) foreach (var field in uiReads) Reject("NavigationObservationInvalid", field);
+        if (!SameActor(p.Motion.Grounded, p.ActorSelector)) Reject("NavigationIdentityInvalid", "motion/grounded/target");
+
+        void NumberVector(NavigationVectorReads v, string field)
+        {
+            Scalar(v.X, "number", field + "/x");
+            Scalar(v.Y, "number", field + "/y");
+            Scalar(v.Z, "number", field + "/z");
+            if (JsonNode.DeepEquals(v.X, v.Y) || JsonNode.DeepEquals(v.X, v.Z) || JsonNode.DeepEquals(v.Y, v.Z))
+                Reject("NavigationObservationInvalid", field);
+        }
+
+        void Scalar(JsonObject read, string type, string field)
+        {
+            try { ContractSemantics.CheckRead(read); }
+            catch (ContractException error) when (diagnostics is not null) { Reject(error.Code, field); return; }
+            if (read["valueType"]?["type"]?.GetValue<string>() != type) Reject("NavigationObservationInvalid", field + "/valueType");
+            if (read["target"]?["source"]?.GetValue<string>() == "ui") (uiReads ??= []).Add(field + "/target/source");
+        }
     }
     public static IEnumerable<JsonObject> Reads(NavigationProfile p)
     {
@@ -149,15 +191,6 @@ public static class NavigationProfileValidation
         foreach (var t in p.Targets) yield return t.Uncollected;
     }
     public static IEnumerable<JsonObject> Components(NavigationVectorReads v) { yield return v.X; yield return v.Y; yield return v.Z; }
-    private static void NumberVector(NavigationVectorReads v)
-    {
-        foreach (var r in Components(v)) Scalar(r, "number");
-        var refs = Components(v).ToArray();
-        if (JsonNode.DeepEquals(refs[0], refs[1]) || JsonNode.DeepEquals(refs[0], refs[2]) || JsonNode.DeepEquals(refs[1], refs[2]))
-            Reject("NavigationObservationInvalid");
-    }
-    private static void Scalar(JsonObject r, string type)
-    { ContractSemantics.CheckRead(r); if (r["valueType"]?["type"]?.GetValue<string>() != type) Reject("NavigationObservationInvalid"); }
     private static bool SameActor(JsonObject r, JsonObject selector) => r["target"]?["source"]?.GetValue<string>() == "object"
         && JsonNode.DeepEquals(r["target"]?["selector"], selector);
     public static bool Contains(NavigationSurvey s, NavigationVector v) => v.IsFinite && v.X >= s.Min.X && v.X <= s.Max.X
@@ -167,5 +200,4 @@ public static class NavigationProfileValidation
     private static bool Unit(NavigationVector v) => v.IsFinite && Math.Abs(v.Dot(v) - 1) <= 1e-6;
     public static bool Near(NavigationVector a, NavigationVector b) => a.IsFinite && b.IsFinite
         && Math.Abs(a.X - b.X) <= 1e-6 && Math.Abs(a.Y - b.Y) <= 1e-6 && Math.Abs(a.Z - b.Z) <= 1e-6;
-    private static void Reject(string code) => throw new ContractException(code);
 }

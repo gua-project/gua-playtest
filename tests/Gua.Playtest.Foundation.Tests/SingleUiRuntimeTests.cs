@@ -95,7 +95,11 @@ public sealed class SingleUiRuntimeTests
         environment["permissions"]!["reads"] = new JsonArray(read.DeepClone());
         environment["permissions"]!["actionIds"] = mode == "forbidden" ? new JsonArray("reset") : new JsonArray("click");
         environment["profile"] = "Debug"; environment["trace"]!["savePolicy"] = "always";
-        environment["limits"]!["prepareTimeoutMilliseconds"] = 5000; environment["limits"]!["waitTimeoutMilliseconds"] = 1000;
+        environment["limits"]!["prepareTimeoutMilliseconds"] = 5000;
+        // The SDK also uses this timeout for the initial WebSocket snapshot.
+        // The private completion case needs to reach the click to test redaction.
+        // Keep the two-second Running ceiling and all deadline cases unchanged.
+        environment["limits"]!["waitTimeoutMilliseconds"] = mode == "ui-click-host-private-event" ? 5000 : 1000;
         environment["limits"]!["cleanupTimeoutMilliseconds"] = 3000;
         using var port = new TcpListener(IPAddress.Loopback, 0); port.Start(); int number = ((IPEndPoint)port.LocalEndpoint).Port; port.Stop();
         environment["connection"] = new JsonObject { ["endpoint"] = $"ws://127.0.0.1:{number}" };
@@ -143,7 +147,10 @@ public sealed class SingleUiRuntimeTests
         else Assert.Empty(recordings);
         if(mode=="ui-click-host-private-event")
         {
+            Assert.Equal("Passed",result.RootElement.GetProperty("status").GetString());
             Assert.Equal("GoalSatisfied",result.RootElement.GetProperty("code").GetString());
+            Assert.True(details.GetProperty("click").GetProperty("succeeded").GetBoolean());
+            Assert.DoesNotContain("private-completion-marker",output.ToString());
             foreach(var file in Directory.GetFiles(details.GetProperty("artifactDirectory").GetString()!,"*",SearchOption.AllDirectories))
                 Assert.DoesNotContain("private-completion-marker",await File.ReadAllTextAsync(file));
         }
@@ -160,6 +167,14 @@ public sealed class SingleUiRuntimeTests
         Assert.Equal(ResultReadState.Verified, (await RunArtifactReader.ReadResultAsync(details.GetProperty("artifactDirectory").GetString()!,new(8*1024*1024,8*1024*1024,10000,65536))).State);
         var events=Directory.GetFiles(details.GetProperty("artifactDirectory").GetString()!,"events.jsonl",SearchOption.AllDirectories)
             .SelectMany(File.ReadLines).Select(line=>JsonNode.Parse(line)!).ToArray();
+        if (mode == "ui-click-host-private-event")
+        {
+            Assert.Contains(events, item => item["type"]!.GetValue<string>() == "runner.preparation" &&
+                item["data"]?["stage"]?.GetValue<string>() == "Synchronize" && item["data"]?["code"]?.GetValue<string>() == "Completed");
+            var completed = Assert.Single(events, item => item["type"]!.GetValue<string>() == "runner.ui-click" &&
+                item["data"]?["Succeeded"]?.GetValue<bool>() == true);
+            Assert.Equal(details.GetProperty("click").GetProperty("requestId").GetUInt64(), completed["data"]!["RequestId"]!.GetValue<ulong>());
+        }
         var timing = details.GetProperty("observationTiming");
         Assert.Equal("playtest.observation-timing.v1", timing.GetProperty("schema").GetString());
         Assert.Equal(JsonValueKind.Number, timing.GetProperty("primaryObservedTicks").ValueKind);

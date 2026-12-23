@@ -19,7 +19,7 @@ using Xunit;
 namespace Gua.Playtest.Foundation.Tests;
 
 [Collection("Preparation owner timing")]
-public sealed class GuaRunArtifactsTests : IDisposable
+public sealed partial class GuaRunArtifactsTests : IDisposable
 {
     private readonly string root = Path.Combine(AppContext.BaseDirectory, "real-gua-artifacts-" + Guid.NewGuid().ToString("N"));
     private const string Secret = "resolved-secret-marker";
@@ -48,6 +48,28 @@ public sealed class GuaRunArtifactsTests : IDisposable
         ConfirmCore(capture, new(primary, [], [new("OriginalProvider", Secret)]));
     private static async Task ConfirmCore(GuaRunArtifacts capture, RunSnapshot snapshot)
         => Assert.True(await capture.ConfirmPrimaryAsync(snapshot, CancellationToken.None));
+
+    [Fact]
+    public async Task A_late_setup_completion_cannot_overwrite_the_frozen_wait_before_primary_persistence()
+    {
+        var store = Store();
+        await using var capture = new GuaRunArtifacts(store, Metadata, Limits, Options(), Redactor);
+        var receipt = new GuardedUiReceipt(GuaRemoteDispatchState.Enqueued, true, 41, null, "enqueued",
+            "host", 1, "Player", 3, "load") { ActionExecutionId = "operation" };
+        capture.RecordSetup(receipt);
+        var timeout = new PrimaryResult(ResultStatus.Failed, new(RunReason.PreparationTimeout, RunPhase.Preparation, RunOrigin.Runner));
+        GuardedUiReceipt? playing = null;
+        capture.CloseActionWaits(new(timeout, [], []), ref playing);
+        capture.RecordSetup(receipt with { State = GuaRemoteDispatchState.Completed, Succeeded = true });
+        Assert.Equal("TimedOut", capture.SetupResult!.Status);
+        Assert.Equal("Enqueued", capture.SetupResult.Stage);
+        Assert.Null(capture.SetupResult.Succeeded);
+        await Confirm(capture, timeout);
+        await capture.CompleteAsync(Outcome(timeout), DateTimeOffset.UtcNow);
+        var events = GuaTraceReader.Read(capture.Trace.ArtifactPath).Events;
+        Assert.Single(events, e => e.Type == "runner.setup-click");
+        Assert.Single(events, e => e.Type == "runner.action-unconfirmed");
+    }
 
     [Theory]
     [InlineData(false)] [InlineData(true)]

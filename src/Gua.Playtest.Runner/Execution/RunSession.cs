@@ -316,6 +316,20 @@ public sealed class RunSession
             throw FiniteOperation.DeadlineReached("PreparationDeadlineReached");
         return now;
     }
+    internal void VerifySetupDispatch(TimeSpan deadline, CancellationToken token)
+    {
+        // The timer continuation may still be queued when a target resolves.
+        // Read the authoritative clock after all provider/ownership checks.
+        _ = ReadPreparationReal();
+        lock (arbitrationGate)
+        {
+            if (lastReal >= deadline) throw FiniteOperation.DeadlineReached("SetupDeadlineReached");
+            token.ThrowIfCancellationRequested();
+            callerCancellation.ThrowIfCancellationRequested();
+            if (State != ExecutionState.Preparing || executorClosing || AbandonedEvaluation || HasQueuedTerminalEvidence)
+                throw new InvalidOperationException("PreparationClosed");
+        }
+    }
     public void BeginRunning()
     {
         Require(ExecutionState.Preparing);

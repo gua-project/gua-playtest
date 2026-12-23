@@ -14,6 +14,11 @@
     <PackageReference Include="Gua.Execution.Custom" Version="[1.0.0]" />
     <PackageReference Include="Gua.Execution.Godot" Version="[1.0.0]" />
     <EmbeddedResource Include="DashboardAssets/*" />
+    <EmbeddedResource Include="../../docs/schemas/gua-1.1.1/LICENSE" LogicalName="Authoring.Gua.LICENSE" />
+    <EmbeddedResource Include="../../fixtures/contracts/scenario.json;../../fixtures/contracts/scenario.yaml;../../fixtures/contracts/environment.json;../../fixtures/contracts/plan.json;../../fixtures/contracts/recording.json"
+                      LogicalName="Authoring.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../fixtures/authoring/playtest.code-workspace;../../fixtures/authoring/typo.scenario.json;../../fixtures/authoring/typo.scenario.yaml"
+                      LogicalName="Authoring.%(Filename)%(Extension)" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../Gua.Playtest.Runner/Gua.Playtest.Runner.csproj" />
     <ProjectReference Include="../Gua.Playtest.GuaIntegration/Gua.Playtest.GuaIntegration.csproj" />

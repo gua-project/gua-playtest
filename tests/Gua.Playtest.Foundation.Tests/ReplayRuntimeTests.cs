@@ -35,6 +35,8 @@ public sealed class ReplayRuntimeTests
     [InlineData("on-goal-refused", 2, 0)]
     [InlineData("save-failure", 11, 1)]
     [InlineData("offset-window", 2, 0)]
+    [InlineData("setup-id", 2, 0)]
+    [InlineData("setup-selector", 1, 1)]
     public async Task Packaged_composition_requires_candidate_consent_and_genuine_full_trial(string mode, int expectedExit, int expectedClicks)
     {
         if (!OperatingSystem.IsWindows())
@@ -51,13 +53,21 @@ public sealed class ReplayRuntimeTests
         scenario["constraints"]!["maxActions"] = mode == "no-budget" ? 0 : mode is "no-goal" or "cancel-after-send" ? 2 : 1;
         environment["permissions"]!["reads"] = new JsonArray(read.DeepClone());
         environment["permissions"]!["actionIds"] = new JsonArray("click");
+        bool reserved = mode is "setup-id" or "setup-selector";
+        if (reserved)
+        {
+            // Loading clicks start once and sets checked. A Recording must not
+            // acquire another load by naming the same control via a role.
+            scenario["setup"] = scenario["goal"]!["success"]!.DeepClone();
+            environment["fixture"] = new JsonObject { ["fixtureId"] = "save1" };
+        }
         environment["profile"] = mode == "player" ? "Player" : "Debug"; environment["trace"]!["savePolicy"] = "always";
         environment["limits"]!["prepareTimeoutMilliseconds"] = 5000; environment["limits"]!["waitTimeoutMilliseconds"] = 1000;
         environment["limits"]!["cleanupTimeoutMilliseconds"] = 3000;
         // These rows verify real composition, not a one-second host SLA.
         // Exact deadline/fresh-capture boundaries are checked with virtual clocks.
         var nativeProgress = mode is "success" or "player" or "already" or "failure" or "save-failure" or "no-goal" or "cancel-after-send" or "no-result" or "on-goal" or "late-goal";
-        if (nativeProgress)
+        if (nativeProgress || reserved)
         {
             scenario["constraints"]!["maxDurationMilliseconds"] = 15000;
             environment["limits"]!["maxDurationMilliseconds"] = 15000;
@@ -73,6 +83,7 @@ public sealed class ReplayRuntimeTests
         await File.WriteAllTextAsync(Path.Combine(root, "environment.json"), environment.ToJsonString());
         var recording = JsonNode.Parse("""{"schemaVersion":1,"steps":[{"action":"click","target":{"id":"start"},"relativeMilliseconds":0,"preRevision":1,"postRevision":1,"sensitive":false}]}""")!;
         if (mode == "multiple") recording["steps"]!.AsArray().Add(recording["steps"]![0]!.DeepClone());
+        if (mode == "setup-selector") recording["steps"]![0]!["target"] = new JsonObject { ["role"] = "button", ["name"] = "Start" };
         if (mode == "offset-window") recording["steps"]![0]!["relativeMilliseconds"] = 1500;
         await File.WriteAllTextAsync(Path.Combine(root, "recording.json"), recording.ToJsonString());
         var managed = Path.Combine(root, "plans");
@@ -97,6 +108,7 @@ public sealed class ReplayRuntimeTests
                 "late-goal" => "ui-click-host-late-goal", _ => "ui-click-host"
             }, "--argument", pid };
         if (mode is not ("candidate-refused" or "on-goal-refused")) args.Add("--allow-candidate");
+        if (reserved) args.AddRange(["--setup-click", "save1=start"]);
         if (mode == "candidate-refused")
         {
             var source = Directory.CreateTempSubdirectory();
@@ -158,6 +170,14 @@ public sealed class ReplayRuntimeTests
         }
         using var command = JsonDocument.Parse(output.ToString());
         var summary = command.RootElement.GetProperty("code").GetString() + " (" + Path.Combine(root, "command.json") + ")";
+        if (mode == "setup-id") Assert.Equal("ReplayLaneUnsupported", command.RootElement.GetProperty("code").GetString());
+        if (mode == "setup-selector")
+        {
+            Assert.Equal("ActionFailed", command.RootElement.GetProperty("code").GetString());
+            var attempted = command.RootElement.GetProperty("details");
+            Assert.Equal("Succeeded", attempted.GetProperty("setupClick").GetProperty("status").GetString());
+            Assert.Equal(0, attempted.GetProperty("progress").GetProperty("dispatchedSteps").GetInt32());
+        }
         if (mode == "no-goal")
         {
             // This case tests independent

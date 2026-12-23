@@ -72,7 +72,7 @@ internal static class ProfileCommand
                 problem = "ProfileReplayPlanInvalid";
                 var managed = StaticPathAuthority.Directory(One("--managed-root"), roots, problem);
                 if (report.Document is not ReplayPlanDocument replayPlan) return await Fail(problem);
-                var resolved = ReplayRunCommand.Resolve(report, replayPlan, environment);
+                var resolved = ReplayRunCommand.Resolve(report, replayPlan, environment, options);
                 await ReplayRunCommand.CheckAdoptionAsync(managed, StaticPathAuthority.File(One("--plan"), roots, problem),
                     resolved.Replay, RuntimeRunTarget.CreateRedactor(null), options.ContainsKey("--allow-candidate"), ct);
             }

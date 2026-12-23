@@ -128,9 +128,17 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             var index = Completed;
             if (pending || index >= recording.Steps.Count || string.IsNullOrEmpty(request.NodeId) || request.Sensitive)
                 throw new InvalidOperationException("ReplayDuplicateOrChangedSend");
+            // A role/name selector can resolve to the preparation-only load
+            // control even when the Recording never mentioned its ID.
+            if (request.NodeId == policy.SetupTargetId)
+            {
+                requestId = 0;
+                return GuaActionError.Unsupported;
+            }
             var selector = GuardedUiReplayPolicy.Selector(recording.Steps[index].Target!);
             var absolute = start + index;
-            var receipt = calls.SendAsync(index, beforeSend =>
+            var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var receipt = calls.SendGuardedAsync(index, published.Task, beforeSend =>
             {
                 verify();
                 if (absolute != 0) advance(token);
@@ -146,10 +154,16 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                         beforeSend();
                         gate.BeginSend();
                         pending = true;
-                    }, token);
+                    }, token, published, absolute);
                 }
                 catch { ObservationCallDiagnostics.Replay(35); throw; }
                 ObservationCallDiagnostics.Replay(31, result.RequestId ?? 0, (int)result.State);
+                if (result is { DispatchBegan: true, State: GuaRemoteDispatchState.Rejected })
+                {
+                    record(absolute, result.AwaitConfirmation());
+                    return new ReplaySend<GuardedUiReceipt>(result, false)
+                    { ConfirmRejection = () => record(absolute, result) };
+                }
                 record(absolute, result);
                 return new ReplaySend<GuardedUiReceipt>(result,
                     result.State is GuaRemoteDispatchState.Enqueued or GuaRemoteDispatchState.Completed);
@@ -162,7 +176,8 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
         public bool TryPollActionEvent(ulong requestId, out GuaActionEvent result)
         {
             var click = active ?? throw new InvalidOperationException("ReplaySendRequired");
-            var value = calls.PollAsync(Completed, () =>
+            GuardedUiReceipt? reply = null;
+            var value = calls.PollGuardedAsync(Completed, () =>
             {
                 verify();
                 ObservationCallDiagnostics.Replay(32, requestId);
@@ -170,10 +185,20 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                 try { receipt = click.Poll(); }
                 catch { ObservationCallDiagnostics.Replay(36, requestId); throw; }
                 ObservationCallDiagnostics.Replay(33, receipt.RequestId ?? 0, (int)receipt.State);
-                if (receipt.State != GuaRemoteDispatchState.Enqueued) record(start + Completed, receipt);
+                if (receipt.State == GuaRemoteDispatchState.Completed)
+                {
+                    reply = receipt;
+                    record(start + Completed, receipt.AwaitConfirmation());
+                }
+                else if (receipt.State != GuaRemoteDispatchState.Enqueued) record(start + Completed, receipt);
                 var found = click.TryRecordingEvent(requestId, out var completion);
                 ObservationCallDiagnostics.Replay(34, requestId, found ? 1 : 0);
                 return (found, completion, found && completion.Succeeded);
+            }, () =>
+            {
+                // Confirmation belongs to the owner even if cancellation
+                // prevents the scheduler from receiving the return value.
+                if (reply is not null) record(start + Completed, reply);
             }, token).AsTask().GetAwaiter().GetResult();
             result = value.Result;
             if (value.Found)

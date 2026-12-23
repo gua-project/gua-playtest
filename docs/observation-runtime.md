@@ -41,8 +41,10 @@ must additionally bind that executable and its DLL/package hashes to the selecte
 source commit/archive. The command does not infer archive provenance from a hash.
 
 `observe-run` requires a success condition and allows a failure condition.
-It refuses Setup, fixture, credentials, navigation, input permissions and raw
-input before launching. Player and Debug require the actual host profile to match.
+An optional immediate `Scenario.setup` is checked in the initial Goal sample.
+Only the current state is available here. Omit `fixture` or use `{"fixtureId":"current"}`.
+Named loads, inline credentials, navigation, input permissions and raw input
+are refused before launch. Player and Debug require the actual host profile to match.
 
 ## Condition reads
 
@@ -101,8 +103,11 @@ Trace capture failure disables further capture storage but keeps valid observati
 values available to Goal evaluation. Missing primary persistence or finalization
 failure remains postprocessing debt and cannot replace the original primary.
 Fresh captures run synchronous SDK reads on a dedicated worker, preserving the
-serialized gate and cancellation checks. The serial monitor joins each request
-before replacing it; completed workers exit rather than forming a retained pool.
+serialized gate and cancellation checks. Standalone reads before synchronization
+honor cancellation both before and after the SDK call. Once a synchronized
+Running read passes the gate, the monitor joins it within its remaining deadline
+and retains its sample or failure even if an action reply has ended the wait.
+Completed workers exit rather than forming a retained pool.
 This removes shared-pool queueing at capture start without extending its deadline
 or promising completion when SDK I/O or the OS is delayed.
 

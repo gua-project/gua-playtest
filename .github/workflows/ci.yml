@@ -72,6 +72,8 @@ jobs:
             artifacts/tests/fixture-runs/**/observations.json
             artifacts/tests/fixture-runs/**/miss.json
             artifacts/tests/fixture-runs/**/ownership.json
+            artifacts/tests/fixture-runs/**/start.json
+            artifacts/tests/fixture-runs/**/inputs.json
             artifacts/tests/scripted-explore/**/primary.json
             artifacts/tests/scripted-explore/**/completion.json
             artifacts/tests/scripted-explore/**/result.json

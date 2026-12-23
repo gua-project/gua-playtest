@@ -20,6 +20,7 @@ public sealed class GuardedReplayTests
         public int Sends;
         public CancellationToken DispatchClosed { get; init; }
         public Action? BeforeSuffixRead { get; init; }
+        public Action? RefuseCompletion { get; init; }
         private bool prefixConfirmed;
         public ValueTask<T> ReadAsync<T>(Func<T> callback, CancellationToken token)
         {
@@ -32,6 +33,11 @@ public sealed class GuardedReplayTests
         {
             token.ThrowIfCancellationRequested();
             var result = callback();
+            if (result.Found && RefuseCompletion is { } expired)
+            {
+                expired();
+                return ValueTask.FromResult((false, default(T)!, false));
+            }
             prefixConfirmed = result.Found;
             return ValueTask.FromResult(result);
         }
@@ -41,6 +47,33 @@ public sealed class GuardedReplayTests
             var result = callback(() => { token.ThrowIfCancellationRequested(); Sends++; boundary?.Invoke(); });
             after?.Invoke(); return ValueTask.FromResult(result.Value);
         }
+    }
+    [Fact]
+    public async Task An_owner_rejected_poll_cannot_publish_a_confirmed_replay_step()
+    {
+        using var host = new GuaRuntime();
+        using var observation = new BridgeObservations(Start(host), GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        using var click = observation.CreateGuardedUiClick();
+        using var expired = new CancellationTokenSource();
+        var calls = new Calls(after: () =>
+        {
+            Assert.True(host.TryConsumeAction(GuaActionType.Click, "start", out var request));
+            host.EmitActionResult(request, true);
+        }) { RefuseCompletion = expired.Cancel };
+        var receipts = new List<GuardedUiReceipt>();
+        var replay = new GuaGuardedUiReplay(new(["click"], [], 100, 65536), () => click,
+            _ => throw new InvalidOperationException("UnexpectedSuffix"), () => { }, _ => { },
+            (_, receipt) => receipts.Add(receipt), TimeSpan.FromMilliseconds(5));
+        var batch = Batch();
+        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await replay.PlayAsync(batch, calls, expired.Token));
+        Assert.Equal(1, calls.Sends);
+        Assert.All(receipts, receipt => Assert.Equal("Pending", receipt.Status));
+        var completion = Assert.Single(receipts, receipt => receipt.State == GuaRemoteDispatchState.Completed);
+        Assert.Equal("HostCompleted", completion.Stage);
+        Assert.True(completion.Succeeded);
+        Assert.Equal("TimedOut", completion.EndWait(false).Status);
+        Assert.False(host.TryConsumeAction(GuaActionType.Click, "start", out _));
     }
     [Fact]
     public async Task GoalClosureBeforeQueuedTargetReadOmitsMissingSuffix()
