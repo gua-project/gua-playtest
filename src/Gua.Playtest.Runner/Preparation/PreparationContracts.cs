@@ -7,7 +7,8 @@ public enum PlayMode { Explore, Replay }
 public enum PreparationStage { Started, Ownership, Launch, Connect, Identity, Setup, Planner, Synchronize, Preconditions, Ready, RetryDelay }
 public enum PreparationCode { Started, Completed, Busy, LaunchFailed, ConnectionFailed, IdentityMismatch, CapabilityUnavailable,
     OutstandingRequests, SetupForbidden, SetupFailed, SetupUnconfirmed, PlannerUnavailable, IdentityUnavailable, SynchronizationFailed, StaleObservation, PreconditionsUnsatisfied,
-    Cancelled, Timeout, ProcessExited, TraceUnavailable, NavigationUnavailable, NavigationIncompatible }
+    Cancelled, Timeout, ProcessExited, TraceUnavailable, NavigationUnavailable, NavigationIncompatible,
+    InvalidContract, ObservationContractViolation }
 public sealed record PreparationEvent(PreparationStage Stage, PreparationCode Code);
 /// <summary>Worker-safe, owner-independent adapter to the common Trace lifecycle sink, entered before launching.
 /// Record may persist evidence only; it has no Run/cleanup/dispatch authority. Never Planner feedback.</summary>
@@ -87,7 +88,12 @@ public interface IPreparationPlannerCheck
 }
 public sealed class PreparationException(PreparationStage stage, PreparationCode code,
     Exception? innerException = null, RunPhase phase = RunPhase.Preparation)
-    : RunFailureException(new(RunReason.ExecutionError, phase, RunOrigin.Host), innerException)
+    : RunFailureException(code switch
+    {
+        PreparationCode.InvalidContract => new(RunReason.InvalidContract, phase, RunOrigin.Contract),
+        PreparationCode.ObservationContractViolation => new(RunReason.ObservationContractViolation, phase, RunOrigin.Contract),
+        _ => new(RunReason.ExecutionError, phase, RunOrigin.Host)
+    }, innerException)
 {
     public PreparationStage Stage { get; } = stage;
     public PreparationCode Code { get; } = code;

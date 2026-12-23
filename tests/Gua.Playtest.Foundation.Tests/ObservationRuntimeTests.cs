@@ -272,9 +272,41 @@ public sealed class ObservationRuntimeTests : IDisposable
         else
         {
             Assert.Equal("HostCompleted", load["stage"]!.GetValue<string>());
+            Assert.Equal(code == "SetupFailed" ? "Failed" : "Succeeded", load["status"]!.GetValue<string>());
             Assert.Equal(mode == "ui-click-host", load["succeeded"]!.GetValue<bool>());
             if (code == "SetupFailed") Assert.NotEqual(0, load["guaErrorCode"]!.GetValue<int>());
         }
+    }
+
+    [Theory]
+    [InlineData("ambiguous-one")]
+    [InlineData("property-mismatch")]
+    public async Task An_invalid_setup_observation_cannot_be_reported_as_an_unsatisfied_precondition(string mode)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var args = await Inputs(mode, Port());
+        var file = Path.Combine(root, "scenario.json");
+        var scenario = JsonNode.Parse(File.ReadAllText(file))!;
+        var success = scenario["goal"]!["success"]!;
+        scenario["setup"] = (success["condition"] ?? success).DeepClone();
+        File.WriteAllText(file, scenario.ToJsonString());
+        using var output = new StringWriter();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var exit = await CliApplication.ExecuteAsync(args, output, stop.Token);
+        var result = JsonNode.Parse(output.ToString())!;
+        Assert.Equal("ObservationContractViolation", result["code"]!.GetValue<string>());
+        Assert.Equal(2, exit);
+        Assert.Equal("Invalid", result["status"]!.GetValue<string>());
+        var details = result["details"]!;
+        Assert.Equal("Preparation", details["phase"]!.GetValue<string>());
+        Assert.Equal("Contract", details["origin"]!.GetValue<string>());
+        Assert.Equal("Preconditions", details["preparation"]!["stage"]!.GetValue<string>());
+        Assert.Equal(0, details["actions"]!.GetValue<int>());
+        Assert.Equal(0, details["plannerRequests"]!.GetValue<int>());
+        Assert.True(IsExited(details["ownedProcessId"]!.GetValue<int>()));
+        var saved = JsonNode.Parse(File.ReadAllText(Path.Combine(details["artifactDirectory"]!.GetValue<string>(), "primary.json")))!;
+        Assert.Equal("ObservationContractViolation", saved["result"]!["cause"]!["reason"]!.GetValue<string>());
+        Assert.Equal("Invalid", saved["result"]!["status"]!.GetValue<string>());
     }
 
     [Theory]

@@ -154,8 +154,10 @@ internal static class ObservationRunCommand
                 lock (captureGate)
                 {
                     if (capturesClosed || inputReceipts.GetValueOrDefault(receipt.ActionExecutionId) == receipt) return;
+                    artifacts.Dispatch.Input.Take();
                     inputReceipts[receipt.ActionExecutionId] = receipt;
-                    if (capturesDisabled) return;
+                    if (capturesDisabled ||
+                        receipt.State == GuaRemoteDispatchState.Completed && receipt.Status == ActionAttemptStatus.Pending) return;
                     capturesDisabled = !CaptureWithoutPrimaryAuthority(() =>
                     {
                         var step = artifacts.Trace.BeginStep(GuaTraceStepKind.Mark, "Guarded game input");
@@ -168,11 +170,13 @@ internal static class ObservationRunCommand
             }
             void RecordClick(GuardedUiReceipt receipt)
             {
-                recording?.ObserveReceipt(receipt);
                 lock (captureGate)
                 {
                     if (capturesClosed) return;
+                    artifacts.Dispatch.Click.Take();
                     lastClick = receipt = receipt with { RunId = store.RunId };
+                    if (receipt.State == GuaRemoteDispatchState.Completed && receipt.Status == nameof(ActionAttemptStatus.Pending)) return;
+                    recording?.ObserveReceipt(receipt);
                     if (capturesDisabled) return;
                     capturesDisabled = !CaptureWithoutPrimaryAuthority(() =>
                     {
@@ -213,6 +217,7 @@ internal static class ObservationRunCommand
                     }, singleClick && !scriptedExplore, precondition, scriptedExplore, target.Network, target.Profile)
                 {
                     Timing = observationTiming,
+                    Dispatch = artifacts.Dispatch,
                     CreateInput = presses is null ? null : source => presses.CreateOwner(source, store.RunId)
                 };
             });
@@ -232,7 +237,7 @@ internal static class ObservationRunCommand
             {
                 explore = new(endpoint, () => connector.Connection!, clock, targetId!, checked((int)limits.MaxObservationNodes),
                     checked((int)limits.MaxObservationBytes), Ms(limits.WaitTimeoutMilliseconds),
-                    () => target.Verify(launcher.Process), RecordClick, CreateRecording,
+                    () => target.Verify(launcher.Process), run.PostException, RecordClick, CreateRecording,
                     (logicalId, snapshot) =>
                     {
                         lock (captureGate)
@@ -307,7 +312,7 @@ internal static class ObservationRunCommand
                     lock (captureGate)
                     {
                         capturesClosed = true;
-                        artifacts.CloseActionWaits(snapshot, ref lastClick, inputReceipts);
+                        artifacts.CloseActionWaits(snapshot, ref lastClick, inputReceipts, preparation.AcceptedSetup);
                         return artifacts.ConfirmPrimaryAsync(snapshot, cancel);
                     }
                 });

@@ -5,16 +5,28 @@ using Gua.Testing;
 
 namespace Gua.Playtest.GuaIntegration;
 
-public interface IGuardedReceipt
+public interface IGuardedReceipt<T>
 {
     GuaRemoteDispatchState State { get; }
     bool DispatchBegan { get; }
     bool? Succeeded { get; }
+    T AwaitConfirmation();
+}
+
+/// <summary>One serialized dispatch at a time. The SDK can block after the
+/// final authorization, before the owner knows whether it enqueued a request.
+/// Publish without taking a trace lock or running caller code in that window.
+/// The owner consumes the attempt on first receipt or when freezing its Run.</summary>
+public sealed class GuardedDispatchProgress<T> where T : class, IGuardedReceipt<T>
+{
+    private T? attempt;
+    internal void Publish(T value) => Volatile.Write(ref attempt, value);
+    public T? Take() => Interlocked.Exchange(ref attempt, null);
 }
 
 public sealed record GuardedUiReceipt(GuaRemoteDispatchState State, bool DispatchBegan, ulong? RequestId,
     bool? Succeeded, string Reason, string SourceId, ulong SessionEpoch, string Profile, ulong Revision, string? NodeId = null,
-    int? GuaErrorCode = null, string? DispatchError = null) : IGuardedReceipt
+    int? GuaErrorCode = null, string? DispatchError = null) : IGuardedReceipt<GuardedUiReceipt>
 {
     public string? RunId { get; init; }
     public string? ActionExecutionId { get; init; }
@@ -28,8 +40,10 @@ public sealed record GuardedUiReceipt(GuaRemoteDispatchState State, bool Dispatc
         GuaRemoteDispatchState.Rejected => ActionAttemptStatus.Rejected,
         _ => ActionAttemptStatus.Pending
     }).ToString();
-    public GuardedUiReceipt EndWait(bool cancelled) => EndedAs is null &&
-        State is GuaRemoteDispatchState.Enqueued or GuaRemoteDispatchState.Uncertain
+    // Keep the original host reply even if the Runner could not adopt it.
+    public GuardedUiReceipt AwaitConfirmation() => State == GuaRemoteDispatchState.Completed && EndedAs is null
+        ? this with { EndedAs = ActionAttemptStatus.Pending } : this;
+    public GuardedUiReceipt EndWait(bool cancelled) => Status == nameof(ActionAttemptStatus.Pending)
         ? this with { EndedAs = cancelled ? ActionAttemptStatus.Aborted : ActionAttemptStatus.TimedOut } : this;
     public string Stage => (State == GuaRemoteDispatchState.Completed ? ConfirmedActionStage.HostCompleted :
         RequestId.HasValue ? ConfirmedActionStage.Enqueued :
@@ -51,9 +65,11 @@ public sealed class GuardedUiClick : IDisposable
     private volatile bool buildMismatch;
     public bool BuildMismatchObserved => buildMismatch;
     private readonly RuntimeNetworkProfile? networkProfile;
+    private readonly GuardedDispatchProgress<GuardedUiReceipt>? progress;
     internal GuardedUiClick(GuaWebSocketContext observation, GuaObservationProfile profile, BridgeSessionIdentity identity,
-        RuntimeNetworkProfile? networkProfile = null)
+        RuntimeNetworkProfile? networkProfile = null, GuardedDispatchProgress<GuardedUiReceipt>? progress = null)
     {
+        this.progress = progress;
         this.networkProfile = networkProfile;
         this.observation = observation; this.profile = profile;
         // Public factory verifies guarded_dispatch_v1 and source identity on both connections.
@@ -134,7 +150,10 @@ public sealed class GuardedUiClick : IDisposable
             {
                 token.ThrowIfCancellationRequested();
                 beforeDispatch();
-                receipt = receipt with { DispatchBegan = true };
+                // Publish the irreversible boundary before the synchronous SDK
+                // waits for a reply. Neither enqueue nor request ID is known yet.
+                receipt = receipt with { DispatchBegan = true, State = GuaRemoteDispatchState.Uncertain, Reason = "unconfirmed" };
+                progress?.Publish(receipt);
             });
             return receipt = Snapshot();
         }

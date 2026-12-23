@@ -16,6 +16,13 @@ public sealed record GuaArtifactCompletion(PersistenceResult Persistence, IReadO
     public int ExitCode(RunOutcome original) => Persistence.ExitCode(original);
 }
 
+internal sealed class RunDispatchProgress
+{
+    internal GuardedDispatchProgress<GuardedUiReceipt> Setup { get; } = new();
+    internal GuardedDispatchProgress<GuardedUiReceipt> Click { get; } = new();
+    internal GuardedDispatchProgress<GuardedInputReceipt> Input { get; } = new();
+}
+
 /// <summary>Trusted composition across Runner and GuaIntegration, serialized by the execution
 /// owner except the worker-safe Preparation trace port. No production host capability is granted.</summary>
 public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
@@ -79,15 +86,24 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
 
     private PreparationEvent? preparation;
     private bool actionWaitsClosed;
+    private GuardedUiReceipt? completedLoad;
+    internal RunDispatchProgress Dispatch { get; } = new();
     internal GuardedUiReceipt? SetupResult { get; private set; }
     // The transport receipt is immutable. Close the wait in a different event,
     // preserving both the original response and the latest confirmed stage.
     internal void CloseActionWaits(RunSnapshot snapshot, ref GuardedUiReceipt? lastClick,
-        Dictionary<string, GuardedInputReceipt>? inputs = null)
+        Dictionary<string, GuardedInputReceipt>? inputs = null, HostPreparation.SetupResult? acceptedSetup = null)
     {
         lock (gate)
         {
             actionWaitsClosed = true;
+            if (completedLoad is { } reply && acceptedSetup is { Index: 0 } &&
+                (reply.Succeeded, acceptedSetup.Receipt) is (true, SetupReceipt.Confirmed) or (false, SetupReceipt.Failed))
+                TraceSetup(SetupResult = reply);
+            completedLoad = null;
+            if (Dispatch.Setup.Take() is { } load) SetupResult = load with { RunId = RunId };
+            if (Dispatch.Click.Take() is { } click) lastClick = click with { RunId = RunId };
+            if (inputs is not null && Dispatch.Input.Take() is { } input) inputs[input.ActionExecutionId] = input;
             bool aborted = !snapshot.Events.Any(e => e.Reason is RunReason.WaitExpired or RunReason.MaxDuration or RunReason.PreparationTimeout)
                 && snapshot.Primary.Cause.Reason is not (RunReason.PreparationTimeout or RunReason.MaxDuration or RunReason.WaitExpired);
             void RecordEnd<T>(T receipt)
@@ -114,18 +130,31 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
         lock (gate)
         {
             if (actionWaitsClosed || primary is not null || completionAttempted) return;
+            Dispatch.Setup.Take();
             SetupResult = receipt with { RunId = RunId };
-            try
+            // Host completion precedes the owner's finite Setup check. Keep the
+            // original reply, but let that check decide whether it arrived in time.
+            if (receipt.State == GuaRemoteDispatchState.Completed)
             {
-                var step = Trace.BeginStep(GuaTraceStepKind.Lifecycle, "Approved fixture load");
-                if (string.IsNullOrEmpty(step) ||
-                    !Trace.Record(step, "runner.setup-click", JsonSerializer.SerializeToElement(SetupResult)))
-                    captureFailed = true;
-                Trace.EndStep(step, receipt.State == GuaRemoteDispatchState.Enqueued || receipt.Succeeded == true
-                    ? GuaTraceOutcome.Passed : GuaTraceOutcome.Failed);
+                completedLoad = SetupResult;
+                SetupResult = completedLoad.AwaitConfirmation();
+                return;
             }
-            catch { captureFailed = true; }
+            TraceSetup(SetupResult);
         }
+    }
+    private void TraceSetup(GuardedUiReceipt receipt)
+    {
+        try
+        {
+            var step = Trace.BeginStep(GuaTraceStepKind.Lifecycle, "Approved fixture load");
+            if (string.IsNullOrEmpty(step) ||
+                !Trace.Record(step, "runner.setup-click", JsonSerializer.SerializeToElement(receipt)))
+                captureFailed = true;
+            Trace.EndStep(step, receipt.State == GuaRemoteDispatchState.Enqueued || receipt.Succeeded == true
+                ? GuaTraceOutcome.Passed : GuaTraceOutcome.Failed);
+        }
+        catch { captureFailed = true; }
     }
     internal object? PreparationSummary
     {
@@ -141,6 +170,12 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
         lock (gate)
         {
             if (completionAttempted) { captureFailed = true; return; }
+            if (!actionWaitsClosed && completedLoad is { Succeeded: true } response &&
+                evidence is { Stage: PreparationStage.Setup, Code: PreparationCode.Completed })
+            {
+                completedLoad = null;
+                TraceSetup(SetupResult = response);
+            }
             // Surface the same fixed diagnostic codes as the lifecycle Trace.
             // A later process-exit notification must not rewrite a ready start.
             if (preparation is null || preparation.Stage != PreparationStage.Ready &&

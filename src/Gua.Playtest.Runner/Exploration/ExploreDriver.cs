@@ -167,8 +167,9 @@ public static class ExploreDriver
                     completed =>
                     {
                         if (completed.OriginalException is { } exception) run.RecordException(exception);
-                        if (completed.Status == ExploreWorkStatus.Completed && completed.InputsNeutral)
-                            approved.ConfirmResult();
+                        if (completed.Status == ExploreWorkStatus.Completed && completed.InputsNeutral &&
+                            approved.ConfirmResult() && kind == "execute")
+                            work.OnExecutionConfirmed();
                     }).ConfigureAwait(false);
                 if (result.Completed) receipt = result.Value;
                 if (run.Primary is null && run.HasSuccessCondition && !run.GoalVerified &&

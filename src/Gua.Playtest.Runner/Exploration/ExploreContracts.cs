@@ -32,4 +32,7 @@ public interface IExploreCalls
 public interface IExploreWork
 {
     ValueTask<ExploreReceipt> ExecuteAsync(JsonObject approvedDecision, IExploreCalls calls, CancellationToken cancellationToken);
+    /// <summary>Publish retained evidence only after the owner accepts an execute result.
+    /// This notification grants no read, dispatch or decision authority.</summary>
+    void OnExecutionConfirmed() { }
 }

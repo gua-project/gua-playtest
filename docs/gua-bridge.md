@@ -208,6 +208,14 @@ retain Rejected/NotSent, allowing a corrected action with a new execution ID. Po
 requires matching request and epoch; UI completion also requires its Runtime ID.
 Terminal feedback is retained. Later evidence does not silently rewrite a timeout.
 
+The CLI retains a pending attempt at the guarded dispatch boundary, before
+the synchronous SDK can return an enqueue reply. If the Run closes here,
+`runner.action-unconfirmed` records `DispatchAttempted` and a null request ID.
+A correlated host reply can also arrive after the acceptance deadline. In
+that case the retained `HostCompleted` stage and original `succeeded` value
+describe what the host reported. Use the Runner's `status` for the outcome of
+the wait. A late successful reply cannot promote a timed-out attempt.
+
 `OwnedGameInput` is a **local trusted-host route**, not an external game client.
 It reuses GuaGameInputSession's guarded native enqueue and pure validation with
 expected epoch and profile-specific action revision. Native consumes under the

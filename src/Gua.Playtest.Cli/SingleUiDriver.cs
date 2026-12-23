@@ -35,7 +35,7 @@ internal static class GuardedActionDriver
 {
     internal static async ValueTask<bool> ExecuteAsync<T>(RunSession run, IClock clock, IRunObservationFeed feed,
         Func<Action, T> dispatch, Func<T> poll, Action<T> record, Action verifyOwner, CancellationToken caller,
-        bool waitForGoal) where T : class, IGuardedReceipt
+        bool waitForGoal) where T : class, IGuardedReceipt<T>
     {
         var operation = run.ApproveOperation(1, run.Limits.WaitTimeout);
         if (operation is null) { run.Evaluate(cancelled: caller.IsCancellationRequested); return false; }
@@ -50,7 +50,7 @@ internal static class GuardedActionDriver
                 operation.BeginDispatch(0);
             }
             var receipt = dispatch(BeforeDispatch);
-            record(receipt);
+            record(receipt.AwaitConfirmation());
             if (receipt.DispatchBegan)
             {
                 if (receipt.State != GuaRemoteDispatchState.Uncertain) operation.Actions!.ConfirmSent(0);
@@ -61,7 +61,9 @@ internal static class GuardedActionDriver
                 while (receipt.State == GuaRemoteDispatchState.Enqueued)
                 {
                     token.ThrowIfCancellationRequested();
-                    receipt = poll();
+                    // Poll only the dedicated guarded connection. A synchronous
+                    // first poll must not prevent the monitor from arming its timer.
+                    receipt = await Task.Run(poll, token).ConfigureAwait(false);
                     if (receipt.State == GuaRemoteDispatchState.Enqueued) await clock.DelayAsync(TimeSpan.FromMilliseconds(25), token);
                 }
                 return receipt;
@@ -74,9 +76,12 @@ internal static class GuardedActionDriver
             };
             var settled = await RunMonitor.AwaitAsync(run, clock, clock, feed, Settle, Events, caller, completed =>
             {
-                record(completed);
                 if (completed.State != GuaRemoteDispatchState.Uncertain && !operation.ConfirmResult())
+                {
+                    record(completed.AwaitConfirmation());
                     throw new RunFailureException(new(RunReason.ActionUnconfirmed, RunPhase.Execution, RunOrigin.Host));
+                }
+                record(completed);
             });
             // Receipt confirmation does not end the approved observation opportunity.
             // Keep its original deadline and reservation open for asynchronous effects;

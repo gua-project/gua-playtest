@@ -33,6 +33,11 @@ public sealed class HostPreparation
     private int pendingReleases;
     private int pendingAcquisitions;
     private int pendingPreparationWork;
+    // The diagnostic trace may run after primary capture. Publish only results
+    // accepted by the bounded owner, independently of that trace's scheduling.
+    internal sealed record SetupResult(int Index, SetupReceipt Receipt);
+    private volatile SetupResult? acceptedSetup;
+    internal SetupResult? AcceptedSetup => acceptedSetup;
     private bool ownershipClosed;
     private IOwnedProcess? preparationProcess;
     private bool executionTraceOverflow;
@@ -263,14 +268,15 @@ public sealed class HostPreparation
                 setupDeadline = Min(setupDeadline, setupStartedAt + current.Timeout);
                 if (current.Operations.Length != operations.Length || current.Operations[index] != operations[index])
                     await FailAsync(PreparationStage.Setup, PreparationCode.SetupForbidden);
-                await Step(PreparationStage.Setup, setupDeadline, async token =>
-                {
-                    var receipt = await setup.ExecuteOperationAsync(index, connected, token).ConfigureAwait(false);
-                    if (receipt != SetupReceipt.Confirmed)
-                        throw new PreparationException(PreparationStage.Setup,
-                            receipt == SetupReceipt.Failed ? PreparationCode.SetupFailed : PreparationCode.SetupUnconfirmed);
-                    return true;
-                }, cancellationToken).ConfigureAwait(false);
+                int operationIndex = index;
+                await Step(PreparationStage.Setup, setupDeadline,
+                    token => setup.ExecuteOperationAsync(operationIndex, connected, token), cancellationToken, receipt =>
+                    {
+                        acceptedSetup = new(operationIndex, receipt);
+                        if (receipt != SetupReceipt.Confirmed)
+                            throw new PreparationException(PreparationStage.Setup,
+                                receipt == SetupReceipt.Failed ? PreparationCode.SetupFailed : PreparationCode.SetupUnconfirmed);
+                    }).ConfigureAwait(false);
             }
             // Approved scene/save setup can establish a new epoch. Verify it rather than assuming old identity survived.
             var priorSource = identity.SourceId;
@@ -544,7 +550,7 @@ public sealed class HostPreparation
     }
 
     private async ValueTask<T> Step<T>(PreparationStage stage, TimeSpan deadline,
-        Func<CancellationToken, ValueTask<T>> action, CancellationToken cancellationToken)
+        Func<CancellationToken, ValueTask<T>> action, CancellationToken cancellationToken, Action<T>? accept = null)
     {
         try
         {
@@ -572,6 +578,7 @@ public sealed class HostPreparation
                 }
                 return await WatchPreparationAsync(ExecuteOwnedAsync(), token).ConfigureAwait(false);
             }, cancellationToken, recordException).ConfigureAwait(false);
+            accept?.Invoke(result);
             await TraceAsync(new(stage, PreparationCode.Completed), required: true).ConfigureAwait(false); return result;
         }
         catch (TimeoutException exception) when (FiniteOperation.IsDeadline(exception)) { RecordDiagnosticTrace(new(stage, PreparationCode.Timeout)); throw; }

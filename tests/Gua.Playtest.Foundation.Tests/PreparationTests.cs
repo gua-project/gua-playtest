@@ -486,6 +486,22 @@ public sealed class PreparationTests
         }
     }
     [Fact]
+    public async Task Only_setup_results_within_the_finite_window_are_accepted_by_the_owner()
+    {
+        foreach (bool late in new[] { true, false })
+        {
+            var clock = new Clock();
+            var setup = new Setup { Receipt = SetupReceipt.Failed, OnExecute = () => { if (late) clock.Advance(1000); } };
+            var preparation = new HostPreparation(Policy(), clock, new Launcher(), new Connector(new()), new Trace());
+            var outcome = await Execute(preparation, clock, setup);
+            Assert.Equal(1, setup.Calls);
+            Assert.Equal(late ? RunReason.PreparationTimeout : RunReason.ExecutionError, outcome.Primary.Cause.Reason);
+            if (late) Assert.Null(preparation.AcceptedSetup);
+            else Assert.Equal(new HostPreparation.SetupResult(0, SetupReceipt.Failed), preparation.AcceptedSetup);
+        }
+    }
+
+    [Fact]
     public async Task StaleEpochAndExitedLaunchNeverBecomeReady()
     {
         var clock = new Clock(); var trace = new Trace(); var connection = new Connection { Stale = true };

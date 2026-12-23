@@ -71,6 +71,11 @@ SDK's actual guarded send, approval is rechecked against the public basis and
 fresh source/epoch/profile/revision. Host-side atomic guard remains authoritative
 for changes after that hook. Stale or cancelled unsent work is refused; a
 consumed/unconfirmed request is never resent.
+When opening the click owner's connections, a TCP connection error during
+the read-only handshake is recorded and allows one more handshake after
+checking process ownership and cancellation. This grants no extra time or
+decision. Protocol, profile and identity failures stop acquisition. The click
+and completion checks stay outside this recovery path.
 During active request settlement, cached public reads are marked stale with no
 values and retain their real original ID/time; they are not advertised as fresh
 Planner input. Fresh public capture precedes the next request. The actual send

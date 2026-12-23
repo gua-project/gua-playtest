@@ -153,12 +153,13 @@ public sealed class BridgeObservations : IDisposable
     }
 
     /// <summary>Same-source public guarded UI owner; no local lifecycle lease is invented.</summary>
-    public GuardedUiClick CreateGuardedUiClick()
+    public GuardedUiClick CreateGuardedUiClick() => CreateGuardedUiClick(null);
+    public GuardedUiClick CreateGuardedUiClick(GuardedDispatchProgress<GuardedUiReceipt>? progress)
     {
         lock (gate)
         {
             var identity = Identify();
-            return new(context, profile, identity, networkProfile);
+            return new(context, profile, identity, networkProfile, progress);
         }
     }
 

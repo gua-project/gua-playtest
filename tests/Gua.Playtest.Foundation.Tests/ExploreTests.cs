@@ -220,7 +220,8 @@ public sealed class ExploreTests
     }
     private sealed class Work(Func<JsonObject, IExploreCalls, CancellationToken, ValueTask<ExploreReceipt>> body) : IExploreWork
     {
-        public int Calls;
+        public int Calls, Confirmations;
+        public void OnExecutionConfirmed() => Confirmations++;
         public ValueTask<ExploreReceipt> ExecuteAsync(JsonObject decision, IExploreCalls calls, CancellationToken token)
         { Calls++; return body(decision, calls, token); }
     }
@@ -415,6 +416,7 @@ public sealed class ExploreTests
         });
         Assert.True(await s.Execute(planner, work));
         Assert.Equal(1, sends); Assert.Equal(1, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(1, work.Confirmations);
         Assert.Contains(planner.Inputs[1].Feedback, x => x["code"]!.GetValue<string>() == "Confirmed");
     }
     [Fact]
@@ -428,7 +430,25 @@ public sealed class ExploreTests
         });
         Assert.False(await s.Execute(planner, work));
         Assert.Equal(1, sends); Assert.Single(planner.Inputs);
+        Assert.Equal(0, work.Confirmations);
         Assert.Equal(RunReason.ActionUnconfirmed, s.Run.Primary!.Cause.Reason); Assert.Equal(RunOrigin.Host, s.Run.Primary.Cause.Origin);
+    }
+    [Fact]
+    public async Task HostSuccessAtTheDeadlineCannotPublishAConfirmedExploreReceipt()
+    {
+        var s = new Setup();
+        var planner = new Planner(i => i == 1 ? Action() : Finish());
+        var work = new Work(async (_, calls, token) =>
+        {
+            await calls.SendAsync(0, before => { before(); return new ExploreSend<bool>(true, true); }, token);
+            s.Clock.At(1000);
+            return new(ExploreWorkStatus.Completed, true);
+        });
+        Assert.False(await s.Execute(planner, work));
+        Assert.Single(planner.Inputs);
+        Assert.Equal(1, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(0, work.Confirmations);
+        Assert.Contains(s.Run.Events, e => e.Reason == RunReason.ActionUnconfirmed);
     }
     [Fact]
     public async Task WholeWaitFinishesBeforePlannerReportedRecoveryCanStart()

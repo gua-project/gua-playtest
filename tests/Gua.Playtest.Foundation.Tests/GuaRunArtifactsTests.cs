@@ -19,7 +19,7 @@ using Xunit;
 namespace Gua.Playtest.Foundation.Tests;
 
 [Collection("Preparation owner timing")]
-public sealed class GuaRunArtifactsTests : IDisposable
+public sealed partial class GuaRunArtifactsTests : IDisposable
 {
     private readonly string root = Path.Combine(AppContext.BaseDirectory, "real-gua-artifacts-" + Guid.NewGuid().ToString("N"));
     private const string Secret = "resolved-secret-marker";

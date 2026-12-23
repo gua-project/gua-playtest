@@ -131,8 +131,10 @@ internal static class ReplayRunCommand
                 lock (captureGate)
                 {
                     if (capturesClosed) return;
+                    artifacts.Dispatch.Click.Take();
                     lastClick = receipt = receipt with { RunId = store.RunId };
-                    if (capturesDisabled) return;
+                    if (capturesDisabled ||
+                        receipt.State == GuaRemoteDispatchState.Completed && receipt.Status == nameof(ActionAttemptStatus.Pending)) return;
                     capturesDisabled = !ObservationRunCommand.CaptureWithoutPrimaryAuthority(() =>
                     {
                         var enqueued = receipt.State == GuaRemoteDispatchState.Enqueued;
@@ -169,7 +171,7 @@ internal static class ReplayRunCommand
                             }, artifacts.MarkCaptureFailure);
                         }
                     }, replay.StepCount != 0, precondition, false, target.Network, target.Profile)
-                { Timing = observationTiming, ReplayInitial = replay.Initial };
+                { Timing = observationTiming, ReplayInitial = replay.Initial, Dispatch = artifacts.Dispatch };
             });
             var cleanup = new OwnedCleanup();
             cleanup.Register(CleanupStage.InputRelease, connector.Pending.ReleaseAsync);
@@ -198,7 +200,7 @@ internal static class ReplayRunCommand
                         lock (captureGate)
                         {
                             capturesClosed = true;
-                            artifacts.CloseActionWaits(snapshot, ref lastClick);
+                            artifacts.CloseActionWaits(snapshot, ref lastClick, acceptedSetup: preparation.AcceptedSetup);
                             return artifacts.ConfirmPrimaryAsync(snapshot, cancel);
                         }
                     }, trialStore: store);

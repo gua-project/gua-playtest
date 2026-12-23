@@ -1,3 +1,5 @@
+using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -27,6 +29,7 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
     private readonly string target;
     private readonly int maxNodes, maxBytes;
     private readonly Action verify;
+    private readonly Action<Exception> connectionFailure;
     private readonly Action<GuardedUiReceipt> record;
     private readonly Func<GuardedUiClick, GuardedClickRecording> createRecording;
     private readonly Action<string, UiSnapshotReads> recordPublic;
@@ -46,12 +49,13 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
     internal long PollsCompleted { get; private set; }
 
     internal ScriptedUiExplore(Uri endpoint, Func<GuaObservationConnection> judgement, IClock clock,
-        string target, int maxNodes, int maxBytes, TimeSpan timeout, Action verify,
+        string target, int maxNodes, int maxBytes, TimeSpan timeout, Action verify, Action<Exception> connectionFailure,
         Action<GuardedUiReceipt> record, Func<GuardedUiClick, GuardedClickRecording> createRecording,
         Action<string, UiSnapshotReads> recordPublic, Action<ProposalReference> recordApproval)
     {
         this.judgement = judgement; this.clock = clock; this.target = target; this.maxBytes = maxBytes; this.maxNodes = maxNodes;
         this.verify = verify; this.record = record; this.createRecording = createRecording;
+        this.connectionFailure = connectionFailure;
         this.recordPublic = recordPublic; this.recordApproval = recordApproval;
         createPublicSource = () => new(endpoint.AbsoluteUri, GuaObservationProfile.Player, timeout, maxNodes, maxBytes);
         reads = PublicReads(target);
@@ -184,6 +188,25 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
         return original with { Observation = copy }; // Retain real ID/time/source; never invent a fresh sample.
     }
 
+    // This factory only opens the two read-only handshakes for a new owner.
+    // An HTTP connection error precedes any dispatch. Keep that evidence and
+    // allow one fresh handshake under the same deadline. Never retry a click,
+    // a protocol or identity mismatch, or an interrupted observation.
+    internal static GuardedUiClick AcquireClick(BridgeObservations source, GuardedDispatchProgress<GuardedUiReceipt>? progress,
+        Action verify, Action<Exception> connectionFailure, CancellationToken token)
+    {
+        try { return source.CreateGuardedUiClick(progress); }
+        catch (WebSocketException error) when (error.InnerException is HttpRequestException
+            { HttpRequestError: HttpRequestError.ConnectionError, InnerException: SocketException })
+        {
+            connectionFailure(error);
+            token.ThrowIfCancellationRequested();
+            verify();
+            token.ThrowIfCancellationRequested();
+            return source.CreateGuardedUiClick(progress);
+        }
+    }
+
     private GuardedUiReceipt Start(Action before, TimeSpan timeout, CancellationToken token)
     {
         lock (resources)
@@ -193,12 +216,13 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
             using var source = createPublicSource(); Volatile.Write(ref activeRead, source);
             try
             {
-                click = source.CreateGuardedUiClick();
+                click = AcquireClick(source, judgement().Dispatch?.Click, verify, connectionFailure, token);
                 token.ThrowIfCancellationRequested();
-                return createRecording(click).Start(() =>
-                {
-                    before(); recordApproval(DecisionReference ?? throw new InvalidOperationException("ExploreProposalMissing"));
-                }, timeout, token);
+                var proposal = DecisionReference ?? throw new InvalidOperationException("ExploreProposalMissing");
+                var result = createRecording(click).Start(before, timeout, token);
+                // No trace lock or persistence callback between final authorization and send.
+                if (result.DispatchBegan) recordApproval(proposal);
+                return result;
             }
             finally { Volatile.Write(ref activeRead, null); }
         }
@@ -239,6 +263,12 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
 
     private sealed class Work(ScriptedUiExplore owner, TimeSpan timeout) : IExploreWork
     {
+        private GuardedUiReceipt? completed;
+        public void OnExecutionConfirmed()
+        {
+            if (completed is { } accepted) owner.record(accepted);
+        }
+
         public ValueTask<ExploreReceipt> ExecuteAsync(JsonObject decision, IExploreCalls calls, CancellationToken token) => new(Task.Run(async () =>
         {
             if (!JsonNode.DeepEquals(decision, owner.clickDecision)) throw new InvalidOperationException("ExploreScriptWorkUnsupported");
@@ -254,7 +284,16 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
                 receipt = await calls.ReadAsync(() =>
                 {
                     owner.verify(); owner.PollsStarted++; var value = owner.click!.Poll(); owner.PollsCompleted++;
-                    if (value.State != GuaRemoteDispatchState.Enqueued) { owner.record(value); owner.click.Dispose(); }
+                    if (value.State != GuaRemoteDispatchState.Enqueued)
+                    {
+                        if (value.Succeeded == true)
+                        {
+                            completed = value;
+                            owner.record(value.AwaitConfirmation());
+                        }
+                        else owner.record(value);
+                        owner.click.Dispose();
+                    }
                     return value;
                 }, token).ConfigureAwait(false);
             }

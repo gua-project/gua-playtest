@@ -48,6 +48,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         RequireSameSequenceHost(expected, receipt.SourceId, receipt.SessionEpoch);
     }
     internal GuardedUiClick? Click { get; private set; }
+    internal RunDispatchProgress? Dispatch { get; init; }
     internal Func<BridgeObservations, GuardedGameInput>? CreateInput { get; init; }
     internal GuardedGameInput? Input { get; private set; }
     internal void VerifyInputDispatch(GuardedGameInput input)
@@ -93,7 +94,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         // running Scenario permission to continue in a different game session.
         boundSession ??= (identity.SourceId, identity.SessionEpoch);
         RequireBoundSession(identity.SourceId, identity.SessionEpoch);
-        if (enableClick && Click is null) Click = observations.CreateGuardedUiClick();
+        if (enableClick && Click is null) Click = observations.CreateGuardedUiClick(Dispatch?.Click);
         if (Click is not null) RequireBoundSession(Click.SourceId, Click.SessionEpoch);
         Input ??= CreateInput?.Invoke(observations);
         if (Input is not null) RequireBoundSession(Input.SourceId, Input.SessionEpoch);
@@ -119,7 +120,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             setupStarted = true;
             if (Identify().HasOutstandingRequests)
                 throw new PreparationException(PreparationStage.Identity, PreparationCode.OutstandingRequests);
-            using var load = observations.CreateGuardedUiClick();
+            using var load = observations.CreateGuardedUiClick(Dispatch?.Setup);
             RequireBoundSession(load.SourceId, load.SessionEpoch);
             var result = load.Click(target, () =>
             {
@@ -301,8 +302,12 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         if (setup is not null)
         {
             var evaluated = setup.Start(clock, capturedAt).EvaluateAt(initial, capturedAt);
+            if (evaluated.Evaluation.Error != EvaluationError.None)
+                throw new PreparationException(PreparationStage.Preconditions,
+                    evaluated.Evaluation.Error == EvaluationError.InvalidConfiguration
+                        ? PreparationCode.InvalidContract : PreparationCode.ObservationContractViolation);
             // Immediate ordinary conditions report Open, not the temporal Satisfied latch.
-            initialReady = evaluated.Evaluation.Truth == TruthValue.True && evaluated.Evaluation.Error == EvaluationError.None;
+            initialReady = evaluated.Evaluation.Truth == TruthValue.True;
         }
         return new(new(capturedAt, s, f), Unit(checkpoint));
     }
@@ -359,7 +364,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             if (Click?.Receipt is not { State: GuaRemoteDispatchState.Completed, Succeeded: true })
                 throw new InvalidOperationException("PreviousClickUnconfirmed");
             Click.Dispose();
-            Click = observations.CreateGuardedUiClick();
+            Click = observations.CreateGuardedUiClick(Dispatch?.Click);
             RequireBoundSession(Click.SourceId, Click.SessionEpoch);
             return true;
         });

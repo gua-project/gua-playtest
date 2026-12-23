@@ -169,6 +169,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
         public bool TryPollActionEvent(ulong requestId, out GuaActionEvent result)
         {
             var click = active ?? throw new InvalidOperationException("ReplaySendRequired");
+            GuardedUiReceipt? reply = null;
             var value = calls.PollAsync(Completed, () =>
             {
                 verify();
@@ -177,11 +178,14 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                 try { receipt = click.Poll(); }
                 catch { ObservationCallDiagnostics.Replay(36, requestId); throw; }
                 ObservationCallDiagnostics.Replay(33, receipt.RequestId ?? 0, (int)receipt.State);
-                if (receipt.State != GuaRemoteDispatchState.Enqueued) record(start + Completed, receipt);
+                if (receipt.State == GuaRemoteDispatchState.Completed) reply = receipt;
+                else if (receipt.State != GuaRemoteDispatchState.Enqueued) record(start + Completed, receipt);
                 var found = click.TryRecordingEvent(requestId, out var completion);
                 ObservationCallDiagnostics.Replay(34, requestId, found ? 1 : 0);
                 return (found, completion, found && completion.Succeeded);
             }, token).AsTask().GetAwaiter().GetResult();
+            // The owner checks the result deadline after the synchronous poll.
+            if (reply is not null) record(start + Completed, value.Found ? reply : reply.AwaitConfirmation());
             result = value.Result;
             if (value.Found)
             {

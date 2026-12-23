@@ -14,10 +14,12 @@ public sealed record GuardedInputReceipt(string RunId, string ActionExecutionId,
     [property: JsonConverter(typeof(JsonStringEnumConverter<ActionAttemptStatus>))] ActionAttemptStatus Status,
     [property: JsonConverter(typeof(JsonStringEnumConverter<ConfirmedActionStage>))] ConfirmedActionStage Stage,
     string Reason, ulong? RequestId = null, bool? Succeeded = null,
-    int? GuaErrorCode = null, string? DispatchError = null) : IGuardedReceipt
+    int? GuaErrorCode = null, string? DispatchError = null) : IGuardedReceipt<GuardedInputReceipt>
 {
     public bool DispatchBegan => Stage != ConfirmedActionStage.NotSent;
     public JsonElement? Completion { get; init; }
+    public GuardedInputReceipt AwaitConfirmation() => Status is ActionAttemptStatus.Succeeded or ActionAttemptStatus.Failed
+        ? this with { Status = ActionAttemptStatus.Pending } : this;
     public GuardedInputReceipt EndWait(bool cancelled) => Status == ActionAttemptStatus.Pending
         ? this with { Status = cancelled ? ActionAttemptStatus.Aborted : ActionAttemptStatus.TimedOut, Reason = "completion-unconfirmed" }
         : this;
@@ -67,7 +69,7 @@ public sealed class GuardedGameInput : IDisposable
     public IReadOnlyList<string> UnconfirmedReleases { get { lock (gate) return held.ToArray(); } }
 
     public GuardedInputReceipt Send(string executionId, GameInputVerb verb, string target,
-        Action beforeDispatch, CancellationToken token = default)
+        Action beforeDispatch, CancellationToken token = default, GuardedDispatchProgress<GuardedInputReceipt>? progress = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
         ArgumentNullException.ThrowIfNull(target);
@@ -111,10 +113,16 @@ public sealed class GuardedGameInput : IDisposable
                 var attempt = owner.SendGameInput(receipt.Guard, request, () =>
                 {
                     token.ThrowIfCancellationRequested();
-                    beforeDispatch();
-                    token.ThrowIfCancellationRequested();
                     ObjectDisposedException.ThrowIf(disposed, this);
-                    history[executionId] = receipt = receipt with { Stage = ConfirmedActionStage.DispatchAttempted };
+                    // The Runner's reservation is the final authorization. A
+                    // cancellation after it cannot turn the attempt back into NotSent.
+                    beforeDispatch();
+                    history[executionId] = receipt = receipt with
+                    {
+                        State = GuaRemoteDispatchState.Uncertain, Status = ActionAttemptStatus.Pending,
+                        Stage = ConfirmedActionStage.DispatchAttempted, Reason = "unconfirmed"
+                    };
+                    progress?.Publish(receipt);
                 });
                 if (attempt.State == GuaRemoteDispatchState.Enqueued) pending = attempt;
                 return Retain(receipt, attempt);
