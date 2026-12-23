@@ -341,6 +341,96 @@ public sealed class ValidationDiagnosticsTests : IDisposable
     }
 
     [Theory]
+    [InlineData("startsWith")]
+    [InlineData("matches")]
+    [InlineData("greaterThan")]
+    [InlineData("contains")]
+    [InlineData("sequenceEquals")]
+    [InlineData("isEmpty")]
+    public async Task IncompatibleOperatorPointsAtTheOperator(string op)
+    {
+        var doc = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("scenario.json")))!;
+        var assertion = doc["goal"]!["success"]!.AsObject();
+        assertion["operator"] = op;
+        if (op == "isEmpty") assertion.Remove("expected");
+        var text = doc.ToJsonString();
+        var d = Assert.Single((await Check(text, code: "TypeMismatch")).Diagnostics);
+        Assert.Equal("/goal/success/operator", d.Pointer);
+        AssertBounds(d, 1, text, JsonSerializer.Serialize(op));
+    }
+
+    [Theory]
+    [InlineData("json")]
+    [InlineData("yaml")]
+    public async Task InvalidReadDoesNotBlameTheOriginalExpectedValue(string format)
+    {
+        var doc = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("scenario.json")))!;
+        var read = doc["goal"]!["success"]!["read"]!;
+        read["valueType"]!["type"] = "string";
+        var d = Assert.Single((await Check(doc.ToJsonString(), format, "TypeMismatch")).Diagnostics);
+        Assert.Equal("/goal/success/read/valueType", d.Pointer);
+        read["field"] = "PRIVATE";
+        var field = Assert.Single((await Check(doc.ToJsonString(), format, "TypeMismatch")).Diagnostics);
+        Assert.Equal("/goal/success/read/field", field.Pointer);
+        Assert.Equal("UnknownStandardField", field.Code);
+    }
+
+    [Theory]
+    [InlineData("json")]
+    [InlineData("yaml")]
+    public async Task NavigationDiagnosticsSeparateIndependentRulesAndRetainTheFirstCode(string format)
+    {
+        var doc = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("navigation-environment.json")))!;
+        var nav = doc["navigation"]!;
+        nav["preparation"]!["fixtureId"] = "PRIVATE";
+        var fixture = Assert.Single((await Check(doc.ToJsonString(), format, "NavigationFixtureMismatch")).Diagnostics);
+        Assert.Equal("/navigation/preparation/fixtureId", fixture.Pointer);
+        nav["arrival"]!["speedTolerance"] = 5;
+        var limits = await Check(doc.ToJsonString(), format, "NavigationLimitInvalid");
+        Assert.Equal(["/navigation/arrival/speedTolerance", fixture.Pointer], limits.Diagnostics.Select(d => d.Pointer));
+        nav["capsule"]!["radius"] = 1.2;
+        var text = doc.ToJsonString();
+        var combined = (await Check(text, format, "NavigationShapeInvalid")).Diagnostics;
+        Assert.Equal(["/navigation/capsule/radius", "/navigation/arrival/speedTolerance", fixture.Pointer],
+            combined.Select(d => d.Pointer));
+        Assert.Equal(["NavigationShapeInvalid", "NavigationLimitInvalid", "NavigationFixtureMismatch"], combined.Select(d => d.Code));
+        Assert.Equal(3, combined.Select(d => d.Message).Distinct().Count());
+        Assert.All(combined.Take(2), d => Assert.DoesNotContain(d.Suggestions, s => s.Contains("fixtureId")));
+        AssertBounds(combined[0], 1, text, "1.2");
+    }
+
+    [Fact]
+    public async Task NavigationDiagnosticsLeaveDependentGeometryUntilTheBasisAndBoundsAreValid()
+    {
+        var doc = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("navigation-environment.json")))!;
+        var nav = doc["navigation"]!;
+        nav["plane"]!["up"]!["y"] = 2;
+        nav["movement"]!["relativeTo"] = "camera";
+        nav["survey"]!["min"]!["x"] = 10;
+        nav["targets"]![0]!["domainId"] = nav["actorDomainId"]!.DeepClone();
+        var report = await Check(doc.ToJsonString(), code: "NavigationBasisInvalid");
+        Assert.Equal(["NavigationBasisInvalid", "NavigationBasisRequired", "NavigationRegionInvalid", "NavigationIdentityInvalid"],
+            report.Diagnostics.Select(d => d.Code));
+        Assert.Equal(["/navigation/plane", "/navigation/movement/relativeTo", "/navigation/survey", "/navigation/targets/0/domainId"],
+            report.Diagnostics.Select(d => d.Pointer));
+    }
+
+    [Fact]
+    public async Task NavigationReadAndPointFailuresUseTheOriginalComponentAndIndex()
+    {
+        var doc = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("navigation-environment.json")))!;
+        var nav = doc["navigation"]!;
+        nav["motion"]!["velocity"]!["x"]!["valueType"]!["type"] = "bool";
+        nav["motion"]!["grounded"]!["valueType"]!["type"] = "number";
+        nav["targets"]![0]!["approachPoints"]![0]!["x"] = 100;
+        var report = await Check(doc.ToJsonString(), code: "NavigationObservationInvalid");
+        Assert.Equal(["/navigation/motion/velocity/x/valueType", "/navigation/motion/grounded/valueType",
+            "/navigation/targets/0/approachPoints/0"], report.Diagnostics.Select(d => d.Pointer));
+        Assert.Equal("NavigationApproachInvalid", report.Diagnostics[^1].Code);
+        Assert.All(report.Diagnostics, d => Assert.NotNull(d.Start));
+    }
+
+    [Theory]
     [InlineData("json", 2, false)]
     [InlineData("yaml", 20, false)]
     [InlineData("json", 21, true)]
@@ -515,18 +605,86 @@ public sealed class ValidationDiagnosticsTests : IDisposable
         Assert.Equal("/steps/0/target/name", invalid.Pointer);
         Assert.Equal("InvalidType", invalid.Code);
 
-        async Task<ValidationDiagnostics> Validate(string expected = "SchemaInvalid")
+        Task<ValidationDiagnostics> Validate(string expected = "SchemaInvalid") => CheckRecording(recording, plan, expected);
+    }
+
+    private async Task<ValidationDiagnostics> CheckRecording(JsonNode recording, JsonNode plan, string expected = "SchemaInvalid")
+    {
+        var bytes = Encoding.UTF8.GetBytes(recording.ToJsonString());
+        await File.WriteAllBytesAsync(Path.Combine(root.FullName, "recording.json"), bytes);
+        plan["recording"]!["sha256"] = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        var input = Path.Combine(root.FullName, "plan.json");
+        await File.WriteAllTextAsync(input, plan.ToJsonString());
+        var legacy = await new ContractValidatorAdapter(Validator).ValidateAsync(input, default);
+        var (result, details) = await Validator.DiagnoseFileAsync(input);
+        Assert.Equal(expected, legacy.Code);
+        Assert.Equal(legacy, result);
+        Assert.All(details.Diagnostics, d => Assert.Equal("entry/recording", d.DocumentId));
+        Assert.DoesNotContain("PRIVATE", JsonSerializer.Serialize(details));
+        return details;
+    }
+
+    [Theory]
+    [InlineData(1, "select")]
+    [InlineData(1, "press_key")]
+    [InlineData(1, "set_checked")]
+    [InlineData(2, "select")]
+    [InlineData(2, "press_key")]
+    [InlineData(2, "set_checked")]
+    public async Task SensitiveRecordingNeverSuggestsSupplyingAnInlineValue(int version, string action)
+    {
+        var recording = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("recording.json")))!;
+        recording["schemaVersion"] = version;
+        var step = recording["steps"]![0]!;
+        step["action"] = action;
+        step["sensitive"] = true;
+        step["secretKey"] = "PRIVATE";
+        var plan = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("plan.json")))!;
+        await CopyReference("scenario.json");
+        foreach (var value in new JsonNode?[] { null, JsonValue.Create("PRIVATE"), JsonValue.Create(123) })
         {
-            var bytes = Encoding.UTF8.GetBytes(recording.ToJsonString());
-            await File.WriteAllBytesAsync(Path.Combine(root.FullName, "recording.json"), bytes);
-            plan["recording"]!["sha256"] = Convert.ToHexStringLower(SHA256.HashData(bytes));
-            var input = Path.Combine(root.FullName, "plan.json");
-            await File.WriteAllTextAsync(input, plan.ToJsonString());
-            var (result, details) = await Validator.DiagnoseFileAsync(input);
-            Assert.Equal(expected, result.Code);
-            Assert.DoesNotContain("PRIVATE", JsonSerializer.Serialize(details));
-            return details;
+            if (value is not null) step["value"] = value;
+            var diagnostics = (await CheckRecording(recording, plan)).Diagnostics;
+            var invalid = Assert.Single(diagnostics, d => d.Pointer == "/steps/0/action");
+            Assert.Equal("InvalidChoice", invalid.Code);
+            Assert.Equal(["set_value"], invalid.Suggestions);
+            Assert.Equal(value is null ? 1 : 2, diagnostics.Count);
+            if (value is not null)
+            {
+                var forbidden = Assert.Single(diagnostics, d => d.Pointer == "/steps/0/value");
+                Assert.Equal("ForbiddenProperty", forbidden.Code);
+            }
         }
+    }
+
+    [Fact]
+    public async Task RecordingActionHintsRespectFocusSensitivityAndVersion()
+    {
+        var recording = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("recording.json")))!;
+        var plan = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("plan.json")))!;
+        await CopyReference("scenario.json");
+        var step = recording["steps"]![0]!.AsObject();
+        step["action"] = "press_key";
+        step["target"] = new JsonObject { ["currentFocus"] = true };
+        var missing = Assert.Single((await CheckRecording(recording, plan)).Diagnostics);
+        Assert.Equal("RequiredProperty", missing.Code);
+        Assert.Equal("/steps/0/value", missing.Pointer);
+
+        step["secretKey"] = "PRIVATE";
+        step["sensitive"] = true;
+        var conflict = Assert.Single((await CheckRecording(recording, plan)).Diagnostics);
+        Assert.Equal("RecordingActionInvalid", conflict.Code);
+        Assert.Equal("/steps/0/action", conflict.Pointer);
+        Assert.NotNull(DiagnosticHelp.Explain(conflict.Code));
+        step.Remove("target");
+        step["action"] = "game_input";
+        step["operation"] = "text_input";
+        step["arguments"] = new JsonObject();
+        var v1 = Assert.Single((await CheckRecording(recording, plan)).Diagnostics);
+        Assert.Equal("/steps/0/action", v1.Pointer);
+        Assert.DoesNotContain("game_input", v1.Suggestions);
+        recording["schemaVersion"] = 2;
+        Assert.Empty((await CheckRecording(recording, plan, "Valid")).Diagnostics);
     }
 
     private async Task<JsonObject> CopyReference(string name)

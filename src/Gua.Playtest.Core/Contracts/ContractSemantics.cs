@@ -11,12 +11,21 @@ internal static class ContractSemantics
         // failure still prevents all reference access and model construction.
         void Report(ContractException error, JsonNode node)
         {
+            if (error.Code == "TypeMismatch" && node["read"] is JsonObject read)
+            {
+                // CheckAssertion runs before the nested read. Keep its verdict,
+                // but do not blame an operand derived from an invalid read.
+                diagnostics!.Remember(error);
+                if (!Read(read)) return;
+                var supported = SupportsOperator(Text(node, "operator"), Text(read["valueType"]!, "type"));
+                diagnostics.Capture(error, node[supported ? "expected" : "operator"] ?? node);
+                return;
+            }
             var target = error.Code switch
             {
                 "RegexInvalid" => node["expected"]?["value"],
                 "UnknownStandardField" => node["field"],
                 "TypeMismatch" when node["region"] is not null => node["valueType"],
-                "TypeMismatch" when node["expected"] is not null => node["expected"],
                 "IntegerRange" => node["target"]?["selector"]?["limit"],
                 _ => null
             };
@@ -58,13 +67,9 @@ internal static class ContractSemantics
                 if (document["navigation"] is { } navigation)
                 {
                     var p = System.Text.Json.JsonSerializer.Deserialize<NavigationProfile>(navigation, ContractJson.Options)!;
-                    try
-                    {
-                        NavigationProfileValidation.ValidateSemantics(p);
-                        if (Text(document["fixture"] ?? new JsonObject(), "fixtureId") != p.Preparation.FixtureId)
-                            throw new ContractException("NavigationFixtureMismatch");
-                    }
-                    catch (ContractException error) when (diagnostics is not null) { Report(error, navigation); }
+                    NavigationProfileValidation.ValidateSemantics(p, diagnostics);
+                    if (Text(document["fixture"] ?? new JsonObject(), "fixtureId") != p.Preparation.FixtureId)
+                        Reject("NavigationFixtureMismatch", navigation["preparation"]!["fixtureId"]!);
                 }
                 break;
             case "plannerDecision":
@@ -171,6 +176,18 @@ internal static class ContractSemantics
         if (actual is null && declared is not ("bool" or "integer" or "number" or "string")) throw new ContractException("TypeMismatch");
     }
 
+    private static bool SupportsOperator(string op, string kind)
+    {
+        if (op == "approximatelyEquals") return kind == "number";
+        if (op is "greaterThan" or "greaterThanOrEqual" or "lessThan" or "lessThanOrEqual")
+            return kind is "integer" or "number";
+        if (op is "startsWith" or "endsWith" or "matches") return kind == "string";
+        if (op.Contains("Sequence", StringComparison.Ordinal) || op == "sequenceEquals") return kind == "list";
+        if (op.StartsWith("count", StringComparison.Ordinal) || op is "isEmpty" or "isNotEmpty" or "notContains" or "containsAll" or "containsAny")
+            return kind is "list" or "set";
+        return op != "contains" || kind is "string" or "list" or "set";
+    }
+
     internal static void CheckAssertion(JsonObject assertion)
     {
         var type = assertion["read"]!["valueType"]!;
@@ -179,16 +196,7 @@ internal static class ContractSemantics
         bool noExpected = op is "isEmpty" or "isNotEmpty";
         if (noExpected == assertion.ContainsKey("expected")) throw new ContractException("ConditionShapeInvalid");
         if ((op == "approximatelyEquals") != assertion.ContainsKey("tolerance")) throw new ContractException("ConditionShapeInvalid");
-        if (op is "greaterThan" or "greaterThanOrEqual" or "lessThan" or "lessThanOrEqual" or "approximatelyEquals")
-        {
-            if (kind is not ("integer" or "number") || (op == "approximatelyEquals" && kind != "number")) throw new ContractException("TypeMismatch");
-        }
-        if (op is "startsWith" or "endsWith" or "matches" && kind != "string") throw new ContractException("TypeMismatch");
-        if (op.Contains("Sequence", StringComparison.Ordinal) || op == "sequenceEquals")
-            if (kind != "list") throw new ContractException("TypeMismatch");
-        if (noExpected || op.StartsWith("count", StringComparison.Ordinal) || op is "notContains" or "containsAll" or "containsAny")
-            if (kind is not ("list" or "set")) throw new ContractException("TypeMismatch");
-        if (op == "contains" && kind is not ("string" or "list" or "set")) throw new ContractException("TypeMismatch");
+        if (!SupportsOperator(op, kind)) throw new ContractException("TypeMismatch");
         if (noExpected) return;
         if (expected is null) throw new ContractException("ConditionShapeInvalid");
         string requiredKind = op.StartsWith("count", StringComparison.Ordinal) ? "integer" : op is "contains" or "notContains" && kind is "list" or "set" ? Text(type, "elementType") : kind;

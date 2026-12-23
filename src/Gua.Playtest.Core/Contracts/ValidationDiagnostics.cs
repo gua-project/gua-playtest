@@ -44,6 +44,7 @@ public sealed record DiagnosticHelp(string Message, string Example)
         "HashMismatch" => new("Verify the referenced file and pin the SHA-256 of its exact bytes.", "Changing even a newline changes the hash."),
         "IdentityMismatch" or "DuplicateScenarioId" => new("Check identifiers, definition versions, hashes and uniqueness.", "Register each scenarioId once."),
         "RecordingRangeInvalid" or "RecordingWaitConflict" => new("Check checkpoint order, step boundaries and timing policy.", "beforeStep: 0 is the first boundary. Recorded timing allows no extra checkpoints."),
+        "RecordingActionInvalid" => new("Choose a compatible Recording action, target and sensitivity.", "For sensitive input, use a secretKey and a compatible target. Omit the inline value."),
         "EndpointInvalid" => new("Use ws or wss without user info, query or fragment. Keep credentials in a secret reference.", "endpoint: ws://127.0.0.1:17777"),
         "IntegerRange" => new("Use an exact integer in the permitted range.", "maxActions: 50"),
         "NonFiniteNumber" => new("Use a finite number.", "0.25"),
@@ -55,10 +56,16 @@ public sealed record DiagnosticHelp(string Message, string Example)
         "ConditionShapeInvalid" => new("Check which operands the condition requires or forbids.", "countEquals requires count on a targets condition."),
         "ObservationShapeInvalid" => new("Check source identity, completeness and availability.", "An available read includes a typed value."),
         "SegmentTimingInvalid" or "ActionForbidden" or "ActionShapeInvalid" => new("Check operation, inputs and timing against the action contract.", "A single raw input has offsetMilliseconds: 0."),
-        "NavigationFixtureMismatch" or "NavigationApproachInvalid" or "NavigationBasisInvalid" or "NavigationBasisRequired"
-            or "NavigationIdentityInvalid" or "NavigationInputRangeInvalid" or "NavigationLimitInvalid" or "NavigationObservationInvalid"
-            or "NavigationRegionInvalid" or "NavigationShapeInvalid" =>
-            new("Check the navigation profile, geometry, identity and limits.", "The preparation fixtureId must match the Environment fixtureId."),
+        "NavigationFixtureMismatch" => new("Use the same fixture in preparation and the Environment.", "The two fixtureId fields must match."),
+        "NavigationApproachInvalid" => new("Keep approach points within the survey volume and height range.", "Check each point against survey.min and survey.max."),
+        "NavigationBasisInvalid" => new("Use perpendicular unit axes for the navigation plane.", "For Y up, choose X and Z for the two planar axes."),
+        "NavigationBasisRequired" => new("Match the movement basis to the reference frame.", "Omit basis for world movement. Supply both axes for camera or body movement."),
+        "NavigationIdentityInvalid" => new("Use distinct actor and target identities and match their read selectors.", "Each uncollected read must target its own selector."),
+        "NavigationInputRangeInvalid" => new("Each movement axis must span zero.", "minimum: -1, maximum: 1"),
+        "NavigationLimitInvalid" => new("Check navigation speed, budgets and finite survey sizes.", "arrival.speedTolerance must not exceed motion.maxSpeed."),
+        "NavigationObservationInvalid" => new("Check object read types and distinct vector components.", "Use three different number reads for velocity and a bool read for grounded."),
+        "NavigationRegionInvalid" => new("Use ordered survey bounds and an intersecting height range.", "On each axis, min must be less than max."),
+        "NavigationShapeInvalid" => new("Check the capsule dimensions and center above the foot.", "Height must be at least twice the radius. The center is half the height above the foot."),
         "SchemaReferenceMissing" or "unknown-gua-schema" => new("Check the CLI package and bundled schema names.", "selector.schema.json"),
         "validation-interrupted" or "Interrupted" => new("Validation was interrupted. No result was established.", "Run validate again when ready."),
         "validation-provider-failed" or "explicit-validation-arguments-required" => new("Check the validation arguments and local file access.", "validate --allow-root . scenario.json"),

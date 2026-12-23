@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Json.Pointer;
 using Json.Schema;
@@ -18,6 +19,18 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
     {
         if (result.IsValid) return;
         var at = Location(result);
+        // Recording allOf branches can disagree about a required value when
+        // an action conflicts with sensitivity. Keep the prohibition from
+        // "not" on the parent. Never suggest filling or correcting that value.
+        var recordingStep = at is ["steps", _, ..] && at[..2].TryEvaluate(document, out var stepNode)
+            ? stepNode as JsonObject : null;
+        bool Suppress(string field) => recordingStep is not null && field switch
+        {
+            "value" => recordingStep["sensitive"]?.GetValueKind() != JsonValueKind.False,
+            "secretKey" => recordingStep["sensitive"]?.GetValueKind() == JsonValueKind.False,
+            _ => false
+        };
+        if (at is ["steps", _, var property] && Suppress(property)) return;
         // The child of an additionalProperties keyword is an arbitrary user key.
         // Stop even for an open dictionary whose values have a schema.
         if (result.EvaluationPath is [.., "additionalProperties"] && at.Count > 0)
@@ -26,7 +39,8 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
             if (definition is JsonValue)
             {
                 var fields = definition.Parent?["properties"] as JsonObject;
-                diagnostics.Add("UnknownProperty", parent.ToString(), fields?.Select(p => p.Key).Take(8).ToArray(), at, key: true);
+                diagnostics.Add("UnknownProperty", parent.ToString(),
+                    fields?.Select(p => p.Key).Where(name => at.Count != 3 || !Suppress(name)).Take(8).ToArray(), at, key: true);
             }
             else diagnostics.Add("SchemaInvalid", parent.ToString(), location: at);
             return;
@@ -48,7 +62,14 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
                 if (keyword == "required" && schema[keyword] is JsonArray required && value is JsonObject map)
                 {
                     foreach (var field in required.Select(f => f!.GetValue<string>()).Where(f => !map.ContainsKey(f)))
-                        diagnostics.Add("RequiredProperty", at.Combine(field).ToString(), [field], at);
+                        if (at.Count != 2 || !Suppress(field))
+                            diagnostics.Add("RequiredProperty", at.Combine(field).ToString(), [field], at);
+                    continue;
+                }
+                if (recordingStep is not null && at is ["steps", _, "action"] && keyword is "enum" or "const")
+                {
+                    var choices = RecordingActions(recordingStep, Choices(schema));
+                    diagnostics.Add(choices.Length == 0 ? "RecordingActionInvalid" : "InvalidChoice", at.ToString(), choices);
                     continue;
                 }
                 var code = keyword switch
@@ -100,6 +121,18 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
     private static string[] Choices(JsonNode? schema) => schema?["enum"] is JsonArray values
         ? values.Select(v => v?.ToString() ?? "null").ToArray()
         : schema?["const"] is { } constant ? [constant.ToString()] : [];
+
+    private string[] RecordingActions(JsonObject step, string[] choices)
+    {
+        // Intersect hints from the failed keyword with the other active
+        // constraints in the pinned Recording schema, including successful ones.
+        var sensitive = step["sensitive"]?.GetValueKind() == JsonValueKind.True;
+        var focus = step["target"] is JsonObject target && target["currentFocus"]?.GetValueKind() == JsonValueKind.True;
+        var gameInput = JsonNode.DeepEquals(document["schemaVersion"], JsonValue.Create(2))
+            && !step.ContainsKey("target") && !step.ContainsKey("coordinateFallback");
+        return choices.Where(action => (!sensitive || action is "set_value" or "game_input")
+            && (!focus || action == "press_key") && (gameInput || action != "game_input")).ToArray();
+    }
 
     private void VisitChoice(EvaluationResults result, JsonObject schema, JsonNode? value)
     {
