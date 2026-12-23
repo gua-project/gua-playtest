@@ -137,7 +137,8 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             }
             var selector = GuardedUiReplayPolicy.Selector(recording.Steps[index].Target!);
             var absolute = start + index;
-            var receipt = calls.SendAsync(index, beforeSend =>
+            var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var receipt = calls.SendGuardedAsync(index, published.Task, beforeSend =>
             {
                 verify();
                 if (absolute != 0) advance(token);
@@ -153,7 +154,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                         beforeSend();
                         gate.BeginSend();
                         pending = true;
-                    }, token);
+                    }, token, published);
                 }
                 catch { ObservationCallDiagnostics.Replay(35); throw; }
                 ObservationCallDiagnostics.Replay(31, result.RequestId ?? 0, (int)result.State);
@@ -170,7 +171,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
         {
             var click = active ?? throw new InvalidOperationException("ReplaySendRequired");
             GuardedUiReceipt? reply = null;
-            var value = calls.PollAsync(Completed, () =>
+            var value = calls.PollGuardedAsync(Completed, () =>
             {
                 verify();
                 ObservationCallDiagnostics.Replay(32, requestId);
@@ -178,14 +179,18 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                 try { receipt = click.Poll(); }
                 catch { ObservationCallDiagnostics.Replay(36, requestId); throw; }
                 ObservationCallDiagnostics.Replay(33, receipt.RequestId ?? 0, (int)receipt.State);
-                if (receipt.State == GuaRemoteDispatchState.Completed) reply = receipt;
+                if (receipt.State == GuaRemoteDispatchState.Completed)
+                {
+                    reply = receipt;
+                    record(start + Completed, receipt.AwaitConfirmation());
+                }
                 else if (receipt.State != GuaRemoteDispatchState.Enqueued) record(start + Completed, receipt);
                 var found = click.TryRecordingEvent(requestId, out var completion);
                 ObservationCallDiagnostics.Replay(34, requestId, found ? 1 : 0);
                 return (found, completion, found && completion.Succeeded);
             }, token).AsTask().GetAwaiter().GetResult();
             // The owner checks the result deadline after the synchronous poll.
-            if (reply is not null) record(start + Completed, value.Found ? reply : reply.AwaitConfirmation());
+            if (reply is not null && value.Found) record(start + Completed, reply);
             result = value.Result;
             if (value.Found)
             {

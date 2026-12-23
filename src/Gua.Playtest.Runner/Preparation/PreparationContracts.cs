@@ -48,6 +48,15 @@ public interface IApprovedSetup
     int MaximumOperations { get; }
     TimeSpan Timeout { get; }
     ValueTask<SetupReceipt> ExecuteOperationAsync(int index, IPreparationConnection connection, CancellationToken cancellationToken);
+    /// <summary>Recheck the original preparation, fixture and operation deadlines
+    /// immediately before an effect. Adapters that resolve a target asynchronously
+    /// must call authorizeDispatch after resolution, inside their transport guard.</summary>
+    ValueTask<SetupReceipt> ExecuteOperationAsync(int index, IPreparationConnection connection, Action authorizeDispatch,
+        CancellationToken cancellationToken)
+    {
+        authorizeDispatch();
+        return ExecuteOperationAsync(index, connection, cancellationToken);
+    }
 }
 public interface IPreparationConnection
 {

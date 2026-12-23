@@ -19,9 +19,18 @@ public interface IGuardedReceipt<T>
 /// The owner consumes the attempt on first receipt or when freezing its Run.</summary>
 public sealed class GuardedDispatchProgress<T> where T : class, IGuardedReceipt<T>
 {
-    private T? attempt;
-    internal void Publish(T value) => Volatile.Write(ref attempt, value);
-    public T? Take() => Interlocked.Exchange(ref attempt, null);
+    private TaskCompletionSource<T> attempt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    /// <summary>Capture before an attempt. The guard signals after reservation and
+    /// publication, before waiting synchronously for the enqueue response.</summary>
+    public Task Published => Volatile.Read(ref attempt).Task;
+    internal void Publish(T value) => Volatile.Read(ref attempt).TrySetResult(value);
+    public T? Take()
+    {
+        var current = Volatile.Read(ref attempt);
+        if (!current.Task.IsCompletedSuccessfully) return null;
+        var next = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        return Interlocked.CompareExchange(ref attempt, next, current) == current ? current.Task.Result : null;
+    }
 }
 
 public sealed record GuardedUiReceipt(GuaRemoteDispatchState State, bool DispatchBegan, ulong? RequestId,
@@ -102,7 +111,7 @@ public sealed class GuardedUiClick : IDisposable
     // A replay attempt must resolve the same unique selector again, on the
     // revision submitted to the host. Never dispatch to a prior query result.
     internal GuardedUiReceipt Dispatch(JsonObject selector, GuaActionRequest request, Action beforeDispatch,
-        CancellationToken token)
+        CancellationToken token, TaskCompletionSource? published = null)
     {
         lock (gate)
         {
@@ -154,6 +163,7 @@ public sealed class GuardedUiClick : IDisposable
                 // waits for a reply. Neither enqueue nor request ID is known yet.
                 receipt = receipt with { DispatchBegan = true, State = GuaRemoteDispatchState.Uncertain, Reason = "unconfirmed" };
                 progress?.Publish(receipt);
+                published?.TrySetResult();
             });
             return receipt = Snapshot();
         }

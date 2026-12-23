@@ -25,6 +25,12 @@ public interface IExploreCalls
 {
     ValueTask<T> ReadAsync<T>(Func<T> read, CancellationToken cancellationToken);
     ValueTask<T> SendAsync<T>(int index, Func<Action, ExploreSend<T>> send, CancellationToken cancellationToken);
+    /// <summary>Dedicated transport. Publish immediately after the one-shot
+    /// guard, before blocking on the reply. No further owner access is allowed.</summary>
+    ValueTask<T> SendGuardedAsync<T>(int index, Task published, Func<Action, ExploreSend<T>> send, CancellationToken cancellationToken)
+        => SendAsync(index, send, cancellationToken);
+    /// <summary>Poll the dedicated channel only. The poll cannot dispatch or touch Run authority.</summary>
+    ValueTask<T> PollGuardedAsync<T>(Func<T> poll, CancellationToken cancellationToken) => ReadAsync(poll, cancellationToken);
 }
 /// <summary>Trusted host work, not a Planner capability. Uses the existing Gua implementations of execute,
 /// observe and condition wait; confirms all sent requests and normal owned input release before Completed.

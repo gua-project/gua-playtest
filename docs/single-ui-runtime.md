@@ -49,8 +49,11 @@ This is point evidence, independent of an old Observe cursor; it restores no
 notification history or interval continuity. Mixed/nonstandard reads retain the
 existing cursor checks and fail closed on lost history.
 Receipt completion retains the original approved observation window, including
-when the click uses the last action. Asynchronous effects may satisfy the Goal
-within that window; expiry records WaitExpired and does not extend to MaxDuration.
+when the click uses the last action. This also applies to a list of clicks or
+presses longer than the remaining budget. The last affordable request keeps
+its original window and the suffix stays unsent. Asynchronous effects may
+satisfy the Goal within that window. Expiry records WaitExpired and does not
+extend to MaxDuration.
 Other eligible causes, including exhausted actions, retain normal result priority.
 
 An uncertain receipt/completion is terminal and has no retry/resend. A rejected

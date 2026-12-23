@@ -169,6 +169,51 @@ public sealed class ObservationRuntimeTests : IDisposable
     { try { using var process = Process.GetProcessById(id); return process.HasExited; } catch (ArgumentException) { return true; } }
 
     [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task An_unaffordable_suffix_preserves_the_final_actions_original_goal_window(bool input, bool delayedGoal)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var args = await Inputs("success", Port());
+        args[0] = input ? "input-run" : "fixed-click-run";
+        args[^3] = input ? delayedGoal ? "input-goal-delayed" : "input-no-goal"
+            : delayedGoal ? "ui-click-host-delayed" : "ui-click-host-no-goal";
+        var scenario = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "scenario.json")))!;
+        var environment = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "environment.json")))!;
+        var goal = scenario["goal"]!["success"]!;
+        goal["read"]!["target"]!["selector"]!["id"]!["value"] = "start";
+        goal["expected"]!["value"] = true;
+        scenario["constraints"]!["maxActions"] = 1;
+        scenario["constraints"]!["maxDurationMilliseconds"] = 5000;
+        environment["profile"] = input ? "Debug" : "Player";
+        environment["permissions"]!["actionIds"] = new JsonArray(input ? "move" : "click");
+        environment["permissions"]!["reads"] = new JsonArray(goal["read"]!.DeepClone());
+        environment["limits"]!["waitTimeoutMilliseconds"] = 1500;
+        File.WriteAllText(Path.Combine(root, "scenario.json"), scenario.ToJsonString());
+        File.WriteAllText(Path.Combine(root, "environment.json"), environment.ToJsonString());
+        var option = input ? "--press-action" : "--target-id";
+        var target = input ? "move" : "start";
+        using var output = new StringWriter();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var exit = await CliApplication.ExecuteAsync([.. args, option, target, option, target], output, timeout.Token);
+        File.WriteAllText(Path.Combine(root, "command.json"), output.ToString());
+        var result = JsonNode.Parse(output.ToString())!;
+        var details = result["details"]!;
+        Assert.Equal("1", File.ReadAllText(args[^1] + ".clicks"));
+        Assert.Equal(1, details["actions"]!.GetValue<int>());
+        var receipt = input ? Assert.Single(details["inputs"]!.AsArray()) : details["click"];
+        Assert.Equal("Succeeded", receipt!["status"]!.GetValue<string>());
+        Assert.Equal(delayedGoal ? "GoalSatisfied" : "ActionsExhausted", result["code"]!.GetValue<string>());
+        Assert.Equal(delayedGoal ? 0 : 1, exit);
+        Assert.Equal(delayedGoal, File.Exists(args[^1] + ".goal"));
+        var primary = JsonNode.Parse(File.ReadAllText(Path.Combine(details["artifactDirectory"]!.GetValue<string>(), "primary.json")))!;
+        Assert.Equal(!delayedGoal, primary["events"]!.AsArray().Any(e => e!["reason"]!.GetValue<string>() == "WaitExpired"));
+        Assert.True(IsExited(details["ownedProcessId"]!.GetValue<int>()));
+    }
+
+    [Theory]
     [InlineData("scenario-denied", "GameInputNotPermitted")]
     [InlineData("environment-denied", "GameInputNotPermitted")]
     [InlineData("key-denied", "GameInputNotPermitted")]

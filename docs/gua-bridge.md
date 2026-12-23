@@ -211,10 +211,16 @@ Terminal feedback is retained. Later evidence does not silently rewrite a timeou
 The CLI retains a pending attempt at the guarded dispatch boundary, before
 the synchronous SDK can return an enqueue reply. If the Run closes here,
 `runner.action-unconfirmed` records `DispatchAttempted` and a null request ID.
+For guarded presses and clicks, including scripted Explore and UI Replay,
+target resolution and dispatch authorization remain serialized with observation.
+Once the attempt is published, the dedicated connection can wait for enqueue
+or completion while the Runner continues checking conditions and deadlines.
+The original action deadline covers both waits. A later observation never
+supplies an omitted request ID or authorizes another attempt.
 A correlated host reply can also arrive after the acceptance deadline. In
 that case the retained `HostCompleted` stage and original `succeeded` value
 describe what the host reported. Use the Runner's `status` for the outcome of
-the wait. A late successful reply cannot promote a timed-out attempt.
+the wait. A late positive or negative reply cannot replace a timeout.
 
 `OwnedGameInput` is a **local trusted-host route**, not an external game client.
 It reuses GuaGameInputSession's guarded native enqueue and pure validation with

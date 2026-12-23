@@ -119,6 +119,10 @@ Planner. Runner validates the entire operation ID allowlist/count before dispatc
 checks authorization again at each operation, and enforces both the whole Setup
 deadline and per-operation/whole-Preparing deadlines. Maximum operations is explicit
 and bounded at 1000.
+The guarded load calls the Runner's authorization hook after selector resolution
+and ownership checks. At the earliest of the three deadlines it refuses the
+send, even if cancellation has yet to reach the transport. A refused load
+does not reset the attached game or start another attempt.
 Metadata properties, collection Count/index/Contains and authorization checks are
 pure worker-safe reads, isolated within the same bounded Step as asynchronous work.
 A blocking read cannot prevent the owner timer/cancellation; late reads cannot dispatch

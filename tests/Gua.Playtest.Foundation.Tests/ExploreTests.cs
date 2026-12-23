@@ -519,8 +519,51 @@ public sealed class ExploreTests
         Assert.Equal(0, work.Confirmations);
         Assert.Equal(RunReason.ActionUnconfirmed, s.Run.Primary!.Cause.Reason); Assert.Equal(RunOrigin.Host, s.Run.Primary.Cause.Origin);
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_blocked_ui_reply_cannot_stop_the_explore_deadline(bool poll)
+    {
+        var s = new Setup();
+        var planner = new Planner(_ => Action());
+        await GuaRunArtifactsTests.CheckBlockedClick(s.Run, poll, () => s.Clock.At(1000), (click, progress) =>
+        {
+            var work = new Work(async (_, calls, token) =>
+            {
+                await calls.SendGuardedAsync(0, progress.Published, before =>
+                {
+                    var reply = click.Click("load", before, token);
+                    return new ExploreSend<bool>(true, reply.RequestId.HasValue);
+                }, token);
+                await calls.PollGuardedAsync(click.Poll, token);
+                return new(ExploreWorkStatus.Unconfirmed, true);
+            });
+            return s.Execute(planner, work).AsTask();
+        });
+        Assert.Single(planner.Inputs);
+    }
+
     [Fact]
-    public async Task HostSuccessAtTheDeadlineCannotPublishAConfirmedExploreReceipt()
+    public async Task An_on_time_failed_receipt_is_confirmed_once_and_still_fails_the_run()
+    {
+        var s = new Setup();
+        var planner = new Planner(_ => Action());
+        var work = new Work(async (_, calls, token) =>
+        {
+            await calls.SendAsync(0, before => { before(); return new ExploreSend<bool>(true, true); }, token);
+            return new(ExploreWorkStatus.Failed, true);
+        });
+        Assert.False(await s.Execute(planner, work));
+        Assert.Single(planner.Inputs);
+        Assert.Equal(1, work.Confirmations);
+        Assert.Equal(RunReason.ActionFailed, s.Run.Primary!.Cause.Reason);
+        Assert.DoesNotContain(s.Run.Events, e => e.Reason == RunReason.ActionUnconfirmed);
+    }
+
+    [Theory]
+    [InlineData(ExploreWorkStatus.Completed)]
+    [InlineData(ExploreWorkStatus.Failed)]
+    public async Task HostReplyAtTheDeadlineCannotPublishAConfirmedExploreReceipt(ExploreWorkStatus status)
     {
         var s = new Setup();
         var planner = new Planner(i => i == 1 ? Action() : Finish());
@@ -528,13 +571,14 @@ public sealed class ExploreTests
         {
             await calls.SendAsync(0, before => { before(); return new ExploreSend<bool>(true, true); }, token);
             s.Clock.At(1000);
-            return new(ExploreWorkStatus.Completed, true);
+            return new(status, true);
         });
         Assert.False(await s.Execute(planner, work));
         Assert.Single(planner.Inputs);
         Assert.Equal(1, s.Run.Budget.Snapshot.Actions);
         Assert.Equal(0, work.Confirmations);
         Assert.Contains(s.Run.Events, e => e.Reason == RunReason.ActionUnconfirmed);
+        Assert.Contains(s.Run.Events, e => e.Reason == RunReason.WaitExpired);
     }
     [Fact]
     public async Task WholeWaitFinishesBeforePlannerReportedRecoveryCanStart()

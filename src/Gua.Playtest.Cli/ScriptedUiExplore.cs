@@ -37,6 +37,7 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
     private readonly JsonObject[] reads;
     private readonly JsonObject clickDecision;
     private GuardedUiClick? click;
+    private volatile bool settling;
     private ProjectedPlannerState? latest;
     private long sequence;
     private int released;
@@ -173,8 +174,9 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
             // An obsolete capture token is not permission to destroy this Run's
             // public connection. SDK calls are finite; the owner joins before reuse.
             token.ThrowIfCancellationRequested();
-            var value = click?.Receipt is { DispatchBegan: true, State: GuaRemoteDispatchState.Enqueued }
-                ? StaleWhileSettling(latest!) : CapturePublic();
+            // The guarded channel may still be inside a synchronous send or poll.
+            // Do not acquire its lock to decide whether to capture public state.
+            var value = settling ? StaleWhileSettling(latest!) : CapturePublic();
             token.ThrowIfCancellationRequested(); return value;
         }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
         var observation = await Feed.CaptureAsync(token).ConfigureAwait(false);
@@ -216,7 +218,7 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
             using var source = createPublicSource(); Volatile.Write(ref activeRead, source);
             try
             {
-                click = AcquireClick(source, judgement().Dispatch?.Click, verify, connectionFailure, token);
+                click = AcquireClick(source, judgement().Dispatch.Click, verify, connectionFailure, token);
                 token.ThrowIfCancellationRequested();
                 var proposal = DecisionReference ?? throw new InvalidOperationException("ExploreProposalMissing");
                 var result = createRecording(click).Start(before, timeout, token);
@@ -262,41 +264,52 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
         }
     }
 
-    private sealed class Work(ScriptedUiExplore owner, TimeSpan timeout) : IExploreWork
+    // A failed completion carries as much original host evidence as a successful
+    // one. Only the monitor may decide that either reply arrived in time.
+    internal sealed class ClickEvidence(Action<GuardedUiReceipt> record)
     {
         private GuardedUiReceipt? completed;
-        public void OnExecutionConfirmed()
+        internal void Receive(GuardedUiReceipt value)
         {
-            if (completed is { } accepted) owner.record(accepted);
+            if (value.State == GuaRemoteDispatchState.Completed) completed = value;
+            record(value.AwaitConfirmation());
         }
+        internal void Confirm()
+        {
+            if (completed is { } accepted) record(accepted);
+        }
+    }
+
+    private sealed class Work(ScriptedUiExplore owner, TimeSpan timeout) : IExploreWork
+    {
+        private readonly ClickEvidence evidence = new(owner.record);
+        public void OnExecutionConfirmed() => evidence.Confirm();
 
         public ValueTask<ExploreReceipt> ExecuteAsync(JsonObject decision, IExploreCalls calls, CancellationToken token) => new(Task.Run(async () =>
         {
             if (!JsonNode.DeepEquals(decision, owner.clickDecision)) throw new InvalidOperationException("ExploreScriptWorkUnsupported");
-            var receipt = await calls.SendAsync(0, before =>
+            var receipt = await calls.SendGuardedAsync(0, owner.judgement().Dispatch.Click.Published, before =>
             {
                 owner.verify();
-                var result = owner.Start(before, timeout, token); owner.record(result);
+                owner.settling = true;
+                var result = owner.Start(before, timeout, token); evidence.Receive(result);
+                if (result.State != GuaRemoteDispatchState.Enqueued) owner.settling = false;
                 return new ExploreSend<GuardedUiReceipt>(result, result.State is GuaRemoteDispatchState.Enqueued or GuaRemoteDispatchState.Completed);
             }, token).ConfigureAwait(false);
             while (receipt.State == GuaRemoteDispatchState.Enqueued)
             {
                 await owner.clock.DelayAsync(TimeSpan.FromMilliseconds(25), token).ConfigureAwait(false);
-                receipt = await calls.ReadAsync(() =>
+                receipt = await calls.PollGuardedAsync(() =>
                 {
                     owner.verify(); owner.PollsStarted++; var value = owner.click!.Poll(); owner.PollsCompleted++;
-                    if (value.State != GuaRemoteDispatchState.Enqueued)
-                    {
-                        if (value.Succeeded == true)
-                        {
-                            completed = value;
-                            owner.record(value.AwaitConfirmation());
-                        }
-                        else owner.record(value);
-                        owner.click.Dispose();
-                    }
+                    if (value.State != GuaRemoteDispatchState.Enqueued) evidence.Receive(value);
                     return value;
                 }, token).ConfigureAwait(false);
+                if (receipt.State != GuaRemoteDispatchState.Enqueued)
+                {
+                    owner.click!.Dispose();
+                    owner.settling = false;
+                }
             }
             return new ExploreReceipt(receipt.State switch
             {

@@ -56,7 +56,16 @@ public interface IReplayCalls
     ValueTask<(bool Found, T Result, bool Succeeded)> PollAsync<T>(int actionIndex,
         Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken cancellationToken)
         => ReadAsync(callback, cancellationToken);
+    /// <summary>Poll on a dedicated channel. The owner still adopts each
+    /// correlated result before its original deadline.</summary>
+    ValueTask<(bool Found, T Result, bool Succeeded)> PollGuardedAsync<T>(int actionIndex,
+        Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken cancellationToken)
+        => PollAsync(actionIndex, callback, cancellationToken);
     ValueTask<T> SendAsync<T>(int actionIndex, Func<Action, ReplaySend<T>> callback, CancellationToken cancellationToken);
+    /// <summary>Dedicated transport. Publish immediately after the one-shot
+    /// guard, before blocking on the reply. No further owner access is allowed.</summary>
+    ValueTask<T> SendGuardedAsync<T>(int actionIndex, Task published, Func<Action, ReplaySend<T>> callback, CancellationToken cancellationToken)
+        => SendAsync(actionIndex, callback, cancellationToken);
     /// <summary>Invoke Gua's schedule guard after admission and before consuming the attempt.
     /// A late input must never be enqueued, even when permission checks took time.</summary>
     ValueTask<T> SendTimedAsync<T>(int actionIndex, Func<Action<Action>, ReplaySend<T>> callback, CancellationToken cancellationToken)

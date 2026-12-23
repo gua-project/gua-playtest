@@ -269,8 +269,9 @@ public sealed class HostPreparation
                 if (current.Operations.Length != operations.Length || current.Operations[index] != operations[index])
                     await FailAsync(PreparationStage.Setup, PreparationCode.SetupForbidden);
                 int operationIndex = index;
-                await Step(PreparationStage.Setup, setupDeadline,
-                    token => setup.ExecuteOperationAsync(operationIndex, connected, token), cancellationToken, receipt =>
+                await StepWithDeadline(PreparationStage.Setup, setupDeadline,
+                    (deadline, token) => setup.ExecuteOperationAsync(operationIndex, connected,
+                        () => run.VerifySetupDispatch(deadline, token), token), cancellationToken, receipt =>
                     {
                         acceptedSetup = new(operationIndex, receipt);
                         if (receipt != SetupReceipt.Confirmed)
@@ -549,8 +550,12 @@ public sealed class HostPreparation
             Interlocked.Decrement(ref pendingReleases);
     }
 
-    private async ValueTask<T> Step<T>(PreparationStage stage, TimeSpan deadline,
-        Func<CancellationToken, ValueTask<T>> action, CancellationToken cancellationToken, Action<T>? accept = null)
+    private ValueTask<T> Step<T>(PreparationStage stage, TimeSpan deadline,
+        Func<CancellationToken, ValueTask<T>> action, CancellationToken cancellationToken)
+        => StepWithDeadline(stage, deadline, (_, token) => action(token), cancellationToken);
+
+    private async ValueTask<T> StepWithDeadline<T>(PreparationStage stage, TimeSpan deadline,
+        Func<TimeSpan, CancellationToken, ValueTask<T>> action, CancellationToken cancellationToken, Action<T>? accept = null)
     {
         try
         {
@@ -566,7 +571,7 @@ public sealed class HostPreparation
                 BeginOwnedWork(acquisition, tracked, token);
                 async Task<T> ExecuteOwnedAsync()
                 {
-                    try { return await action(token).ConfigureAwait(false); }
+                    try { return await action(operationDeadline, token).ConfigureAwait(false); }
                     finally
                     {
                         if (tracked)

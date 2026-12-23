@@ -61,10 +61,13 @@ internal sealed record ApprovedUiSetup(string FixtureId, string TargetId, HostMo
         public int MaximumOperations => 1;
         public TimeSpan Timeout => approval.Timeout;
         public ValueTask<SetupReceipt> ExecuteOperationAsync(int index, IPreparationConnection connection, CancellationToken token)
+            => throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
+        public ValueTask<SetupReceipt> ExecuteOperationAsync(int index, IPreparationConnection connection, Action authorizeDispatch,
+            CancellationToken token)
         {
             if (index != 0 || connection is not GuaObservationConnection host || Interlocked.Exchange(ref used, 1) != 0)
                 throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
-            return host.LoadAsync(approval.TargetId, record, token);
+            return host.LoadAsync(approval.TargetId, record, authorizeDispatch, token);
         }
     }
 }

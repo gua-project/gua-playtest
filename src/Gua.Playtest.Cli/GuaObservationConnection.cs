@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Gua.Core;
@@ -48,7 +49,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         RequireSameSequenceHost(expected, receipt.SourceId, receipt.SessionEpoch);
     }
     internal GuardedUiClick? Click { get; private set; }
-    internal RunDispatchProgress? Dispatch { get; init; }
+    internal RunDispatchProgress Dispatch { get; init; } = new();
     internal Func<BridgeObservations, GuardedGameInput>? CreateInput { get; init; }
     internal GuardedGameInput? Input { get; private set; }
     internal void VerifyInputDispatch(GuardedGameInput input)
@@ -94,7 +95,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         // running Scenario permission to continue in a different game session.
         boundSession ??= (identity.SourceId, identity.SessionEpoch);
         RequireBoundSession(identity.SourceId, identity.SessionEpoch);
-        if (enableClick && Click is null) Click = observations.CreateGuardedUiClick(Dispatch?.Click);
+        if (enableClick && Click is null) Click = observations.CreateGuardedUiClick(Dispatch.Click);
         if (Click is not null) RequireBoundSession(Click.SourceId, Click.SessionEpoch);
         Input ??= CreateInput?.Invoke(observations);
         if (Input is not null) RequireBoundSession(Input.SourceId, Input.SessionEpoch);
@@ -112,7 +113,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
 
     // Own the separate guard until a correlated result or the finite Setup
     // deadline. Never use it for play, Recording or a second load attempt.
-    internal ValueTask<SetupReceipt> LoadAsync(string target, Action<GuardedUiReceipt> record, CancellationToken token)
+    internal ValueTask<SetupReceipt> LoadAsync(string target, Action<GuardedUiReceipt> record, Action authorizeDispatch, CancellationToken token)
         => new(Task.Factory.StartNew(() => Cancellable(token, () =>
         {
             if (synchronized || setupStarted || boundSession is not { } original)
@@ -120,14 +121,27 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             setupStarted = true;
             if (Identify().HasOutstandingRequests)
                 throw new PreparationException(PreparationStage.Identity, PreparationCode.OutstandingRequests);
-            using var load = observations.CreateGuardedUiClick(Dispatch?.Setup);
+            using var load = observations.CreateGuardedUiClick(Dispatch.Setup);
             RequireBoundSession(load.SourceId, load.SessionEpoch);
+            ExceptionDispatchInfo? refusal = null;
             var result = load.Click(target, () =>
             {
-                verifyOwner();
-                token.ThrowIfCancellationRequested();
+                try
+                {
+                    verifyOwner();
+                    token.ThrowIfCancellationRequested();
+                    authorizeDispatch();
+                }
+                catch (Exception exception)
+                {
+                    // Gua translates a guard exception into a rejected receipt.
+                    // Preserve the Runner's original deadline or ownership cause.
+                    refusal = ExceptionDispatchInfo.Capture(exception);
+                    throw;
+                }
             }, token);
             record(result);
+            refusal?.Throw();
             if (result.State == GuaRemoteDispatchState.Enqueued)
             {
                 do
@@ -364,7 +378,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             if (Click?.Receipt is not { State: GuaRemoteDispatchState.Completed, Succeeded: true })
                 throw new InvalidOperationException("PreviousClickUnconfirmed");
             Click.Dispose();
-            Click = observations.CreateGuardedUiClick(Dispatch?.Click);
+            Click = observations.CreateGuardedUiClick(Dispatch.Click);
             RequireBoundSession(Click.SourceId, Click.SessionEpoch);
             return true;
         });

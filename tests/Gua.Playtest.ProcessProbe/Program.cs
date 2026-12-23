@@ -169,6 +169,8 @@ if (args is ["replay-plan-host", var replayMode, var dispatchLog])
 }
 bool scriptedUiFixture = args.Length == 2 && args[0].StartsWith("scripted-ui-click-host", StringComparison.Ordinal);
 if (scriptedUiFixture) args[0] = args[0][9..];
+bool semanticFixture = args is ["input-goal-delayed" or "input-no-goal", _];
+if (semanticFixture) args[0] = args[0] == "input-goal-delayed" ? "ui-click-host-delayed" : "ui-click-host-no-goal";
 if (args is [var clickMode, var clickPid] && clickMode is "ui-click-host" or "ui-click-host-private-event" or "ui-click-host-fail" or "ui-click-host-no-goal" or "ui-click-host-no-result" or "ui-click-host-already" or "ui-click-host-delayed" or "ui-click-host-late-goal")
 {
     using var replayTiming = Gua.Playtest.TestSupport.ReplayTimingJournal.OpenHost(clickPid); File.WriteAllText(clickPid, Environment.ProcessId.ToString()); File.WriteAllText(clickPid + ".clicks", "0");
@@ -177,6 +179,11 @@ if (args is [var clickMode, var clickPid] && clickMode is "ui-click-host" or "ui
     {
         host.EnableGameInput(GuaGameInputCapabilities.Semantic, () => { }, GuaGameInputCapabilities.Semantic);
         host.PublishGameInputActions("scripted-ui-fixture", []);
+    }
+    if (semanticFixture)
+    {
+        host.EnableGameInput(GuaGameInputCapabilities.Semantic, () => { });
+        host.PublishGameInputActions("test", [new("move", "Move", GuaGameInputValueType.Button)]);
     }
     host.BeginFrame("title"); host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10), Checked: clickMode == "ui-click-host-already")); host.EndFrame();
     if (!host.StartInspectorBridge(int.Parse(Environment.GetEnvironmentVariable("GUA_BRIDGE_PORT")!))) return 3;
@@ -189,6 +196,12 @@ if (args is [var clickMode, var clickPid] && clickMode is "ui-click-host" or "ui
         {
             host.BeginFrame("play"); host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10), Checked: true)); host.EndFrame();
             File.WriteAllText(clickPid + ".goal", "published-after-completion"); goalAt = null;
+        }
+        if (semanticFixture && host.TryConsumeGameInput(out var input))
+        {
+            File.WriteAllText(clickPid + ".clicks", (++count).ToString());
+            host.CompleteGameInput(input, true);
+            if (clickMode == "ui-click-host-delayed") goalAt = elapsed.ElapsedMilliseconds + 300;
         }
         if (host.TryConsumeAction(GuaActionType.Click, "start", out var click))
         {

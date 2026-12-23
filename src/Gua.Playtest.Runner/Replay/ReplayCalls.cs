@@ -14,6 +14,8 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
     { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly CancellationTokenSource closed = new();
     private readonly CancellationTokenSource dispatchClosed = new();
+    private readonly GuardedSubmission submission = new();
+    internal Task ObservationReady => submission.Ready;
     public CancellationToken DispatchClosed => dispatchClosed.Token;
     private int next;
     public ValueTask<T> ReadAsync<T>(Func<T> callback, CancellationToken token)
@@ -30,38 +32,58 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
         Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken token)
         => InvokeAsync(() =>
         {
-            if (index < 0 || index >= next || operation.HasReplayReceipt(index) || operation.Actions!.Deliveries[index] != DeliveryState.Sent)
-                throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
-            var result = callback();
-            if (result.Found)
-            {
-                if (operation.ConfirmReplayAction(index, result.Succeeded) is not { } count)
-                    return (false, default(T)!, false);
-                ConfirmedCount = count;
-                progress?.Invoke(count);
-            }
-            return result;
+            RequirePending(index);
+            return AcceptPoll(index, callback());
         }, token);
+    public async ValueTask<(bool Found, T Result, bool Succeeded)> PollGuardedAsync<T>(int index,
+        Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken token)
+    {
+        var pending = await InvokeAsync(() =>
+        {
+            RequirePending(index);
+            return Task.Run(() => GuardedCall(callback), token);
+        }, token).ConfigureAwait(false);
+        var result = await pending.ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (!result.Found) return result;
+        return await InvokeAsync(() => AcceptPoll(index, result), token).ConfigureAwait(false);
+    }
+    private void RequirePending(int index)
+    {
+        if (index < 0 || index >= next || operation.HasReplayReceipt(index) || operation.Actions!.Deliveries[index] != DeliveryState.Sent)
+            throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
+    }
+    private (bool Found, T Result, bool Succeeded) AcceptPoll<T>(int index, (bool Found, T Result, bool Succeeded) result)
+    {
+        if (!result.Found) return result;
+        if (operation.ConfirmReplayAction(index, result.Succeeded) is not { } count)
+            return (false, default!, false);
+        ConfirmedCount = count;
+        progress?.Invoke(count);
+        return result;
+    }
     public ValueTask<T> SendAsync<T>(int index, Func<Action, ReplaySend<T>> callback, CancellationToken token)
         => SendCore(index, begin => callback(() => begin(null)), token);
+    public ValueTask<T> SendGuardedAsync<T>(int index, Task published, Func<Action, ReplaySend<T>> callback, CancellationToken token)
+        => SendCore(index, begin => callback(() => begin(null)), token, published);
 
     public ValueTask<T> SendTimedAsync<T>(int index, Func<Action<Action>, ReplaySend<T>> callback, CancellationToken token)
         => SendCore(index, begin => callback(verify => begin(verify ?? throw Failure(RunReason.InvalidContract, RunOrigin.Contract))), token);
 
-    private ValueTask<T> SendCore<T>(int index, Func<Action<Action?>, ReplaySend<T>> callback, CancellationToken token)
+    private ValueTask<T> SendCore<T>(int index, Func<Action<Action?>, ReplaySend<T>> callback, CancellationToken token, Task? published = null)
     {
         Exception? stopped = null;
-        return InvokeAsync(() =>
+        bool began = false;
+        ReplaySend<T> Submit()
         {
             if (operation.DispatchClosedByGoal) throw new ReplayDispatchClosedException();
             if (index != next || index < 0 || index >= operation.Actions!.Deliveries.Count)
                 throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
             if (check() != ReplayCheck.Approved) throw Failure(RunReason.ActionFailed, RunOrigin.Host);
             token.ThrowIfCancellationRequested();
-            bool began = false;
-            var receipt = callback(verify =>
+            return callback(verify =>
             {
-                if (began) throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
+                if (began || published?.IsCompleted == true) throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
                 token.ThrowIfCancellationRequested();
                 if (check() != ReplayCheck.Approved) throw Failure(RunReason.ActionFailed, RunOrigin.Host);
                 operation.BeginDispatch(index, verify is null ? null : () =>
@@ -71,6 +93,9 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
                 });
                 began = true; next++; dispatched();
             });
+        }
+        T Account(ReplaySend<T> receipt)
+        {
             if (receipt.Enqueued && !began)
             {
                 // This is evidence of a possible side effect, never retrospective send authority.
@@ -78,9 +103,29 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
                 operation.RecordUnconfirmedSend(index); dispatched();
                 throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
             }
-            if (receipt.Enqueued) operation.Actions.ConfirmSent(index);
+            if (receipt.Enqueued) operation.Actions!.ConfirmSent(index);
             return receipt.Value;
-        }, token, exception => ReferenceEquals(exception, stopped));
+        }
+        if (published is null) return InvokeAsync(() => Account(Submit()), token, exception => ReferenceEquals(exception, stopped));
+        return AwaitReply();
+        async ValueTask<T> AwaitReply()
+        {
+            var pending = await InvokeAsync(() => submission.Start(published, () => GuardedCall(Submit), token), token).ConfigureAwait(false);
+            var reply = await pending.WaitAsync(token).ConfigureAwait(false);
+            return await InvokeAsync(() => Account(reply), token).ConfigureAwait(false);
+        }
+    }
+
+    private T GuardedCall<T>(Func<T> action)
+    {
+        try { return action(); }
+        catch (Exception error) { PostFailure(error); throw; }
+    }
+    private void PostFailure(Exception exception)
+    {
+        if (exception is not (OperationCanceledException or ReplayDispatchClosedException))
+            run.PostProviderException(exception is RunFailureException ? exception
+                : new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host), exception));
     }
 
     private async ValueTask<T> InvokeAsync<T>(Func<T> callback, CancellationToken token, Func<Exception, bool>? schedulerStop = null)
@@ -107,9 +152,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
                 RuntimeTiming.Mark(run, "replay.queue.fault", timing, detail: exception is OperationCanceledException ? 1 : 0);
                 // Return Gua's own stop to its scheduler for classification and bounded
                 // cleanup. Transport/admission faults still reach arbitration immediately.
-                if (exception is not (OperationCanceledException or ReplayDispatchClosedException) && schedulerStop?.Invoke(exception) != true)
-                    run.PostProviderException(exception is RunFailureException ? exception
-                    : new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host), exception));
+                if (schedulerStop?.Invoke(exception) != true) PostFailure(exception);
                 completion.TrySetException(exception);
             }
         }, () => completion.TrySetCanceled(token.IsCancellationRequested ? token : closed.Token));

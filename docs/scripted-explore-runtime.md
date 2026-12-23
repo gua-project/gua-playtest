@@ -66,8 +66,8 @@ metadata route as well as observe_v1 and guarded_dispatch_v1.
 
 The proposal carries actual Run/request/observation correlation IDs. PlannerGate
 validates it and reserves the operation. ExploreDriver marshals work through
-IExploreCalls; no worker directly mutates the Run or sends an action. Before the
-SDK's actual guarded send, approval is rechecked against the public basis and
+IExploreCalls. The Runner serializes preflight with observation and grants
+one request at the SDK's guard. Before the actual send, approval is rechecked against the public basis and
 fresh source/epoch/profile/revision. Host-side atomic guard remains authoritative
 for changes after that hook. Stale or cancelled unsent work is refused; a
 consumed/unconfirmed request is never resent.
@@ -76,6 +76,9 @@ the read-only handshake is recorded and allows one more handshake after
 checking process ownership and cancellation. This grants no extra time or
 decision. Protocol, profile and identity failures stop acquisition. The click
 and completion checks stay outside this recovery path.
+While the dedicated channel waits for enqueue or completion, the private
+condition monitor remains active. A host failure needs the same on-time
+confirmation as a success. Both keep their request ID and original Gua error.
 During active request settlement, cached public reads are marked stale with no
 values and retain their real original ID/time; they are not advertised as fresh
 Planner input. Fresh public capture precedes the next request. The actual send

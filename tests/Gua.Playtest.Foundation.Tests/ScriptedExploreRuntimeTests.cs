@@ -185,6 +185,15 @@ public sealed class ScriptedExploreRuntimeTests
             Assert.True(result.RootElement.GetProperty("code").GetString() == "ActionUnconfirmed", Summary());
         Assert.Equal(expectedClicks, int.Parse(await File.ReadAllTextAsync(pid + ".clicks")));
         Assert.Equal(expectedClicks, details.GetProperty("actions").GetInt32());
+        if (mode == "ui-click-host-fail")
+        {
+            Assert.Equal("ActionFailed", result.RootElement.GetProperty("code").GetString());
+            var click = details.GetProperty("click");
+            Assert.Equal("Failed", click.GetProperty("status").GetString());
+            Assert.Equal("HostCompleted", click.GetProperty("stage").GetString());
+            Assert.False(click.GetProperty("succeeded").GetBoolean());
+            Assert.NotEqual(0, click.GetProperty("guaErrorCode").GetInt32());
+        }
         if (mode == "ui-click-host-no-goal")
         {
             Assert.Equal("DecisionsExhausted", result.RootElement.GetProperty("code").GetString());
