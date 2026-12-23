@@ -946,6 +946,28 @@ public sealed class ReplayTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScenarioCheckpointViolationSurvivesPlanInitialDecision(bool ready)
+    {
+        using var files = new Fixture(completion: "onGoal", initial: true);
+        files.AddScenarioCheckpoint();
+        var clock = new MonotonicClock();
+        var malformed = new ConditionObservationUnit([KeyValuePair.Create("$", new ConditionLeafObservation("scope", true,
+            [new ConditionTargetObservation("chest", """{"type":"bool","value":"bad"}""")], true))]);
+        var feed = new Feed(clock) { Scenario = () => new([new("chest", malformed)]) };
+        var playback = new Playback();
+        var outcome = await Run(await files.Load(), feed, playback, clock, initial: ready);
+        Assert.Equal(ResultStatus.Invalid, outcome.Run.Primary.Status);
+        Assert.Equal(new RunEvent(RunReason.ObservationContractViolation, ready ? RunPhase.Execution : RunPhase.Preparation,
+            RunOrigin.Contract), outcome.Run.Primary.Cause);
+        Assert.Single(outcome.Run.Events, item => item.Reason == RunReason.ObservationContractViolation);
+        Assert.Equal(!ready, outcome.Run.Events.Any(item => item.Reason == RunReason.GoalImpossible));
+        Assert.Equal(ready ? CheckpointStatus.Indeterminate : CheckpointStatus.NotEvaluated, Assert.Single(outcome.Run.Checkpoints).Status);
+        Assert.Equal(0, playback.Plays);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task ScenarioCheckpointIsFrozenEvenWhenInitialGoalOrPreparationStopsPlayback(bool ready)

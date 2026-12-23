@@ -59,6 +59,7 @@ public sealed class RunSession
     private sealed record CapturedUnit(ConditionObservationUnit? Success, TimeSpan At, ConditionObservationUnit? Failure,
         CheckpointObservation? Checkpoints);
     internal CheckpointMonitor? CheckpointMonitor { get; }
+    private bool certifiedCheckpointViolation;
     private TimeSpan conditionOrigin;
     private IReadOnlyList<CheckpointResult> frozenCheckpoints = [];
     private readonly IClock realClock, conditionClock;
@@ -482,7 +483,6 @@ public sealed class RunSession
                     AddError(retained, value);
                     if (pair.Item3 && IsTrue(value)) retained.Add(new(RunReason.FailureCondition, RunPhase.Preparation, RunOrigin.Condition));
                 }
-                RetainCheckpointContractErrors(boundary, retained);
             }
             catch (Exception exception)
             {
@@ -520,7 +520,6 @@ public sealed class RunSession
                 if (pair.Item3 && IsTrue(value))
                     retained.Add(new(RunReason.FailureCondition, RunPhase.Preparation, RunOrigin.Condition));
             }
-            RetainCheckpointContractErrors(boundary, retained);
         }
         catch (Exception exception)
         {
@@ -536,28 +535,16 @@ public sealed class RunSession
         }
         return retained;
     }
-    private void RetainCheckpointContractErrors(RunStartBoundary boundary, List<RunEvent> retained)
+    // The adapter can still reject the Plan or block before returning this certificate.
+    // Retain only violations. Interruption must not run comparisons in the cleanup budget.
+    internal void ValidateCertifiedCheckpoints(CheckpointObservation? observation, TimeSpan capturedRealAt)
     {
-        if (CheckpointMonitor is not { } monitor || boundary.InitialObservation.Checkpoints is not { } observation) return;
-        if (observation.RealCapturedAt is { } paired && paired != boundary.RealCapturedAt)
-            retained.Add(new(RunReason.ObservationContractViolation, RunPhase.Preparation, RunOrigin.Contract));
-        // Inspect only certified data. These disposable sessions cannot establish
-        // a reach, start a hold, or consume progress before Running.
-        var at = boundary.InitialObservation.CapturedAt;
-        var previous = certifiedConditionSnapshot.Value;
-        certifiedConditionSnapshot.Value = at;
-        try
-        {
-            foreach (var definition in monitor.Definitions.Checkpoints)
-            {
-                if (!observation.Units.TryGetValue(definition.Id, out var unit)) continue;
-                var value = definition.Condition.Start(validatedConditionClock, at).EvaluateAt(unit.Condition, at);
-                if (value.Evaluation.Error == EvaluationError.None) continue;
-                AddError(retained, value);
-                break;
-            }
-        }
-        finally { certifiedConditionSnapshot.Value = previous; }
+        if (CheckpointMonitor is not { } monitor || observation is null) return;
+        if (observation.RealCapturedAt is { } paired && paired != capturedRealAt ||
+            monitor.Definitions.Checkpoints.Any(definition => observation.Units.TryGetValue(definition.Id, out var unit) &&
+                ConditionSession.HasObservationViolation(definition.Condition, unit.Condition)))
+            lock (arbitrationGate)
+                if (State == ExecutionState.Preparing) certifiedCheckpointViolation = true;
     }
     /// <summary>Replay/approved non-Planner work. The complete segment reserves before any transport.</summary>
     public ApprovedOperation? ApproveOperation(int actionCount, TimeSpan observationWindow)
@@ -1042,6 +1029,7 @@ public sealed class RunSession
     private void CollectLatchedInterruptions(List<RunEvent> cycle)
     {
         void Add(RunEvent cause) { if (!cycle.Contains(cause)) cycle.Add(cause); }
+        if (certifiedCheckpointViolation) Add(new(RunReason.ObservationContractViolation, Phase, RunOrigin.Contract));
         if (callerCancellation.IsCancellationRequested) Add(new(RunReason.Cancelled, Phase, RunOrigin.User));
         if (State == ExecutionState.Running && lastReal >= RunningOrigin!.Value + Limits.MaxDuration)
             Add(new(RunReason.MaxDuration, RunPhase.Execution, RunOrigin.Clock));

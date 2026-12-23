@@ -203,8 +203,11 @@ Missing units break unproven holds. Timer-only cycles do not count as captures.
 If a cursor gap can be consumed by a superseded capture, advance the affected
 units' `GapGeneration` and invalidate their continuity. The next accepted unit
 reports the loss without recovering any discarded values.
-If preparation ends before Running, a completed certificate still contributes
-contract violations. Its Checkpoints remain unevaluated for reach and progress.
+When issuing a certificate the owner checks the paired timestamp, leaf shape,
+target identities, wire types and catalogs. If preparation ends before Running,
+even when Replay rejects its initial condition, the owner retains any confirmed
+Checkpoint contract violation. It does not run Checkpoint comparisons during
+interrupted cleanup. Reaches, holds and progress begin only in Running.
 
 The owner evaluates each tree at the same validated condition timestamp as Goal.
 The earliest pending time condition can request another capture. Reaching or

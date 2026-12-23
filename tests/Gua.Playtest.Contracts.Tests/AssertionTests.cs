@@ -198,6 +198,9 @@ public sealed class AssertionTests
         Assert.Throws<AssertionConfigurationException>(() => PreparedAssertion.Create(Assertion("{\"type\":\"integer\"}", "equals", Value("number", "1")), Limits));
         var prepared = PreparedAssertion.Create(Assertion("{\"type\":\"integer\"}", "notEquals", Value("integer", "1")), Limits);
         Assert.Equal(EvaluationCode.TypeMismatch, prepared.Evaluate(Value("number", "2")).Code);
+        Assert.Equal(EvaluationCode.TypeMismatch, prepared.ValidateObservationJson(Value("number", "2").ToJsonString()));
+        Assert.Equal(EvaluationCode.InvalidObservation, prepared.ValidateObservationJson("""{"type":"integer","value":1.1}"""));
+        Assert.Equal(EvaluationCode.InvalidObservation, prepared.ValidateObservationJson("""{"type":"integer","value":1,"value":2}"""));
         Assert.Equal(EvaluationResult.Unknown(EvaluationCode.Missing), prepared.EvaluateUnavailable(EvaluationCode.Missing));
     }
 
@@ -210,6 +213,8 @@ public sealed class AssertionTests
         Assert.Equal(EvaluationResult.Known(true), prepared.Evaluate(list, Catalog()));
         Assert.Equal(EvaluationError.ObservationContractViolation, prepared.Evaluate(list).Error);
         Assert.Equal(EvaluationCode.EnumCatalogChanged, prepared.Evaluate(list, Catalog("\"First\",\"Second\"" )).Code);
+        Assert.Equal(EvaluationCode.None, prepared.ValidateObservationJson(list.ToJsonString(), Catalog()));
+        Assert.Equal(EvaluationCode.EnumCatalogChanged, prepared.ValidateObservationJson(list.ToJsonString(), Catalog("\"First\",\"Second\"")));
         var changedType = Value("list", "[]", "enum"); changedType["enumType"] = "other.Phase";
         Assert.Throws<AssertionConfigurationException>(() => PreparedAssertion.Create(Assertion(TypeOf(list), "equals", changedType), Limits, Catalog()));
         foreach (var name in new[] { "Unknown", "1", "First|Second" })
@@ -244,6 +249,7 @@ public sealed class AssertionTests
         config["expected"] = Value("string", "\"^(a+)+$\"");
         var regex = PreparedAssertion.Create(config, new(1, 100));
         var actual = new JsonObject { ["type"] = "string", ["value"] = new string('a', 20000) + "!" };
+        Assert.Equal(EvaluationCode.None, regex.ValidateObservationJson(actual.ToJsonString()));
         Assert.Equal(EvaluationResult.Unknown(EvaluationCode.RegexTimeout), regex.Evaluate(actual)); // real catastrophic-backtracking fault
     }
 

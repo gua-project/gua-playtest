@@ -343,6 +343,48 @@ public sealed class CheckpointTests
         Assert.Equal(1, points[2].MissingSamples);
     }
 
+    [Theory]
+    [InlineData("gap", false)]
+    [InlineData("omitted", false)]
+    [InlineData("duplicate", true)]
+    [InlineData("ambiguous", true)]
+    [InlineData("conflict", true)]
+    [InlineData("mismatch", true)]
+    [InlineData("clock", true)]
+    public void RejectedStartRetainsNestedCheckpointContractOnly(string kind, bool invalid)
+    {
+        var clock = new Clock();
+        var either = new JsonObject { ["kind"] = "any", ["conditions"] = new JsonArray(Condition(), Condition()) };
+        var hold = new JsonObject { ["kind"] = "time", ["forMilliseconds"] = 100, ["condition"] = either };
+        var definitions = ProgressDefinitions.FromScenarioCheckpoints(new ScenarioDocument("collect", "v1", "Collect",
+            new("Explore", null, null), new(5000, 10, null), null) { Checkpoints = [new("A", "Hold", hold)] }, Options);
+        var run = Create(clock, definitions);
+        run.BeginPreparation();
+        var capture = run.ArmRunningBoundary();
+        const string value = """{"type":"bool","value":true}""";
+        const string path = "$/condition/conditions/";
+        var leaves = Unit(true, path + "0").Leaves.ToList();
+        if (kind != "omitted")
+            leaves.Add(KeyValuePair.Create(path + "1", kind switch
+            {
+                "duplicate" => new ConditionLeafObservation("scope", true, [new("A", value), new("A", value)]),
+                "ambiguous" => new("scope", true, [new("A", value), new("B", value)]),
+                "conflict" => new("scope", true, [new("A", value, EvaluationCode.Stale)]),
+                "mismatch" => new("scope", false, [], unavailable: EvaluationCode.TypeMismatch),
+                _ => new("scope", false, [], unavailable: EvaluationCode.Gap)
+            }));
+        var points = new CheckpointObservation([new("A", new(leaves))], kind == "clock" ? Ms(1) : null);
+        _ = capture.Certify(capture.RequestId, clock.Elapsed,
+            new(clock.Elapsed, Empty, Empty) { Checkpoints = points }, "synchronized", true);
+        run.Evaluate(cancelled: true);
+        Assert.Equal(invalid ? RunReason.ObservationContractViolation : RunReason.Cancelled, run.Primary!.Cause.Reason);
+        Assert.Equal(RunPhase.Preparation, run.Primary.Cause.Phase);
+        var point = Assert.Single(run.CapturePrimary().Checkpoints);
+        Assert.Equal(CheckpointStatus.NotEvaluated, point.Status);
+        Assert.Null(point.Initial);
+        Assert.Empty(point.Losses);
+    }
+
     [Fact]
     public void InterruptedPreparationYieldsAnEntryForEveryDefinitionWithoutInventingObservations()
     {
