@@ -100,11 +100,12 @@ public sealed class ReplayDriver
                         return true;
                     }
                     active?.Complete(); active = null;
-                    if (scenario.Constraints.MaxActions == 0)
-                        throw Failure(RunReason.ActionsExhausted, RunOrigin.Budget);
                     // At most 1000 requests per Gua segment. Coverage remains contiguous and ordered.
-                    var end = Math.Min(cursor + 1000, replay.Checkpoints.Where(p => p.BeforeStep > cursor)
-                        .Select(p => p.BeforeStep).Append(replay.StepCount).Min());
+                    var end = replay.BatchEnd(cursor);
+                    // Every preceding step dispatched exactly once. An indivisible
+                    // range can exceed the remaining budget even when it is nonzero.
+                    if (end > Math.Min(scenario.Constraints.MaxActions, limits.MaxActions))
+                        throw Failure(RunReason.ActionsExhausted, RunOrigin.Budget);
                     var batch = replay.Batch(cursor, end, Min(limits.ActionTimeout, limits.WaitTimeout));
                     ReplayCheck preflight;
                     bool simulation;
@@ -133,7 +134,8 @@ public sealed class ReplayDriver
                             batchOperation.DiagnosticClock.Elapsed, batchOperation.ResultDeadline.Ticks);
                     }
                     var pendingPoint = false;
-                    using var calls = new ReplayCalls(owner, batchOperation, () => playback.Check(batch, starting: false), () => dispatched++);
+                    using var calls = new ReplayCalls(owner, batchOperation, () => playback.Check(batch, starting: false),
+                        () => dispatched++, count => completed = batch.BeforeStep + count);
                     var pump = new PumpFeed(feed!, calls, owner, () =>
                     {
                         if (!pendingPoint) return;
@@ -142,7 +144,7 @@ public sealed class ReplayDriver
                         RegisterPoint(owner, replay.Checkpoints.First(p => p.BeforeStep == end).Timeout);
                     });
                     var result = await RunMonitor.AwaitAsync(owner, realClock, conditionClock, pump,
-                        workToken => PlayAsync(playback, batch, calls, workToken, cancellationToken), receipt => ReceiptEvents(receipt, batch.Count,
+                        workToken => PlayAsync(playback, batch, calls, workToken, cancellationToken), receipt => ReceiptEvents(receipt, batch.Count, calls.ConfirmedCount,
                             batchOperation.Actions!.Deliveries.Count(x => x is DeliveryState.Sent or DeliveryState.Uncertain), batchOperation.DispatchClosedByGoal), token,
                         receipt =>
                         {
@@ -155,9 +157,10 @@ public sealed class ReplayDriver
                                     receipt.CompletedSteps == batch.Count && replay.Checkpoints.Any(p => p.BeforeStep == end);
                             }
                         }).ConfigureAwait(false);
-                    if (result.Value is { } received && received.CompletedSteps >= 0 && received.CompletedSteps <= batch.Count &&
+                    if (batchOperation.ResultConfirmed && result.Value is { } received &&
+                        received.CompletedSteps >= calls.ConfirmedCount && received.CompletedSteps <= batch.Count &&
                         received.CompletedSteps <= batchOperation.Actions!.Deliveries.Count(x => x is DeliveryState.Sent or DeliveryState.Uncertain))
-                        completed += received.CompletedSteps;
+                        completed = batch.BeforeStep + received.CompletedSteps;
                     if (result.Value is { Status: ReplayReceiptStatus.Succeeded, NeutralConfirmed: true } settled && batchOperation.ResultConfirmed)
                     {
                         cursor += settled.CompletedSteps;
@@ -176,6 +179,9 @@ public sealed class ReplayDriver
             var first = replay.Checkpoints.FirstOrDefault(p => p.BeforeStep == 0);
             if (first.Condition is not null) RegisterPoint(owner, first.Timeout);
         }).ConfigureAwait(false);
+        // Initial onGoal may finish before the execution callback runs.
+        if (outcome.Primary.Status == ResultStatus.Passed && replay.StepCount == 0 && replay.Checkpoints.Count == 0)
+            planCompleted = true;
         return new(outcome, new(replay.StepCount, dispatched, completed, checkpoints, planCompleted,
             outcome.Primary.Status == ResultStatus.Passed && !planCompleted ? dispatched : null, run.GoalVerified), replay, trialStore?.RunId);
     }
@@ -193,11 +199,17 @@ public sealed class ReplayDriver
         { throw new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host), exception); }
     }
 
-    private static IReadOnlyList<RunEvent> ReceiptEvents(ReplayReceipt? receipt, int count, int actual, bool goalClosed)
+    private static IReadOnlyList<RunEvent> ReceiptEvents(ReplayReceipt? receipt, int count, int confirmedCount, int actual, bool goalClosed)
     {
-        if (receipt is null || !Enum.IsDefined(receipt.Status) || receipt.CompletedSteps < 0 || receipt.CompletedSteps > count || receipt.CompletedSteps > actual ||
-            receipt.Status == ReplayReceiptStatus.Succeeded && receipt.CompletedSteps != (goalClosed ? actual : count))
+        if (receipt is null || !Enum.IsDefined(receipt.Status) || receipt.CompletedSteps < confirmedCount || receipt.CompletedSteps > count || receipt.CompletedSteps > actual ||
+            receipt.Status == ReplayReceiptStatus.Succeeded && (receipt.TimingViolation || receipt.CompletedSteps != (goalClosed ? actual : count)))
             return [new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract)];
+        if (receipt.TimingViolation)
+        {
+            var late = new RunEvent(RunReason.ReplayTimingViolation, RunPhase.Execution, RunOrigin.Clock);
+            return receipt.Status == ReplayReceiptStatus.Unconfirmed
+                ? [new(RunReason.ActionUnconfirmed, RunPhase.Execution, RunOrigin.Host), late] : [late];
+        }
         if (receipt.Status == ReplayReceiptStatus.Unconfirmed) return [new(RunReason.ActionUnconfirmed, RunPhase.Execution, RunOrigin.Host)];
         if (receipt.Status == ReplayReceiptStatus.Failed || !receipt.NeutralConfirmed) return [new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Host)];
         return [];

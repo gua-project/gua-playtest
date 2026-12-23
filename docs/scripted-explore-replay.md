@@ -24,15 +24,20 @@ Run's file. A click/Recording alone is not a successful Goal or adoption proof.
 
 ```text
 plan create --managed-root <private-plans> --allow-root <private-input-root>
-  --scenario <original-scenario.json> --recording <explore-recording.json>
-  --timing conditionSynchronized
+  --scenario <original-scenario.json> --from-run <explore-artifact-directory>
+  --timing conditionSynchronized --json
 ```
 
-The command copies fixed original bytes. It does not adopt the Plan or infer
+Supply `details.artifactDirectory` from the Explore Run. Keep the original
+Scenario and Run inside the same allowed root and the managed root outside
+the Run. Creation checks the saved Recording receipt and original Scenario
+hash, then copies exact bytes. Use `details.plan` in the following commands.
+The alternative `--recording` form accepts a separately supplied Gua file.
+Neither option adopts the Plan or infers
 expected conditions from observed state. Review the copied Scenario/Goal and
 Plan before authorizing a trial. Keep `.plan-authority`, the candidate graph
 and raw Recording private. The authority key authenticates local trial
-provenance; it is not a remote permission or game authority.
+provenance. The game and host still check permissions on every run.
 
 Run [replay-run](replay-runtime.md) against the returned managed Plan path and
 same Player Environment/build with `--allow-candidate`. Use a fresh owned process
@@ -42,9 +47,10 @@ performed by this workflow. The trial dispatches the complete single step even
 if the Goal was initially true; a confirmed action alone does not prove Goal.
 
 The single original relative delay must fit the existing finite operation
-window. If it does not, Replay refuses it; do not trim Recording bytes, rebase
-clocks or extend limits silently. General recorded timing/holds/checkpoints
-remain outside this runtime lane.
+window. If it does not, Replay refuses it. Do not trim Recording bytes, rebase
+clocks or extend limits silently. This example uses a single step. The [UI runtime](replay-runtime.md) can
+also check initial conditions, ordered checkpoints and multiple operations.
+Timed game input requires a separate host.
 
 Require exit0, `postProcessingComplete=true`, complete/Goal-verified progress
 and `trialState=Saved`. A failed, incomplete or unconfirmed trial cannot become
@@ -80,7 +86,8 @@ refusal and do not exercise the Windows composition.
 
 Publish only counts, results and hashes. The CI `roundtrip.json` is a bounded
 fixture summary, not a second runtime Trace format; raw Recording, private Plan
-inputs and `.plan-authority` are excluded. Real game/archive verification of
-this full sequence requires a Windows environment and separate acceptance
-evidence. Existing one-click engine evidence does not prove general Replay,
-Navigation, real Codex isolation/authentication or the full v0.1 release loop.
+inputs and `.plan-authority` are excluded. The [purchase integration](fixture-evidence.md#購入の照合)
+adds approved conditions, a full trial and adopted Replay on dedicated engine
+builds. Windows package smoke checks the archive and installed tool with
+ProcessProbe. These tests establish separate boundaries. Neither exercises
+general exploration, Navigation or a real Codex provider.

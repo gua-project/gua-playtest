@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Artifacts;
+using Gua.Playtest.Runner.Dashboard;
 using Gua.Testing;
 
 namespace Gua.Playtest.Cli;
@@ -87,6 +88,7 @@ internal static class OfflineCommands
     {
         "CommandArgumentsRequired", "DuplicateOption", "ExecutionArgumentsRequired", "ExecutionInputInvalid",
         "EnvironmentRequired", "ScenarioRequired", "ReplayPlanRequired", "PositiveLimitRequired",
+        "RunScenarioMismatch", "SavedRecordingRequired", "ManagedRootInsideRun",
         "ReportTraceDirectoryRequired", "SavedTraceInvalidOrIncomplete", "ReportOutputInsideSource", "ReportOutputExists",
         "ReportWriteRejected", "SecretBindingInvalid", "SecretBindingNotReferenced", "SecretUnavailable", "PlanSecretCollision"
     };
@@ -109,7 +111,7 @@ internal static class OfflineCommands
         if (args.Length < 2 || args[1] is not ("create" or "accept")) throw new InvalidDataException("CommandArgumentsRequired");
         var create = args[1] == "create";
         var options = Options.Parse(args[2..], create
-            ? ["--managed-root", "--allow-root", "--scenario", "--recording", "--timing", "--secret-env"]
+            ? ["--managed-root", "--allow-root", "--scenario", "--recording", "--from-run", "--timing", "--secret-env"]
             : ["--managed-root", "--plan", "--trial", "--approve", "--approve-expectations", "--secret-env"]);
         var managed = ArtifactPathAuthority.LocalStorageRoot(options.Required("--managed-root"));
         string[] command;
@@ -119,15 +121,29 @@ internal static class OfflineCommands
         {
             // PlanManager retains these bytes again and enforces its create-only publication policy.
             var roots = options.All("--allow-root");
-            if (roots.Length != 1) throw new InvalidDataException("CommandArgumentsRequired");
+            if (roots.Length != 1 || options.Has("--recording") == options.Has("--from-run"))
+                throw new InvalidDataException("CommandArgumentsRequired");
             var scenario = ArtifactPathAuthority.AuthorizeFile(options.Required("--scenario"), roots, "ScenarioOutsideAllowedRoots");
-            var recording = ArtifactPathAuthority.AuthorizeFile(options.Required("--recording"), roots, "RecordingOutsideAllowedRoots");
             var source = await validateInput(scenario, roots, token);
             token.ThrowIfCancellationRequested();
-            if (!source.IsValid || source.Document is not ScenarioDocument) throw new InvalidDataException("ExecutionInputInvalid");
+            if (!source.IsValid || source.Document is not ScenarioDocument document) throw new InvalidDataException("ExecutionInputInvalid");
+            ArtifactFileReference? receipt = null;
+            string recording;
+            if (options.Optional("--from-run") is { } input)
+            {
+                var run = ArtifactPathAuthority.AuthorizeDirectory(input, roots, "SavedRecordingRequired");
+                var parent = managed;
+                while (!Directory.Exists(parent)) parent = Path.GetDirectoryName(parent) ?? throw new InvalidDataException("ManagedPlanRequired");
+                if (ArtifactPathAuthority.ContainsDirectory(run, parent)) throw new InvalidDataException("ManagedRootInsideRun");
+                receipt = await DashboardIndex.ReadStoredRecordingAsync(run, document, source.Files.Values.Single().Sha256, token);
+                recording = ArtifactPathAuthority.AuthorizeFile(Path.Combine(run, receipt.FileName), [run], "SavedRecordingRequired");
+            }
+            else recording = ArtifactPathAuthority.AuthorizeFile(options.Required("--recording"), roots, "RecordingOutsideAllowedRoots");
             var recorded = await ManagedValidator(roots).ValidateRecordingFileAsync(recording, token);
             token.ThrowIfCancellationRequested();
             if (!recorded.IsValid) throw new InvalidDataException("ExecutionInputInvalid");
+            if (receipt is not null && receipt.Sha256 != recorded.Files.Values.Single().Sha256)
+                throw new InvalidDataException("SavedRecordingRequired");
             documents = source.Files.Values.Concat(recorded.Files.Values).Select(f => (JsonNode)f.CopyJson());
             inputHashes = new("", source.Files.Values.Single().Sha256, recorded.Files.Values.Single().Sha256);
             command = ["plan", "create", "--managed-root", managed, "--allow-root", roots[0], "--scenario", scenario,

@@ -71,12 +71,10 @@ internal static class ProfileCommand
             {
                 problem = "ProfileReplayPlanInvalid";
                 var managed = StaticPathAuthority.Directory(One("--managed-root"), roots, problem);
-                if (report.Document is not ReplayPlanDocument replayPlan || replayPlan.Timing != "conditionSynchronized"
-                    || replayPlan.Completion != "afterPlan" || replayPlan.Initial is not null || replayPlan.Checkpoints.Length != 0)
-                    return await Fail(problem);
-                ObservationRunCommand.ValidateLane(scenario, environment, RuntimeReadLane.Replay);
+                if (report.Document is not ReplayPlanDocument replayPlan) return await Fail(problem);
+                var resolved = ReplayRunCommand.Resolve(report, replayPlan, environment);
                 await ReplayRunCommand.CheckAdoptionAsync(managed, StaticPathAuthority.File(One("--plan"), roots, problem),
-                    RuntimeRunTarget.CreateRedactor(null), options.ContainsKey("--allow-candidate"), ct);
+                    resolved.Replay, RuntimeRunTarget.CreateRedactor(null), options.ContainsKey("--allow-candidate"), ct);
             }
             else ObservationRunCommand.ValidateRunInputs(scenario, environment, options, command != "observe-run",
                 command == "scripted-explore-run", command == "fixed-click-run");

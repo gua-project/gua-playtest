@@ -47,7 +47,8 @@ dotnet test tests/Gua.Playtest.Foundation.Tests -c Release --no-build --no-resto
 ## 購入の照合
 
 [購入試験](../tests/Gua.Playtest.Foundation.Tests/FixtureIntegrationTests.cs) は Player の台本 Explore で購入し、
-公式 Recording と同じ Scenario から `conditionSynchronized`、`afterPlan` の候補を作ります。
+`plan create --from-run` で同じ Scenario と保存済みの公式 Recording から `conditionSynchronized`、`afterPlan` の候補を作ります。
+購入前の初期条件と購入後の検証点を明記し、AI なし試行の成功を確認してから期待値と採用を明示承認し、候補許可なしで再生します。
 各 Replay は別の Run です。取引の前で拒否する対照ケースと、取引後に応答だけを落とすケースを区別します。
 
 全購入ケースの `shopLimits` は開始前に固定します。25 ms ごとに観測すると、応答を3秒待つ間に

@@ -43,14 +43,44 @@ public sealed partial class FixtureIntegrationTests
         Assert.Equal(1, explored["details"]!["plannerRequests"]!.GetValue<int>());
         var recording = Assert.Single(Directory.GetFiles(explore.FilePath(explore.RunId), "recording.json", SearchOption.AllDirectories));
         var managed = Path.Combine(suite, "plans");
+        using var created = new StringWriter();
+        Assert.Equal(0, await CliApplication.ExecuteAsync(["plan", "create", "--json", "--managed-root", managed,
+            "--scenario", scenarioFile, "--from-run", explore.FilePath(explore.RunId), "--allow-root", suite,
+            "--timing", "conditionSynchronized"], created, token));
+        var plan = JsonNode.Parse(created.ToString())!["details"]!["plan"]!.GetValue<string>();
         var manager = new PlanManager(managed, new PersistenceRedactor([], ["password", "token", "authorization", "secretValue"]));
-        var plan = await manager.CreateAsync(scenarioFile, recording, [suite], "conditionSynchronized");
-        Assert.Equal("afterPlan", JsonNode.Parse(File.ReadAllBytes(plan))!["completion"]!.GetValue<string>());
+        var model = JsonNode.Parse(File.ReadAllBytes(plan))!;
+        Assert.Equal("afterPlan", model["completion"]!.GetValue<string>());
+        Assert.Empty(model["checkpoints"]!.AsArray());
+        // Use the test author's purchase expectation, independent of the recorded transaction.
+        var unpurchased = ready.DeepClone();
+        unpurchased["expected"]!["value"] = false;
+        model["initial"] = unpurchased.DeepClone();
+        model["checkpoints"] = new JsonArray(
+            new JsonObject { ["beforeStep"] = 0, ["condition"] = unpurchased, ["timeoutMilliseconds"] = 3000 },
+            new JsonObject { ["beforeStep"] = 1, ["condition"] = ready.DeepClone(), ["timeoutMilliseconds"] = 3000 });
+        await File.WriteAllTextAsync(plan, model.ToJsonString(), token);
+        var trial = new FixtureCase(suite, "shop-normal", "trial");
+        var proof = (await Execute(trial, scenarioFile, plan, managed, token, allowCandidate: true))["details"]!;
+        Assert.Equal("Saved", proof["trialState"]!.GetValue<string>());
+        Assert.False(proof["acceptedAtStart"]!.GetValue<bool>());
+        Assert.True(proof["progress"]!["planCompleted"]!.GetValue<bool>());
+        Assert.Equal(2, proof["progress"]!["completedCheckpoints"]!.GetValue<int>());
+        Assert.False(await manager.IsAcceptedAsync(plan, token));
+        await VerifyOriginals(trial, ownership, token);
+        using var accepted = new StringWriter();
+        Assert.Equal(0, await CliApplication.ExecuteAsync(["plan", "accept", "--json", "--managed-root", managed,
+            "--plan", plan, "--trial", proof["trialId"]!.GetValue<string>(), "--approve", "--approve-expectations"], accepted, token));
+        Assert.True(await manager.IsAcceptedAsync(plan, token));
         foreach (var id in new[] { "shop-normal", "shop-response-lost", "shop-rejected" })
         {
             var run = new FixtureCase(suite, id);
             var command = await Execute(run, scenarioFile, plan, managed, token);
             var details = command["details"]!;
+            Assert.True(details["acceptedAtStart"]!.GetValue<bool>());
+            Assert.NotEqual(trial.RunId, run.RunId);
+            Assert.Equal(id == "shop-normal" ? 2 : 1, details["progress"]!["completedCheckpoints"]!.GetValue<int>());
+            if (id != "shop-normal") Assert.Equal("NotEligible", details["trialState"]!.GetValue<string>());
             Assert.Equal(FixtureCase.Hash(scenarioFile), details["scenarioSha256"]!.GetValue<string>());
             Assert.Equal(FixtureCase.Hash(recording), details["recordingSha256"]!.GetValue<string>());
             Assert.Equal(FixtureCase.Hash(plan), details["planSha256"]!.GetValue<string>());
@@ -100,7 +130,8 @@ public sealed partial class FixtureIntegrationTests
     private static JsonObject Contract(string name) =>
         JsonNode.Parse(File.ReadAllBytes(Path.Combine(FixtureCase.Repository, "fixtures/contracts", name + ".json")))!.AsObject();
 
-    private static async Task<JsonObject> Execute(FixtureCase run, string scenario, string? plan, string? managed, CancellationToken token)
+    private static async Task<JsonObject> Execute(FixtureCase run, string scenario, string? plan, string? managed, CancellationToken token,
+        bool allowCandidate = false)
     {
         var environment = Contract("environment");
         environment["connection"] = new JsonObject { ["endpoint"] = run.Endpoint };
@@ -124,7 +155,8 @@ public sealed partial class FixtureIntegrationTests
             "--executable-sha256", run.ImageHash, "--working-directory", FixtureCase.Repository, "--output-root", run.DirectoryPath,
             "--child-env", "FACTORY_SAVE_DIR=" + run.DirectoryPath };
         args.AddRange(plan is null ? ["--scenario", scenario, "--target-id", "purchase"]
-            : ["--plan", plan, "--managed-root", managed!, "--allow-candidate"]);
+            : ["--plan", plan, "--managed-root", managed!]);
+        if (allowCandidate) args.Add("--allow-candidate");
         foreach (string argument in run.Arguments) args.AddRange(["--argument", argument]);
         using var output = new StringWriter();
         // Same trusted preallocated Run ID path as QA. No blocking I/O in admission.

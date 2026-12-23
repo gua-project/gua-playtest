@@ -9,7 +9,7 @@ function Invoke-Dotnet([string[]]$Arguments) {
     & dotnet @Arguments
     if ($LASTEXITCODE -ne 0) { throw "dotnet failed ($LASTEXITCODE)" }
 }
-function Assert-Cli([string]$Command, [string[]]$Arguments, [int]$Expected, [string]$Code) {
+function Assert-Cli([string]$Command, [string[]]$Arguments, [int]$Expected, [string]$Code, [switch]$PassThru) {
     $lines = & $Command --json @Arguments
     $actual = $LASTEXITCODE
     if ($actual -ne $Expected) { throw "CLI exit $actual, expected $Expected : $lines" }
@@ -19,6 +19,7 @@ function Assert-Cli([string]$Command, [string[]]$Arguments, [int]$Expected, [str
     }
     if ($result.code -ne $Code) { throw "Unexpected CLI result: $lines" }
     $script:records += [pscustomobject]@{ command = [IO.Path]::GetFileName($Command); arguments = $Arguments; exit = $actual; code = $result.code }
+    if ($PassThru) { return $result.details }
 }
 $records = @()
 $valid = Join-Path $stage 'valid.json'
@@ -35,6 +36,68 @@ if ('Gua.Testing/1.4.1' -notin $libraries -or ($libraries -match '^Gua\.Playtest
 $probeDll = Join-Path $probeDirectory 'Gua.Trace.Smoke.dll'
 $trace = (& dotnet $probeDll (Join-Path $stage 'saved-trace') | Select-Object -Last 1)
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($trace)) { throw 'Gua-only Trace creation or readback failed' }
+if ($IsWindows) {
+    Invoke-Dotnet @('build', 'tests/Gua.Playtest.ProcessProbe', '-c', 'Release', '--no-restore')
+}
+function Assert-PackagedReplay([string]$Command, [string]$Label) {
+    if (!$IsWindows) { return }
+    $directory = (New-Item -ItemType Directory -Path (Join-Path $stage ('replay-' + $Label))).FullName
+    $managed = Join-Path $directory 'plans'
+    $scenarioPath = Join-Path $directory 'scenario.json'
+    $environmentPath = Join-Path $directory 'environment.json'
+    $dotnet = (Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source
+    $hash = (Get-FileHash -LiteralPath $dotnet -Algorithm SHA256).Hash.ToLowerInvariant()
+    $hostDll = Join-Path $root 'tests/Gua.Playtest.ProcessProbe/bin/Release/net10.0/Gua.Playtest.ProcessProbe.dll'
+    $reservation = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    try { $reservation.Start(); $port = $reservation.LocalEndpoint.Port }
+    finally { $reservation.Stop() }
+    $scenario = Get-Content -Raw -LiteralPath (Join-Path $contractRoot 'scenario.json') | ConvertFrom-Json
+    $scenario.goal.success.read.target.selector = @{ id = @{ value = 'start' } }
+    $scenario | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $scenarioPath -Encoding utf8NoBOM
+    $environment = Get-Content -Raw -LiteralPath (Join-Path $contractRoot 'environment.json') | ConvertFrom-Json
+    $environment.buildId = 'sha256-' + $hash
+    $environment.connection = @{ endpoint = "ws://127.0.0.1:$port" }
+    $environment.permissions.actionIds = @('click')
+    $environment.permissions.reads = foreach ($field in @('state.checked','visible','enabled')) {
+        @{ target = $scenario.goal.success.read.target; region = 'standard'; field = $field; valueType = @{ type = 'bool' } }
+    }
+    $environment.limits.prepareTimeoutMilliseconds = 10000
+    $environment.limits.cleanupTimeoutMilliseconds = 5000
+    $environment.limits.maxSegmentMilliseconds = 5000
+    $environment.limits.waitTimeoutMilliseconds = 5000
+    $environment.trace.savePolicy = 'always'
+    $environment | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $environmentPath -Encoding utf8NoBOM
+    $runtime = @('--allow-root', $root, '--allow-root', (Split-Path $dotnet -Parent), '--environment', $environmentPath,
+        '--executable', $dotnet, '--executable-sha256', $hash, '--working-directory', $directory, '--output-root', $directory,
+        '--argument', $hostDll, '--argument', 'scripted-ui-click-host')
+    $explore = Assert-Cli $Command (@('scripted-explore-run','--scenario',$scenarioPath,'--target-id','start') +
+        $runtime + @('--argument', "$directory/explore")) 0 'GoalSatisfied' -PassThru
+    $created = Assert-Cli $Command @('plan','create','--managed-root',$managed,'--allow-root',$directory,
+        '--scenario',$scenarioPath,'--from-run',$explore.artifactDirectory,'--timing','conditionSynchronized') 0 'PlanCandidateCreated' -PassThru
+    $inputs = @('--managed-root',$managed,'--plan',$created.plan)
+    $replay = @('replay') + $inputs + $runtime
+    Assert-Cli $Command ($replay + @('--argument', "$directory/denied")) 2 'ReplayCandidateNotAccepted'
+    if (Test-Path -LiteralPath "$directory/denied") { throw 'Candidate refusal launched a game' }
+    $trial = Assert-Cli $Command ($replay + @('--argument', "$directory/trial", '--allow-candidate')) 0 'GoalSatisfied' -PassThru
+    if ($trial.trialState -ne 'Saved' -or !$trial.trialId -or $trial.acceptedAtStart) { throw 'Missing full candidate trial' }
+    $accept = @('plan','accept') + $inputs + @('--trial',$trial.trialId,'--approve')
+    Assert-Cli $Command $accept 2 'CommandArgumentsRequired'
+    Assert-Cli $Command ($accept + '--approve-expectations') 0 'PlanAccepted'
+    $adopted = Assert-Cli $Command ($replay + @('--argument', "$directory/adopted")) 0 'GoalSatisfied' -PassThru
+    if (!$adopted.acceptedAtStart -or $adopted.runId -eq $trial.runId -or $adopted.planSha256 -ne $trial.planSha256) {
+        throw 'Replay did not consume the adopted Plan in a fresh Run'
+    }
+    foreach ($run in @($trial,$adopted)) {
+        if (!$run.progress.goalVerified -or !$run.progress.planCompleted -or $run.progress.completedSteps -ne 1 -or
+            !$run.postProcessingComplete -or $run.scenarioSha256 -ne (Get-FileHash -LiteralPath $scenarioPath).Hash -or
+            $run.recordingSha256 -ne (Get-FileHash -LiteralPath (Join-Path $explore.artifactDirectory 'recording/recording.json')).Hash) {
+            throw 'Replay progress or pinned evidence mismatch'
+        }
+    }
+    foreach ($phase in @('explore','trial','adopted')) {
+        if ((Get-Content -Raw -LiteralPath "$directory/$phase.clicks") -ne '1') { throw 'Expected exactly one real click' }
+    }
+}
 function Assert-PackagedDashboard([string]$Command, [string]$Label) {
     $dashboardRoot = Join-Path $stage ('dashboard-' + $Label)
     $runRoot = Join-Path $dashboardRoot 'explicit-runs'
@@ -194,6 +257,7 @@ Assert-Cli $exe @('validate', '--gua-schema', 'selector.schema.json', $invalid) 
 Assert-Cli $exe @('doctor', '--native') 0 'native-package-compatible'
 Assert-NativeIdentity $exe $extracted 'archive'
 Assert-OfflineCommands $exe 'archive'
+Assert-PackagedReplay $exe 'archive'
 Assert-PackagedDashboard $exe 'archive'
 # Remove just Gua native assets from this uniquely created extraction. Offline validation must still work.
 $nativeNames = @('gua.dll', 'gua_runtime.dll', 'libgua.so', 'libgua_runtime.so', 'libgua.dylib', 'libgua_runtime.dylib')
@@ -224,6 +288,7 @@ Assert-Cli $toolExe @('validate', '--gua-schema', 'selector.schema.json', $inval
 Assert-Cli $toolExe @('doctor', '--native') 0 'native-package-compatible'
 Assert-NativeIdentity $toolExe $tool 'tool'
 Assert-OfflineCommands $toolExe 'tool'
+Assert-PackagedReplay $toolExe 'tool'
 Assert-PackagedDashboard $toolExe 'tool'
 [pscustomobject]@{
     rid = $Rid
@@ -234,6 +299,6 @@ Assert-PackagedDashboard $toolExe 'tool'
     guaCommit = '909f1f5fbeef5b03bb7358a977477b09e554675f'
     archiveSha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
     checks = $records
-    scope = 'Actual archive/fresh Tool offline validate, Plan refusal, saved report and fail-closed Replay; no engine, bridge or Codex authentication/execution.'
+    scope = 'Actual archive and fresh Tool offline checks. Windows also runs scripted Explore, candidate trial, adoption and Replay through the local Gua bridge. No engine or live Planner.'
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $stage 'evidence.json') -Encoding utf8NoBOM
 Write-Output "Package smoke passed: $stage"

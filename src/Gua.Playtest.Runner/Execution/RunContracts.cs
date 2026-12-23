@@ -11,7 +11,8 @@ public enum RunReason
     ActionFailed, ActionUnconfirmed, PlannerTimeout, ExecutionError,
     PlannerOutputInvalid, PlannerUsageLimit, PlannerConnectionFailure, Cancelled, MaxDuration,
     GoalImpossible, ActionsExhausted, DecisionsExhausted, RecoveryExhausted,
-    WaitExpired, SuccessUnconfirmed, ExplorationFinished, GoalSatisfied
+    WaitExpired, SuccessUnconfirmed, ExplorationFinished, GoalSatisfied,
+    ReplayTimingViolation
 }
 public enum CompletionPolicy { OnGoal, AfterPlan }
 public sealed record RunEvent(RunReason Reason, RunPhase Phase, RunOrigin Origin);

@@ -9,7 +9,7 @@ public sealed record GuardedUiReceipt(GuaRemoteDispatchState State, bool Dispatc
     bool? Succeeded, string Reason, string SourceId, ulong SessionEpoch, string Profile, ulong Revision, string? NodeId = null,
     int? GuaErrorCode = null, string? DispatchError = null);
 
-/// <summary>One explicit UI click, using the published 1.2.0 remote atomic guard.
+/// <summary>One explicit UI attempt, using the published remote atomic guard.
 /// Borrows the observation context and owns a separate guarded connection. Never retries an attempt.</summary>
 public sealed class GuardedUiClick : IDisposable
 {
@@ -18,6 +18,7 @@ public sealed class GuardedUiClick : IDisposable
     private readonly GuaObservationProfile profile;
     private readonly object gate = new();
     private GuaRemoteDispatchAttempt? attempt;
+    private GuaActionType actionType;
     private GuardedUiReceipt? receipt;
     private bool disposed;
     private volatile bool buildMismatch;
@@ -48,6 +49,15 @@ public sealed class GuardedUiClick : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(targetId);
         if (targetId.Length > 128 || targetId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or '.' or ':')))
             throw new ArgumentException("Explicit UI ID required", nameof(targetId));
+        return Dispatch(new JsonObject { ["id"] = new JsonObject { ["value"] = targetId } },
+            new GuaActionRequest(GuaActionType.Click, NodeId: targetId), beforeDispatch, token);
+    }
+
+    // A replay attempt must resolve the same unique selector again, on the
+    // revision submitted to the host. Never dispatch to a prior query result.
+    internal GuardedUiReceipt Dispatch(JsonObject selector, GuaActionRequest request, Action beforeDispatch,
+        CancellationToken token)
+    {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
@@ -61,9 +71,9 @@ public sealed class GuardedUiClick : IDisposable
                 document.GetProperty("sessionEpoch").GetUInt64() != status.SessionEpoch ||
                 !string.Equals(document.GetProperty("profile").GetString(), profile.ToString(), StringComparison.OrdinalIgnoreCase))
                 return receipt = receipt with { Reason = "identity-mismatch" };
-            var selector = new JsonObject { ["id"] = new JsonObject { ["value"] = targetId } };
             var matches = observation.Query(BridgeSelectors.Ui(selector));
-            if (!matches.Valid || matches.Matches.Count != 1) return receipt = receipt with { Reason = "target-unavailable" };
+            if (!matches.Valid || matches.Matches.Count != 1 || matches.Matches[0].Id != request.NodeId)
+                return receipt = receipt with { Reason = "target-unavailable" };
             using var tree = JsonDocument.Parse(observation.GetUiTreeJson());
             if (!GuaDistribution.ValidateJson("ui-tree.schema.json", tree.RootElement.GetRawText()) ||
                 !BridgeSelectors.UiMatchesTree(selector, tree.RootElement, matches.Matches.Select(x => x.Id)))
@@ -84,7 +94,8 @@ public sealed class GuardedUiClick : IDisposable
                 return receipt = receipt with { Reason = "stale-target" };
             var guard = new GuaDispatchGuard(status.SessionEpoch, profile, revision, SourceId);
             receipt = receipt with { SessionEpoch = guard.SessionEpoch, Revision = revision, NodeId = matches.Matches[0].Id };
-            attempt = dispatch.SendUi(guard, new GuaActionRequest(GuaActionType.Click, NodeId: matches.Matches[0].Id), () =>
+            actionType = request.Action;
+            attempt = dispatch.SendUi(guard, request with { RequestId = 0 }, () =>
             {
                 token.ThrowIfCancellationRequested();
                 beforeDispatch();
@@ -131,7 +142,7 @@ public sealed class GuardedUiClick : IDisposable
             result = JsonSerializer.Deserialize<GuaActionEvent>(completion.GetRawText(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             var expected = receipt ?? throw new InvalidOperationException("RecordingReceiptMissing");
             if (result.RequestId != requestId || result.SessionEpoch != expected.SessionEpoch || result.NodeId != expected.NodeId ||
-                result.Action != GuaActionType.Click || !result.Revision.HasValue)
+                result.Action != actionType || !result.Revision.HasValue)
                 throw new InvalidOperationException("RecordingCompletionMismatch");
             return true;
         }

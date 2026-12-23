@@ -18,18 +18,26 @@ public sealed class PlanManager
     private readonly FileIdentity rootIdentity;
     private readonly byte[] key;
     private readonly PersistenceRedactor redactor;
-    public PlanManager(string managedRoot, PersistenceRedactor redactor)
+    public PlanManager(string managedRoot, PersistenceRedactor redactor) : this(managedRoot, redactor, create: true) { }
+
+    /// <summary>Playback and adoption require the original authority. Only candidate creation provisions it.</summary>
+    internal static PlanManager OpenExisting(string managedRoot, PersistenceRedactor redactor)
+        => new(managedRoot, redactor, create: false);
+
+    private PlanManager(string managedRoot, PersistenceRedactor redactor, bool create)
     {
         this.redactor = redactor ?? throw new ArgumentNullException(nameof(redactor));
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(managedRoot));
         var existing = root;
         while (!Directory.Exists(existing)) existing = Path.GetDirectoryName(existing) ?? throw new InvalidDataException("PlanRootInvalid");
         RunArtifactStore.CheckPath(existing);
-        Directory.CreateDirectory(root); RunArtifactStore.CheckPath(root);
+        if (create) Directory.CreateDirectory(root);
+        RunArtifactStore.CheckPath(root);
         rootIdentity = FileIdentity.ReadDirectory(root);
         var keyPath = Path.Combine(root, ".plan-authority");
         if (!File.Exists(keyPath))
         {
+            if (!create) throw new InvalidDataException("ManagedPlanRequired");
             var fresh = RandomNumberGenerator.GetBytes(32);
             try { Publish(keyPath, fresh, default); }
             catch (IOException) when (File.Exists(keyPath)) { }
@@ -149,25 +157,37 @@ public sealed class PlanManager
         if (expectedPlanSha256 is not null && plan.Sha256 != expectedPlanSha256)
             throw new InvalidDataException("PlanInputChanged");
         var proof = VerifyTrial(directory, trialId, plan, scenario, recording);
-        var evidence = new AdoptionEvidenceDocument(new("plan.json", plan.Sha256),
-            new(Relative(directory, scenario.Path), scenario.Sha256), new(Relative(directory, recording.Path), recording.Sha256),
-            proof.RunId, proof.Identity, "afterPlan", true, true, true, false);
+        var evidence = Evidence(directory, plan, scenario, recording, proof);
         // Signed marker is authoritative; the wire evidence inside remains independently exportable.
         Publish(Path.Combine(directory, "accepted.json"), Seal(new Acceptance(trialId, evidence)), token);
     }
 
-    public async ValueTask<bool> IsAcceptedAsync(string planPath, CancellationToken token = default)
+    private static AdoptionEvidenceDocument Evidence(string directory, ValidatedFile plan, ValidatedFile scenario,
+        ValidatedFile recording, TrialProof proof) => new(new("plan.json", plan.Sha256),
+            new(Relative(directory, scenario.Path), scenario.Sha256), new(Relative(directory, recording.Path), recording.Sha256),
+            proof.RunId, proof.Identity, "afterPlan", true, true, true, false);
+
+    public ValueTask<bool> IsAcceptedAsync(string planPath, CancellationToken token = default)
+        => CheckAcceptanceAsync(planPath, null, token);
+
+    internal async ValueTask<bool> CheckAcceptanceAsync(string planPath, ResolvedReplay? expected, CancellationToken token)
     {
-        var (directory, plan, scenario, recording) = await Load(planPath, token);
+        var (directory, plan, scenario, recording) = await Load(planPath, token, requireAfterPlan: false);
+        if (expected is not null && (expected.PlanSha256 != plan.Sha256 || expected.ScenarioSha256 != scenario.Sha256 ||
+            expected.RecordingSha256 != recording.Sha256)) throw new InvalidDataException("ReplayInputChanged");
         var marker = Path.Combine(directory, "accepted.json");
-        if (!File.Exists(marker)) return false;
+        // File.Exists also returns false for an unreadable path or directory.
+        // Only a genuinely absent marker can grant the candidate path.
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(marker); }
+        catch (FileNotFoundException) { return false; }
+        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new InvalidDataException("AdoptionIdentityMismatch");
+        if (plan.CopyJson()["completion"]!.GetValue<string>() != "afterPlan")
+            throw new InvalidDataException("AdoptionIdentityMismatch");
         var acceptance = Unseal<Acceptance>(Read(marker));
         var proof = VerifyTrial(directory, acceptance.TrialId, plan, scenario, recording);
-        if (acceptance.Evidence.Plan.Path != "plan.json" ||
-            acceptance.Evidence.Scenario.Path != Relative(directory, scenario.Path) ||
-            acceptance.Evidence.Recording.Path != Relative(directory, recording.Path) ||
-            acceptance.Evidence.Plan.Sha256 != plan.Sha256 || acceptance.Evidence.TestRunId != proof.RunId ||
-            acceptance.Evidence.Scenario.Sha256 != scenario.Sha256 || acceptance.Evidence.Recording.Sha256 != recording.Sha256)
+        if (acceptance.Evidence != Evidence(directory, plan, scenario, recording, proof))
             throw new InvalidDataException("AdoptionIdentityMismatch");
         return true;
     }
@@ -180,7 +200,8 @@ public sealed class PlanManager
             directory => ArtifactPathAuthority.AuthorizeDirectory(directory, explicitRoots, "ManagedPlanRequired"));
     }
 
-    private async ValueTask<(string, ValidatedFile, ValidatedFile, ValidatedFile)> Load(string planPath, CancellationToken token)
+    private async ValueTask<(string, ValidatedFile, ValidatedFile, ValidatedFile)> Load(string planPath, CancellationToken token,
+        bool requireAfterPlan = true)
     {
         var path = Path.GetFullPath(planPath);
         var directory = Path.GetDirectoryName(path)!;
@@ -201,7 +222,7 @@ public sealed class PlanManager
         }
         var report = await StrictValidator([directory]).ValidateFileAsync(canonical, token);
         token.ThrowIfCancellationRequested();
-        if (!report.IsValid || report.Document is not ReplayPlanDocument model || model.Completion != "afterPlan")
+        if (!report.IsValid || report.Document is not ReplayPlanDocument model || requireAfterPlan && model.Completion != "afterPlan")
             throw new InvalidDataException("CandidateInvalid");
         foreach (var file in report.Files.Values)
         { RejectSecrets(file.CopyBytes()); RejectStructuredSecrets(file.CopyJson()); }
@@ -220,6 +241,8 @@ public sealed class PlanManager
         var run = Read(Path.Combine(trial, "run.json"), proof.SummaryMaxBytes);
         if (proof.PlanSha256 != plan.Sha256 || proof.ScenarioSha256 != scenario.Sha256 ||
             proof.RecordingSha256 != recording.Sha256 || proof.ResultSha256 != Hash(result) || proof.CompletionSha256 != Hash(completion) || proof.RunSha256 != Hash(run) ||
+            proof.Progress.TotalSteps != recording.CopyJson()["steps"]!.AsArray().Count ||
+            proof.TotalCheckpoints != plan.CopyJson()["checkpoints"]!.AsArray().Count ||
             !Full(proof.Progress, proof.TotalCheckpoints)) throw new InvalidDataException("TrialIdentityMismatch");
         foreach (var bytes in new[] { run, result, completion })
         { RejectSecrets(bytes); RejectStructuredSecrets(System.Text.Json.Nodes.JsonNode.Parse(bytes)!); }

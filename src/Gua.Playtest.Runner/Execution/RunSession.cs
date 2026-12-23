@@ -599,6 +599,8 @@ public sealed class RunSession
         private readonly TimeSpan? waitCompletesAt, observationWindow;
         private readonly bool requiresSettlement;
         private readonly SegmentWindow segment;
+        private HashSet<int>? replayReceipts;
+        private bool failedReplayAction;
         public bool DispatchClosedByGoal { get; private set; }
         public TimeSpan NextDeadline => ResultConfirmed ? IsPlanner
             ? Min(resultConfirmedAt + owner.Limits.WaitTimeout, owner.RunningOrigin!.Value + owner.Limits.MaxDuration)
@@ -618,26 +620,52 @@ public sealed class RunSession
             if (!IsOpen || Actions is null) return;
             DispatchClosedByGoal = true; Actions.CancelUnsent();
         }
+        // Correlation settles exactly one delivery. Keep AwaitsSettlement
+        // for the whole operation until playback also confirms its cleanup.
+        internal bool HasReplayReceipt(int index) => replayReceipts?.Contains(index) == true;
+        internal int? ConfirmReplayAction(int index, bool succeeded)
+        {
+            // The transport poll may itself cross the result deadline.
+            var now = owner.ReadReal();
+            lock (owner.arbitrationGate)
+            {
+                if (!IsOpen || owner.State != ExecutionState.Running || owner.AbandonedEvaluation ||
+                    now >= ResultDeadline || owner.lastReal >= ResultDeadline) return null;
+                if (ResultConfirmed || Actions?.Deliveries[index] != DeliveryState.Sent || !(replayReceipts ??= []).Add(index))
+                    throw new InvalidOperationException("ReplayReceiptInvalid");
+                failedReplayAction |= !succeeded;
+                return replayReceipts.Count;
+            }
+        }
         public void Complete()
         {
             if (requiresSettlement && !ResultConfirmed && IsOpen && owner.State == ExecutionState.Running)
                 owner.QueuePending(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
             CompleteAt(owner.State == ExecutionState.Running ? owner.ReadReal() : TimeSpan.Zero);
         }
-        internal void CompleteAt(TimeSpan now)
+        internal void CompleteAt(TimeSpan now, List<RunEvent>? cycle = null)
         {
             lock (owner.arbitrationGate)
             {
                 if (IsOpen && owner.State == ExecutionState.Running)
                 {
-                    var unconfirmed = !ResultConfirmed && Actions?.Deliveries.Any(x => x is DeliveryState.Sent or DeliveryState.Uncertain) == true;
+                    // An adapter receipt and operation closure can report the
+                    // same cause in one turn. Keep each distinct cause once.
+                    void Retain(RunEvent cause)
+                    {
+                        if (cycle?.Contains(cause) != true) owner.QueuePending(cause);
+                    }
+                    if (failedReplayAction) Retain(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Host));
+                    var unconfirmed = !ResultConfirmed && Actions?.Deliveries
+                        .Where((_, index) => !HasReplayReceipt(index))
+                        .Any(x => x is DeliveryState.Sent or DeliveryState.Uncertain) == true;
                     if (unconfirmed || now >= NextDeadline)
-                        owner.QueuePending(new(IsPlanner && !ResultConfirmed ? RunReason.PlannerTimeout : unconfirmed ? RunReason.ActionUnconfirmed : RunReason.WaitExpired,
+                        Retain(new(IsPlanner && !ResultConfirmed ? RunReason.PlannerTimeout : unconfirmed ? RunReason.ActionUnconfirmed : RunReason.WaitExpired,
                             RunPhase.Execution, IsPlanner && !ResultConfirmed ? RunOrigin.Planner : RunOrigin.Host));
                     // An unconfirmed delivery can also close early (e.g. cancellation).
                     // Preserve actual deadline expiry independently of the higher-priority cause.
                     if (unconfirmed && now >= NextDeadline)
-                        owner.QueuePending(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
+                        Retain(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
                 }
                 IsOpen = false; Actions?.CancelUnsent();
             }
@@ -675,7 +703,8 @@ public sealed class RunSession
                 Actions.RecordUnconfirmedSend(index);
             }
         }
-        public void BeginDispatch(int index)
+        public void BeginDispatch(int index) => BeginDispatch(index, null);
+        internal void BeginDispatch(int index, Action? verifySchedule)
         {
             if (owner.IsConfirmingWork || owner.HasPendingTerminalEvidence || !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running)
                 throw new InvalidOperationException("OperationClosed");
@@ -683,13 +712,26 @@ public sealed class RunSession
             if (owner.HasPendingTerminalEvidence) throw new InvalidOperationException("OperationClosed");
             // The second probe can block for any send, including a release or
             // the last offset. No delivery may cross its result deadline.
-            _ = owner.ReadReal();
+            var sampled = owner.ReadReal();
+            // Run Gua's one-shot schedule guard after *all* provider probes.
+            // Never call another provider between this guard and reservation.
+            var guardStart = verifySchedule is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
+            if (verifySchedule is not null && sampled < ResultDeadline) verifySchedule();
             lock (owner.postedExceptionGate)
             {
                 if (owner.IsConfirmingWork || owner.executorClosing || owner.callerCancellation.IsCancellationRequested || owner.HasQueuedTerminalEvidence ||
                     !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running || now >= ResultDeadline || owner.lastReal >= ResultDeadline)
                     throw new InvalidOperationException("OperationClosed");
-                if (index == 0 && ResultDeadline - owner.lastReal <= segment.AfterFirstInput)
+                // A blocking simulation probe cannot extend the remaining
+                // real-time budget or leave too little time for a release.
+                var remaining = ResultDeadline - owner.lastReal;
+                if (verifySchedule is not null)
+                {
+                    remaining = Min(remaining, ResultDeadline - sampled - System.Diagnostics.Stopwatch.GetElapsedTime(guardStart));
+                    if (remaining <= TimeSpan.Zero)
+                        throw new RunFailureException(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
+                }
+                if (index == 0 && remaining <= segment.AfterFirstInput)
                     throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
                 Actions!.BeginDispatch(index);
             }
@@ -767,7 +809,7 @@ public sealed class RunSession
         var cycle = active.Evidence.Concat(pendingEvents).Concat(incoming).ToList();
         if (cancelled || callerCancellation.IsCancellationRequested) cycle.Add(new(RunReason.Cancelled, Phase, RunOrigin.User));
         CollectLatchedInterruptions(cycle);
-        foreach (var operation in operations.Where(x => x.IsOpen)) operation.CompleteAt(lastReal);
+        foreach (var operation in operations.Where(x => x.IsOpen)) operation.CompleteAt(lastReal, cycle);
         cycle.AddRange(pendingEvents); pendingEvents.Clear();
         CollectOwnedProviderTaskFaultsLocked(close: true);
         postedExceptionsClosed = true;
@@ -888,7 +930,7 @@ public sealed class RunSession
             if (now >= RunningOrigin!.Value + Limits.MaxDuration) cycle.Add(new(RunReason.MaxDuration, Phase, RunOrigin.Clock));
             foreach (var operation in operations.Where(x => x.IsOpen && now >= x.NextDeadline))
             {
-                operation.CompleteAt(now);
+                operation.CompleteAt(now, cycle);
             }
             if (!DrainPending(cycle)) return Primary;
             CollectCompletionEvidence();
@@ -915,7 +957,7 @@ public sealed class RunSession
                 if (State == ExecutionState.Running &&
                     (cycle.Count != 0 || operations.Any(x => x.IsOpen && lastReal >= x.NextDeadline)))
                 {
-                    foreach (var operation in operations.Where(x => x.IsOpen)) operation.CompleteAt(lastReal);
+                    foreach (var operation in operations.Where(x => x.IsOpen)) operation.CompleteAt(lastReal, cycle);
                     cycle.AddRange(pendingEvents); pendingEvents.Clear();
                     CollectCompletionEvidence();
                 }
@@ -1175,7 +1217,7 @@ public sealed class RunSession
     {
         RunReason.InvalidContract or RunReason.ObservationContractViolation => 0,
         RunReason.FailureCondition or RunReason.PreparationTimeout or RunReason.ActionFailed or RunReason.ActionUnconfirmed or RunReason.PlannerTimeout or RunReason.ExecutionError
-            or RunReason.PlannerOutputInvalid or RunReason.PlannerUsageLimit or RunReason.PlannerConnectionFailure => 1,
+            or RunReason.PlannerOutputInvalid or RunReason.PlannerUsageLimit or RunReason.PlannerConnectionFailure or RunReason.ReplayTimingViolation => 1,
         RunReason.Cancelled => 2, RunReason.MaxDuration => 3,
         RunReason.GoalSatisfied => 5, _ => 4
     };

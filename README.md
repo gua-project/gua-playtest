@@ -12,7 +12,7 @@
 C#/.NET 10 のゲーム外 Playtest 基盤。五つのプロジェクトで文書検証、ゲームの起動・接続、シナリオ実行と結果保存を扱う。
 
 Windowsの明示的な固定1クリックと公式Recording保存は [click-run](docs/single-ui-runtime.md)、読取専用実行は [observe-run](docs/observation-runtime.md) を参照する。
-保存済み固定1クリック Plan の Windows 試行は [replay-run](docs/replay-runtime.md) を参照する。探索・歩行・一般 Replay の受入とは区別する。
+保存済みの UI 操作列を再生し、初期条件・途中の検証点・Goal を確認するには [replay / replay-run](docs/replay-runtime.md) を参照する。
 Player の公開 UI を使う台本型 Planner／ExploreDriver 接続は [scripted-explore-run](docs/scripted-explore-runtime.md) を参照する。外部 LLM や一般探索戦略は使わない。
 同じ公式 Recording を候補・AIなし試験・明示採用・別 Run Replay へ渡す有限経路は [Player round trip](docs/scripted-explore-replay.md) を参照する。
 
@@ -72,7 +72,7 @@ Codex の [protocol converter](docs/codex-protocol.md) と CLI adapter は、相
 
 Trace writer/reader/詳細 Viewer は Gua の `GuaTraceSession` / `GuaTraceReader` / `GuaTraceReport` をそのまま使い、Playtest 独自形式へ複製しない。実製品の Run への接続は #9。境界テストは public package だけで round-trip、Player profile、秘密値 redaction、HTML の非上書きを確認する。
 
-[Replay composition](docs/replay.md) は保持した Plan/Recording bytes、既存 Run owner、初期・中間条件、全操作完了を接続する。GuaIntegration の公開 `Gua.Testing.Recording` 1.4.1 adapter が Gua の UI/Timed Segment scheduler を消費する。UI の原子的送信には host 全体の lifecycle lease が必要で、厳密 timing capability がない host を拒否する。native/transport fixture は実 engine/Planner の受け入れと区別する。
+[Replay composition](docs/replay.md) は保持した Plan/Recording bytes、既存 Run owner、初期・中間条件、全操作完了を接続する。GuaIntegration の公開 `Gua.Testing.Recording` 1.4.1 adapter が Gua の UI/Timed Segment scheduler を消費する。CLI の UI 再生は各操作の受付時にリモート側で対象と状態を一括照合する。従来のローカル UI adapter には host 全体の lifecycle lease が必要。記録時刻を使う再生は必要な時計・順序保証を持つ Timed Segment host に限る。native/transport fixture は実 engine/Planner の受け入れと区別する。
 
 PR/push CI は build、tests、実際に zip 展開した self-contained archive と独立 tool-path への .NET Tool install を実行する。公開/release job はない。現 smoke は早期実行試験であり、最終配布、ライセンス閉包、engine、実 Codex、全 E2E の完了は #18 で確認する。[要件対応と残件](foundation-evidence.md)。
 

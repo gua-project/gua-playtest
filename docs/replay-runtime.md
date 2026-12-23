@@ -1,81 +1,134 @@
-# One guarded click Replay on Windows
+# Guarded UI Replay
 
-起動済みの端末への接続は [LAN プロファイルを使う実行手順](cli.md#起動済みゲームの-scenario-と-replay) を参照。
+`replay-run` runs a managed Plan through ReplayDriver, the Gua UI scheduler and
+remote guarded dispatch. It has no Planner port. With an explicit `--executable`
+or `--network-profile`, `replay` uses the same runtime. Without either option,
+`replay` only resolves inputs and returns `ProductionRuntimeUnavailable`.
 
-`replay-run` executes a private managed Plan through ReplayDriver, Gua's public UI
-scheduler, remote atomic guarded dispatch, independent Goal evaluation and owned cleanup.
-It has no Planner port. Offline `replay`, `observe-run` and `click-run` keep their contracts.
+## Trial and adoption
+
+The example uses an owned Windows game. See [Windows launch rules](observation-runtime.md)
+for executable locking, listener ownership, child settings and SDK checks.
+For an already running game, see [LAN profiles](cli.md#起動済みゲームの-scenario-と-replay).
+Use absolute paths. Line breaks within a command are for display.
 
 ```text
 plan create --managed-root <private-plans> --allow-root <input-root>
-  --scenario <scenario.json> --recording <recording.json> --timing conditionSynchronized
-replay-run --managed-root <private-plans> --plan <managed-plan.json>
+  --scenario <original-scenario> --from-run <explore-artifact-directory>
+  --timing conditionSynchronized --json
+
+replay --managed-root <private-plans> --plan <managed-plan.json>
   --environment <environment.json> --allow-root <input-output-root>
   --executable <absolute-game.exe> --executable-sha256 <64-hex-digest>
   --working-directory <game-directory> --output-root <private-output>
   [--argument <child-argument>] [--child-env FACTORY_SAVE_DIR=<private-save>]
-  [--child-env APPDATA=<private-appdata>] [--allow-candidate]
+  [--child-env APPDATA=<private-appdata>] --allow-candidate --json
+
+plan accept --managed-root <private-plans> --plan <managed-plan.json>
+  --trial <successful-trial-id> --approve --approve-expectations --json
 ```
 
-Repeat `--allow-root` for additional explicit roots. Launch, image locking, listener
-ownership, child arguments and SDK checks follow the existing [Windows runtime
-rules](observation-runtime.md). Release configuration alone proves no capability;
-Shipping/remote-OFF and Player-only permissions cannot be promoted by settings.
+1. Use the Explore result's `details.artifactDirectory` or replace `--from-run`
+   with `--recording <official-recording>`. Keep the managed root outside the
+   source Run. See [the Player workflow](scripted-explore-replay.md).
+2. Review the Scenario and `details.plan` from creation. Author any initial
+   condition and ordered checkpoints before the trial. Observations are never
+   promoted to expectations. For execution, repeat `--allow-root` as needed to
+   cover the managed root, Environment, game and output.
+3. Trial the candidate with `--allow-candidate`. Require exit 0, complete
+   progress, `details.postProcessingComplete=true` and `details.trialState=Saved`.
+   Review the exact expectations and results before giving both approvals.
+   Supply `details.trialId` from that trial to [plan accept](plan-adoption.md).
+4. Run the same Plan again without `--allow-candidate` in a fresh game state.
+   Check `details.acceptedAtStart=true` and a distinct Run ID. A damaged or
+   stale adoption marker blocks execution even with candidate consent.
 
-This lane admits exactly one public UI click with an explicit ASCII ID, no sensitive
-value/secret reference, role/focus/coordinate fallback or existing wait. Timing must
-be `conditionSynchronized`, completion `afterPlan`, with no checkpoints or Plan.initial.
-The existing single relative delay must fit the finite operation window. Unsupported
-plans are rejected before launch without changing timing, coverage or expectations.
-The pinned Scenario supplies the required success and optional failure conditions.
-Both follow the [condition read rules](observation-runtime.md#condition-reads).
-Optional Scenario.setup is an immediate read-only assertion, target search or
-all/any group in the certified initial boundary. Fixture, Navigation,
-credentials and raw input are unsupported.
-All existing limits remain effective. Zero action allowance cannot send. AfterPlan
-requires the complete step even when Goal was already true; completed input alone
-never establishes Goal or trial success.
+## Supported Plans
+
+- Use `conditionSynchronized` and a validated v1 Gua UI Recording. The runtime
+  checks **every** batch before launch. The Scenario and Environment must both
+  allow the requested actions. Supported public requests are `click`, `focus`,
+  `set_checked`, `set_value`, `scroll`, `press_key` and `select`, subject to the
+  current target and host capabilities. Empty recordings can observe Goal and
+  checkpoints. Zero action allowance never permits a send.
+- Use an explicit ID (1–128 ASCII letters, digits, `-_.:`) or a role selector
+  with its original name and parent scope when specified. Each send requires
+  a unique resolution of the same selector. Missing, changed or ambiguous
+  targets stop playback. Current focus, coordinate fallback, sensitive input,
+  secret references, raw input, Fixture and Navigation are unsupported.
+- Existing Gua waits remain in place. A wait needs the exact standard UI read
+  permission for its ID and field. Supported checks cover visibility, enabled,
+  focused, checked and their opposites, text and value. A `value` wait requires
+  a string. Missing or null values leave the wait pending. A number or boolean
+  on the requested node causes `ObservationContractViolation` before sending,
+  even if its printed form matches the expected text. Gua uses a wait in
+  place of that step's delay. Otherwise it uses the difference from the prior
+  offset, including across checkpoint boundaries. The remaining delays in a
+  batch must fit strictly inside the minimum of the effective Run, segment and
+  wait limits. Actual elapsed time and deadlines still apply.
+- `recorded` needs the [Timed Segment host guarantees](replay.md#published-gua-adapters-and-timing).
+  This UI command refuses it before launch. It never changes timing modes,
+  substitutes another route or starts Explore on a failure.
+
+## Conditions and completion
+
+A required success Goal and optional failure Goal follow the [condition read
+rules](observation-runtime.md#condition-reads). All branches, including Setup,
+Plan initial and checkpoints, need approved reads. Scenario Setup is an
+immediate read-only assertion, target search or all/any group. Setup and
+Plan initial must hold at the certified starting boundary. Replay never writes
+a Trace snapshot back to the game.
+
+For N steps, `beforeStep` runs from 0 through N. Checkpoints at the same
+boundary run in file order with fresh observation authority and their own
+finite timeout. A capture shares identical reads across Goal and checkpoint
+conditions. Each condition retains its own evaluation history.
+
+`afterPlan` retains an early verified Goal and continues to check failure,
+actions and checkpoints. If the last action succeeds first, the approved Goal
+can still settle within the deadline. `onGoal` closes unsent requests and
+settles the sent prefix and reached checkpoints. It cannot publish adoption
+proof even if nothing was omitted. Inspect `details.progress` for
+`dispatchedSteps`, `completedSteps`, `completedCheckpoints`, `goalVerified`,
+`planCompleted` and the first omitted index `omittedFromStep` when present.
+
+## Identity, evidence and cleanup
 
 When Environment.profile is `Player`, Replay launches the child with the published
 `GUA_OBSERVATION_PROFILE=player` setting, matching the scripted Explore source lane.
-This lowers a Debug-capable runtime; it cannot enable remote in a Shipping/OFF build
+This lowers a Debug-capable runtime. It cannot enable remote in a Shipping/OFF build
 or raise its compiled profile ceiling. Debug retains its existing launch behavior.
-The actual source/profile/epoch and owned endpoint are still verified, rather than
-trusting the launch setting as identity evidence.
+The actual source, profile, epoch and owned endpoint are verified independently.
 
 Original Plan/Scenario/Recording bytes and hashes are retained. Windows read-sharing
 locks bind acceptance checks, playback and trial publication to those same inputs.
-Gua resolves the same explicit ID again and atomically checks source/epoch/profile/
+Gua resolves the same selector again and atomically checks source/epoch/profile/
 revision at enqueue. This remote adapter does not claim a host-wide local lifecycle
-lease. Only the execution owner handles queued reads/sends. Each adapter is used once;
-unknown receipt/completion is not retried, refunded or repaired. Cancellation before
-send is unsent; after an unconfirmed send, that action remains consumed. Existing
-priorities apply: ActionUnconfirmed can outrank Cancelled. Canceled optional diagnostics
-remain visible; actual resource release is confirmed separately.
+lease. Only the execution owner handles queued reads/sends. Each dispatch guard is used once.
+Unknown receipt or completion is never retried, refunded or repaired. Cancellation before
+send consumes no action. After an unconfirmed send, that action remains consumed.
+ActionUnconfirmed can outrank Cancelled. Canceled optional diagnostics
+remain visible. Actual resource release is confirmed separately.
 
-A candidate requires `--allow-candidate`; otherwise PlanManager must verify adoption.
+A candidate requires `--allow-candidate`. Otherwise PlanManager must verify adoption.
 The private root and existing `.plan-authority` come from Plan creation. Replay does
 not recover/create a missing authority. This key authenticates local trial provenance,
 grants no remote access, and must stay outside public bundles and Planner access.
 
-A full AI-free, Goal-verified Replay with mandatory postprocessing and persistence
+A full AI-free, Goal-verified `afterPlan` Replay with mandatory postprocessing and persistence
 complete can publish a driver/live-store trial. Responses contain `progress`, input
 hashes, `trialState` and `trialId`. Failed, partial, canceled or unconfirmed execution
 cannot issue a trial. Trial publication failure after a successful Run reports
-`SaveFailed`, incomplete command postprocessing and exit11; it does not rewrite the
+`SaveFailed`, incomplete command postprocessing and exit 11. It preserves the
 already persisted primary. Replay leaves the Plan unadopted. Review expectations and
 use the separate explicit [plan accept](plan-adoption.md) with both approval flags.
 
-The source Recording is input, not a newly captured Replay Recording. Recording capture
-for this Run is NotExecuted. Trace associates actual receipt facts with step zero and
-retained Plan/Recording hashes. Gua owns Recording parsing, Trace and HTML rendering;
-Playtest keeps its secret/capacity policy. Publish results/counts/hashes, not private
-Recording content or the authority key. General exploration, walking, hold/release,
-recorded timing and broader Replay capabilities remain separate integration work.
-
-For the same-Recording candidate/trial/adoption sequence after scripted Explore,
-see [the bounded Player round trip](scripted-explore-replay.md). This does not
-broaden the single-click Replay lane or establish general Replay/repair support.
+The source Recording remains an input. Recording capture for this Run is
+`NotExecuted`. `details.click` reports only the last dispatch receipt for
+compatibility. Inspect the Gua Trace for each dispatch's absolute step and
+retained Plan/Recording hashes. Gua owns Recording parsing, Trace and HTML
+rendering. Publish results, counts and hashes only. Keep inputs and the
+authority key private.
 
 ## Native fixture clocks
 

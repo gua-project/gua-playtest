@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Gua.Core;
 using Gua.Playtest.Core;
 using Gua.Testing;
@@ -40,6 +39,7 @@ public sealed class GuaUiReplay : IReplayPlayback
                 GuaRecordedAction.set_value or GuaRecordedAction.set_checked or GuaRecordedAction.select or
                 GuaRecordedAction.scroll or GuaRecordedAction.press_key) || s.CoordinateFallback is not null))
             return ReplayCheck.Unsupported;
+        if (secretResolver is null && recording.Steps.Any(s => s.Sensitive)) return ReplayCheck.SecretUnavailable;
         return admit(batch, starting);
     }
     public ValueTask<ReplayReceipt> PlayAsync(ReplayBatch batch, IReplayCalls calls, CancellationToken token)
@@ -48,7 +48,8 @@ public sealed class GuaUiReplay : IReplayPlayback
             if (batch.Timing != "conditionSynchronized")
                 return new ReplayReceipt(ReplayReceiptStatus.Failed, 0, true, new NotSupportedException("UiRecordedTimingUnsupported"));
             var recording = Parse(batch);
-            var queued = new QueuedContext(context, lifecycleLease, calls, recording, () => admit(batch, false), token);
+            using var gate = new UiReplayGate(calls, token);
+            var queued = new QueuedContext(context, lifecycleLease, calls, recording, () => admit(batch, false), gate, token);
             try
             {
                 await GuaReplayer.ReplayAsync(queued, recording, new GuaReplayOptions
@@ -56,7 +57,7 @@ public sealed class GuaUiReplay : IReplayPlayback
                     TimingMode = GuaReplayTimingMode.PreferConditions,
                     ActionTimeout = batch.Timeout, PollInterval = pollInterval,
                     SecretResolver = secretResolver, FailOnCoordinateFallback = true
-                }, token).ConfigureAwait(false);
+                }, gate.Token).ConfigureAwait(false);
                 return new ReplayReceipt(ReplayReceiptStatus.Succeeded, queued.CompletedSteps, true);
             }
             catch (ReplayDispatchClosedException)
@@ -64,17 +65,38 @@ public sealed class GuaUiReplay : IReplayPlayback
                 // UI playback awaits each correlated result before requesting the next action.
                 return new ReplayReceipt(ReplayReceiptStatus.Succeeded, queued.CompletedSteps, true);
             }
+            catch (OperationCanceledException error) when (token.IsCancellationRequested && error.CancellationToken == gate.Token)
+            { throw new OperationCanceledException(token); }
+            catch (Exception error) when (gate.Omitted(error))
+            { return new ReplayReceipt(ReplayReceiptStatus.Succeeded, queued.CompletedSteps, true); }
             catch (GuaActionException exception)
             {
                 return new ReplayReceipt(exception.Kind is GuaActionFailureKind.Failed or GuaActionFailureKind.Rejected
                     ? ReplayReceiptStatus.Failed : ReplayReceiptStatus.Unconfirmed, queued.CompletedSteps, true, exception);
             }
         }, token));
-    private static GuaRecording Parse(ReplayBatch batch)
+    // The shared Recording schema also describes game-input operations. A v1
+    // UI reader must reject fields it would otherwise silently discard.
+    private static readonly JsonSerializerOptions UiRecordingOptions = new()
     {
-        var recording = JsonSerializer.Deserialize<GuaRecording>(batch.RecordingJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+        AllowDuplicateProperties = false,
+        RespectRequiredConstructorParameters = true
+    };
+    internal static GuaRecording Parse(ReplayBatch batch)
+    {
+        var recording = JsonSerializer.Deserialize<GuaRecording>(batch.RecordingJson, UiRecordingOptions)
             ?? throw new InvalidDataException("ReplayRecordingInvalid");
+        if (recording.Steps is null || recording.Steps.Any(step => step is null))
+            throw new InvalidDataException("ReplayRecordingInvalid");
         GuaRecordingFile.Validate(recording);
+        // A valid Recording can still produce an invalid selector (e.g. an
+        // empty role name). Check the exact derived selector before any send.
+        foreach (var step in recording.Steps)
+            if (step.Target is { CurrentFocus: false } target &&
+                !GuaDistribution.ValidateJson("selector.schema.json", GuardedUiReplayPolicy.Selector(target).ToJsonString()))
+                throw new InvalidDataException("ReplaySelectorInvalid");
         if (recording.Steps.Count != batch.Count || batch.OffsetBaseMilliseconds < 0 || batch.Timeout <= TimeSpan.Zero)
             throw new InvalidDataException("ReplayRecordingInvalid");
         recording = recording with { Steps = recording.Steps.Select(s => s with
@@ -82,7 +104,7 @@ public sealed class GuaUiReplay : IReplayPlayback
         GuaRecordingFile.Validate(recording); return recording;
     }
     private sealed class QueuedContext(IGuaContext context, Func<IDisposable> lease, IReplayCalls calls,
-        GuaRecording recording, Func<ReplayCheck> admit, CancellationToken token) : IGuaContext
+        GuaRecording recording, Func<ReplayCheck> admit, UiReplayGate gate, CancellationToken token) : IGuaContext
     {
         private int next;
         private readonly HashSet<ulong> completed = [];
@@ -90,6 +112,7 @@ public sealed class GuaUiReplay : IReplayPlayback
         public int CompletedSteps => completed.Count;
         private T Read<T>(Func<T> callback) => calls.ReadAsync(() =>
         {
+            gate.CheckRead();
             using var held = lease() ?? throw new InvalidOperationException("ReplayLifecycleLeaseRequired");
             return callback();
         }, token).AsTask().GetAwaiter().GetResult();
@@ -124,20 +147,13 @@ public sealed class GuaUiReplay : IReplayPlayback
                         if (target.Scope is { } scope) query = query.Within(scope);
                     }
                     id = query.Get().Id;
-                    var selector = new JsonObject();
-                    if (target.Id is { } exactId) selector["id"] = new JsonObject { ["value"] = exactId };
-                    else
-                    {
-                        selector["role"] = new JsonObject { ["value"] = target.Role };
-                        if (target.Name is { } name) selector["name"] = new JsonObject { ["value"] = name };
-                        if (target.Scope is { } parent) selector["scope"] = new JsonObject { ["parentId"] = parent };
-                    }
+                    var selector = GuardedUiReplayPolicy.Selector(target);
                     var treeJson = context.GetUiTreeJson();
                     if (!GuaDistribution.ValidateJson("ui-tree.schema.json", treeJson)) throw new InvalidOperationException("ReplayTreeInvalid");
                     using var document = JsonDocument.Parse(treeJson);
                     var tree = document.RootElement;
                     if (tree.GetProperty("revision").GetUInt64() != before.Revision ||
-                        tree.GetProperty("sessionEpoch").GetUInt64() != before.SessionEpoch ||
+                        tree.TryGetProperty("sessionEpoch", out var epoch) && epoch.GetUInt64() != before.SessionEpoch ||
                         !BridgeSelectors.UiMatchesTree(selector, tree, [id])) throw new InvalidOperationException("ReplayQueryChanged");
                 }
                 var after = context.GetContextStatus();
@@ -145,6 +161,7 @@ public sealed class GuaUiReplay : IReplayPlayback
                     throw new InvalidOperationException("ReplayContextChanged");
                 if (admit() != ReplayCheck.Approved) throw new InvalidOperationException("ReplayAdmissionChanged");
                 beforeSend();
+                gate.BeginSend();
                 var error = context.EnqueueAction(request with { NodeId = id, RequestId = 0 }, out var actualId);
                 if (error == GuaActionError.None && actualId != 0) pending.Add(actualId, (after.SessionEpoch, id));
                 return new ReplaySend<(GuaActionError, ulong)>((error, actualId), error == GuaActionError.None && actualId != 0);
@@ -153,22 +170,24 @@ public sealed class GuaUiReplay : IReplayPlayback
         }
         public bool TryPollActionEvent(ulong requestId, out GuaActionEvent e)
         {
-            var result = Read(() =>
+            var result = calls.PollAsync(CompletedSteps, () =>
             {
+                using var held = lease() ?? throw new InvalidOperationException("ReplayLifecycleLeaseRequired");
                 if (!pending.TryGetValue(requestId, out var expected) || context.GetContextStatus().SessionEpoch != expected.Epoch)
                     throw new InvalidOperationException("ReplaySessionChanged");
                 var found = context.TryPollActionEvent(requestId, out var action);
                 if (found && (action.RequestId != requestId || action.SessionEpoch != expected.Epoch || action.NodeId != expected.Node))
                     throw new InvalidOperationException("ReplayCorrelationInvalid");
-                return (found, action);
-            });
-            e = result.action;
-            if (result.found)
+                return (found, action, found && action.Succeeded);
+            }, token).AsTask().GetAwaiter().GetResult();
+            e = result.Result;
+            if (result.Found)
             {
                 if (e.RequestId != requestId) throw new InvalidOperationException("ReplayCorrelationInvalid");
                 completed.Add(requestId);
+                if (e.Succeeded) gate.Succeeded();
             }
-            return result.found;
+            return result.Found;
         }
         public bool TryPollActionEvent(out GuaActionEvent e) => throw new NotSupportedException("ReplayRequiresRequestId");
         public bool TryPollEvent(out GuaEvent e) => throw new NotSupportedException("ReplayCannotConsumeOtherEvents");

@@ -24,10 +24,12 @@ public sealed class ResolvedReplay
     public PreparedCondition? Initial { get; }
     internal IReadOnlyList<(int BeforeStep, PreparedCondition Condition, TimeSpan Timeout)> Checkpoints { get; }
 
-    private ResolvedReplay(ValidatedFile planFile, ValidatedFile scenarioFile, ValidatedFile recordingFile,
+    internal ResolvedReplay(ValidatedFile planFile, ValidatedFile scenarioFile, ValidatedFile recordingFile,
         AssertionOptions options, EnumCatalogSnapshot? catalog)
     {
         plan = planFile.CopyJson().Deserialize<ReplayPlanDocument>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        if (plan.Scenario.Sha256 != scenarioFile.Sha256 || plan.Recording.Sha256 != recordingFile.Sha256)
+            throw new ArgumentException("ReplayInputChanged");
         scenario = scenarioFile.CopyJson().Deserialize<ScenarioDocument>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         recording = recordingFile.CopyJson();
         PlanSha256 = planFile.Sha256; ScenarioSha256 = scenarioFile.Sha256; RecordingSha256 = recordingFile.Sha256;
@@ -79,6 +81,17 @@ public sealed class ResolvedReplay
         Constraints = scenario.Constraints with { AllowedActionIds = scenario.Constraints.AllowedActionIds?.ToArray() }, Setup = Clone(scenario.Setup)
     };
     public JsonObject CopyRecording() => (JsonObject)recording.DeepClone();
+    internal int BatchEnd(int start) => Math.Min(start + 1000,
+        Checkpoints.Select(point => point.BeforeStep).FirstOrDefault(step => step > start, StepCount));
+    internal IEnumerable<Core.ReplayBatch> Batches(TimeSpan timeout)
+    {
+        for (var start = 0; start < StepCount;)
+        {
+            var end = BatchEnd(start);
+            yield return Batch(start, end, timeout);
+            start = end;
+        }
+    }
     internal SegmentWindow RealtimeSegment(int start, int end)
     {
         var steps = recording["steps"]!.AsArray();
@@ -90,7 +103,7 @@ public sealed class ResolvedReplay
     {
         var steps = recording["steps"]!.AsArray();
         var json = new JsonObject { ["schemaVersion"] = recording["schemaVersion"]!.DeepClone(),
-            ["steps"] = new JsonArray(steps.Skip(start).Take(end - start).Select(s => s!.DeepClone()).ToArray()) };
+            ["steps"] = new JsonArray(Enumerable.Range(start, end - start).Select(i => steps[i]!.DeepClone()).ToArray()) };
         return new(start, end - start, json.ToJsonString(), Timing, start == 0 ? 0 : ReadOffset(steps[start - 1]!), timeout);
     }
     private static long ReadOffset(JsonNode step) => Core.ReplayBatch.ReadOffset(step);

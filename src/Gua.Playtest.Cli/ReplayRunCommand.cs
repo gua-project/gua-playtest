@@ -17,7 +17,7 @@ using Gua.Playtest.Runner.Planning;
 
 namespace Gua.Playtest.Cli;
 
-/// <summary>Explicit Windows one-click, condition-synchronized Replay/trial composition.</summary>
+/// <summary>Guarded UI Replay/trial composition for launched and attached games.</summary>
 internal static class ReplayRunCommand
 {
     private sealed class Clock : IClock
@@ -60,13 +60,8 @@ internal static class ReplayRunCommand
             token.ThrowIfCancellationRequested();
             if (!planReport.IsValid || !environmentReport.IsValid || planReport.Document is not ReplayPlanDocument plan ||
                 environmentReport.Document is not EnvironmentDocument environment) throw new InvalidDataException("RuntimeInputInvalid");
-            var planFile = planReport.Files.Values.Single(f => f.CopyJson()["kind"]?.GetValue<string>() == "replayPlan");
-            var scenarioFile = planReport.Files.Values.Single(f => f.Sha256 == plan.Scenario.Sha256);
-            var recordingFile = planReport.Files.Values.Single(f => f.Sha256 == plan.Recording.Sha256);
-            var scenario = scenarioFile.CopyJson().Deserialize<ScenarioDocument>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
-            ObservationRunCommand.ValidateLane(scenario, environment, RuntimeReadLane.Replay);
-            if (plan.Timing != "conditionSynchronized" || plan.Completion != "afterPlan" || plan.Initial is not null || plan.Checkpoints.Length != 0)
-                throw new InvalidDataException("ReplayLaneUnsupported");
+            var (planFile, scenarioFile, recordingFile, replay, policy, limits, precondition) = Resolve(planReport, plan, environment);
+            var scenario = replay.CopyScenario();
             // Windows share locks bind acceptance checks, retained playback and trial publication
             // to the same three original inputs. No path is reopened for playback.
             using var planLock = LockInput(planFile);
@@ -76,21 +71,10 @@ internal static class ReplayRunCommand
             var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
             using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, environment.Profile == "Player", token, deployment);
             var redactor = target.CreateRedactor();
-            var (manager, accepted) = await CheckAdoptionAsync(managedRoot, planPath, redactor, options.ContainsKey("--allow-candidate"), token);
+            var (manager, accepted) = await CheckAdoptionAsync(managedRoot, planPath, replay, redactor, options.ContainsKey("--allow-candidate"), token);
             var driverName = "guarded-ui-replay";
             var endpoint = target.Endpoint;
-            var effective = EffectiveExecution.Resolve(scenario, environment);
-            var limits = effective.Limits;
             TimeSpan Ms(long value) => TimeSpan.FromMilliseconds(value);
-            var assertion = new AssertionOptions(checked((int)limits.RegexTimeoutMilliseconds), checked((int)limits.RegexMaxPatternLength));
-            var precondition = scenario.Setup is null ? null : PreparedCondition.Create(scenario.Setup, assertion);
-            var replay = await ResolvedReplay.LoadAsync(planPath, roots, assertion, cancellationToken: token);
-            if (replay.PlanSha256 != planFile.Sha256 || replay.ScenarioSha256 != scenarioFile.Sha256 || replay.RecordingSha256 != recordingFile.Sha256)
-                throw new InvalidDataException("ReplayInputChanged");
-            var batch = new ReplayBatch(0, replay.StepCount, replay.CopyRecording().ToJsonString(), replay.Timing, 0,
-                Ms(Math.Min(limits.MaxDurationMilliseconds, Math.Min(limits.MaxSegmentMilliseconds, limits.WaitTimeoutMilliseconds))));
-            if (!GuaGuardedClickReplay.SupportsRecording(batch))
-                throw new InvalidDataException("ReplayLaneUnsupported");
             var clock = new Clock();
             var runLimits = new RunLimits(Ms(limits.MaxDurationMilliseconds), Ms(limits.PrepareTimeoutMilliseconds), Ms(limits.CleanupTimeoutMilliseconds),
                 Ms(limits.PlannerTimeoutMilliseconds), Ms(limits.WaitTimeoutMilliseconds), Ms(limits.MaxSegmentMilliseconds),
@@ -142,7 +126,7 @@ internal static class ReplayRunCommand
             bool capturesDisabled = false;
             long captureSequence = 0;
             GuardedUiReceipt? lastClick = null;
-            void RecordClick(GuardedUiReceipt receipt)
+            void RecordClick(int beforeStep, GuardedUiReceipt receipt)
             {
                 lastClick = receipt;
                 lock (captureGate)
@@ -151,9 +135,9 @@ internal static class ReplayRunCommand
                     capturesDisabled = !ObservationRunCommand.CaptureWithoutPrimaryAuthority(() =>
                     {
                         var enqueued = receipt.State == GuaRemoteDispatchState.Enqueued;
-                        var step = artifacts.Trace.BeginStep(GuaTraceStepKind.Mark, enqueued ? "Guarded UI click submission" : "Guarded UI click completion");
+                        var step = artifacts.Trace.BeginStep(GuaTraceStepKind.Mark, enqueued ? "Guarded UI submission" : "Guarded UI completion");
                         if (string.IsNullOrEmpty(step) || !artifacts.Trace.RecordStructural(step, "runner.ui-replay", JsonSerializer.SerializeToElement(new
-                            { beforeStep = 0, planSha256 = replay.PlanSha256, recordingSha256 = replay.RecordingSha256, receipt })))
+                            { beforeStep, planSha256 = replay.PlanSha256, recordingSha256 = replay.RecordingSha256, receipt })))
                             throw new InvalidOperationException("TraceCapacityReached");
                         artifacts.Trace.EndStep(step, enqueued || receipt.State == GuaRemoteDispatchState.Completed && receipt.Succeeded == true ? GuaTraceOutcome.Passed : GuaTraceOutcome.Failed);
                     }, artifacts.MarkCaptureFailure);
@@ -183,16 +167,20 @@ internal static class ReplayRunCommand
                                 artifacts.Trace.EndStep(step, GuaTraceOutcome.Passed);
                             }, artifacts.MarkCaptureFailure);
                         }
-                    }, true, precondition, false, target.Network, target.Profile) { Timing = observationTiming };
+                    }, replay.StepCount != 0, precondition, false, target.Network, target.Profile)
+                { Timing = observationTiming, BindClickSequence = true, ReplayInitial = replay.Initial };
             });
             var cleanup = new OwnedCleanup();
             cleanup.Register(CleanupStage.InputRelease, connector.Pending.ReleaseAsync);
             var preparation = target.DeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Replay, endpoint, environment.BuildId, "2", environment.Profile,
-                "real", ["observe_v1", "guarded_dispatch_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds),
+                "real", replay.StepCount == 0 ? ["observe_v1"] : ["observe_v1", "guarded_dispatch_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds),
                 RuntimeRunTarget.ConnectDelay(target.Mode, limits.PrepareTimeoutMilliseconds), RuntimeRunTarget.ConnectAttempts,
                 Ms(limits.CleanupTimeoutMilliseconds)) { AttachedDeviceId = deployment is null ? target.Profile?.Device : null }, clock, artifacts);
-            var playback = new GuaGuardedClickReplay(() => connector.Connection?.Click ?? throw new InvalidOperationException("PreparedGuardRequired"),
-                () => target.Verify(launcher.Process), RecordClick, TimeSpan.FromMilliseconds(25));
+            GuaObservationConnection Connection() => connector.Connection ?? throw new InvalidOperationException("ReplayConnectionRequired");
+            var playback = new GuaGuardedUiReplay(policy,
+                () => Connection().Click ?? throw new InvalidOperationException("PreparedGuardRequired"),
+                cancel => Connection().NextGuardedClick(cancel), () => target.Verify(launcher.Process),
+                click => Connection().VerifySequenceDispatch(click), RecordClick, TimeSpan.FromMilliseconds(25));
             ReplayOutcome outcome;
             try
             {
@@ -201,7 +189,7 @@ internal static class ReplayRunCommand
                     {
                         lifecycleTiming = new LifecycleTiming(session, store, timingOrigin);
                         var prepared = await preparation.PrepareAsync(session, owned, null, null, cancel);
-                        return new ReplayPreparedHost(prepared with { Feed = new Feed(prepared.Feed) }, null);
+                        return new ReplayPreparedHost(prepared, Connection().InitialUnit);
                     }, token, (snapshot, cancel) =>
                     {
                         observationTiming.ObservePrimary();
@@ -215,18 +203,20 @@ internal static class ReplayRunCommand
             catch { completion = new(new PersistenceResult(PersistenceFailure.InvalidEvidence, true), []); }
             string? trialId = null;
             var trialState = "NotEligible";
-            if (outcome.Run.Primary.Status == ResultStatus.Passed && outcome.Run.PostProcessingComplete && completion.Persistence.Saved &&
+            if (replay.Completion == CompletionPolicy.AfterPlan && outcome.Run.Primary.Status == ResultStatus.Passed &&
+                outcome.Run.PostProcessingComplete && completion.Persistence.Saved &&
                 !completion.Persistence.PostProcessingIncomplete && outcome.Progress.PlanCompleted)
             {
                 try { trialId = await manager.RecordTrialAsync(planPath, store, outcome, identity, token); trialState = "Saved"; }
                 catch { trialState = "SaveFailed"; }
             }
             var exit = completion.ExitCode(outcome.Run);
-            if (exit == 0 && trialState != "Saved") exit = 11;
+            if (exit == 0 && replay.Completion == CompletionPolicy.AfterPlan && trialState != "Saved") exit = 11;
             return await CommandOutput.WriteAsync(output, diagnostics, json, outcome.Run.Primary.Status.ToString(), outcome.Run.Primary.Cause.Reason.ToString(), exit,
                 new { runId = store.RunId, artifactDirectory = store.DirectoryPath, connection = connector.Status(outcome.Run.Primary.Cause.Reason), ownedProcessId = launcher.Process?.ProcessId,
                     effectiveEnvironmentSha256 = runtimeHash, driver = driverName, click = lastClick,
-                    progress = outcome.Progress, planSha256 = replay.PlanSha256, scenarioSha256 = replay.ScenarioSha256, recordingSha256 = replay.RecordingSha256,
+                    progress = outcome.Progress, completion = plan.Completion, timing = replay.Timing,
+                    planSha256 = replay.PlanSha256, scenarioSha256 = replay.ScenarioSha256, recordingSha256 = replay.RecordingSha256,
                     trialId, trialState, acceptedAtStart = accepted, observationTiming = includeTimingDiagnostics ? observationTiming.Snapshot() : null,
                     lifecycleTiming = includeTimingDiagnostics ? lifecycleTiming?.Snapshot() : null,
                     postProcessingComplete = exit == 0 || outcome.Run.PostProcessingComplete && completion.Persistence.Saved &&
@@ -240,12 +230,39 @@ internal static class ReplayRunCommand
         catch (Exception)
         { return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "ReplayRuntimeRejected", 2); }
     }
-    internal static async Task<(PlanManager Manager, bool Accepted)> CheckAdoptionAsync(string managedRoot,
-        string planPath, PersistenceRedactor redactor, bool allowCandidate, CancellationToken token)
+    internal sealed record ResolvedInputs(ValidatedFile Plan, ValidatedFile Scenario, ValidatedFile Recording,
+        ResolvedReplay Replay, GuardedUiReplayPolicy Policy, ResourceLimits Limits, PreparedCondition? Setup);
+
+    internal static ResolvedInputs Resolve(StaticValidationReport report, ReplayPlanDocument plan, EnvironmentDocument environment)
     {
-        if (!File.Exists(Path.Combine(managedRoot, ".plan-authority"))) throw new InvalidDataException("ManagedPlanRequired");
-        var manager = new PlanManager(managedRoot, redactor);
-        bool accepted = await manager.IsAcceptedAsync(planPath, token);
+        var planFile = report.Files.Values.Single(f => f.CopyJson()["kind"]?.GetValue<string>() == "replayPlan");
+        var scenarioFile = report.Files.Values.Single(f => f.Sha256 == plan.Scenario.Sha256);
+        var recordingFile = report.Files.Values.Single(f => f.Sha256 == plan.Recording.Sha256);
+        var assertion = new AssertionOptions(checked((int)environment.Limits.RegexTimeoutMilliseconds),
+            checked((int)environment.Limits.RegexMaxPatternLength));
+        var replay = new ResolvedReplay(planFile, scenarioFile, recordingFile, assertion, null);
+        var scenario = replay.CopyScenario();
+        if (environment.Connection.Credential is not null || environment.Fixture is not null || environment.Navigation is not null ||
+            environment.Profile is not ("Player" or "Debug") || environment.Permissions.RawInput ||
+            !RuntimeConditionReads.Permitted(scenario, environment, RuntimeReadLane.Replay, plan))
+            throw new InvalidDataException("ObservationOnlyCapabilityUnavailable");
+        var effective = EffectiveExecution.Resolve(scenario, environment);
+        var limits = effective.Limits;
+        var policy = new GuardedUiReplayPolicy(effective.ActionIds, environment.Permissions.Reads,
+            checked((int)limits.MaxObservationNodes), checked((int)limits.MaxObservationBytes));
+        var window = TimeSpan.FromMilliseconds(Math.Min(limits.MaxDurationMilliseconds,
+            Math.Min(limits.MaxSegmentMilliseconds, limits.WaitTimeoutMilliseconds)));
+        if (replay.Timing != "conditionSynchronized" || replay.Batches(window).Any(batch => !policy.Supports(batch)))
+            throw new InvalidDataException("ReplayLaneUnsupported");
+        return new(planFile, scenarioFile, recordingFile, replay, policy, limits,
+            scenario.Setup is null ? null : PreparedCondition.Create(scenario.Setup, assertion));
+    }
+
+    internal static async Task<(PlanManager Manager, bool Accepted)> CheckAdoptionAsync(string managedRoot,
+        string planPath, ResolvedReplay replay, PersistenceRedactor redactor, bool allowCandidate, CancellationToken token)
+    {
+        var manager = PlanManager.OpenExisting(managedRoot, redactor);
+        bool accepted = await manager.CheckAcceptanceAsync(planPath, replay, token);
         if (!accepted && !allowCandidate) throw new InvalidDataException("ReplayCandidateNotAccepted");
         return (manager, accepted);
     }
@@ -260,13 +277,6 @@ internal static class ReplayRunCommand
             return stream;
         }
         catch { stream.Dispose(); throw; }
-    }
-    private sealed class Feed(IRunObservationFeed inner) : IReplayObservationFeed
-    {
-        public ValueTask<RunObservation> CaptureAsync(CancellationToken token) => inner.CaptureAsync(token);
-        public ValueTask WaitForChangeAsync(CancellationToken token) => inner.WaitForChangeAsync(token);
-        public ValueTask<ReplayObservation> CaptureAsync(PreparedCondition checkpoint, CancellationToken token)
-            => ValueTask.FromException<ReplayObservation>(new NotSupportedException("ReplayCheckpointsUnsupported"));
     }
     private static readonly HashSet<string> Refusals = new(StringComparer.Ordinal)
     {

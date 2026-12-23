@@ -7,17 +7,51 @@ namespace Gua.Playtest.Runner.Replay;
 /// <summary>Gua may resume on workers; only this queue's owner pump touches Run authority/transport.
 /// Closing cancels pending callbacks and leaves sent/uncertain requests consumed.</summary>
 internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation operation,
-    Func<ReplayCheck> check, Action dispatched) : IReplayCalls, IDisposable
+    Func<ReplayCheck> check, Action dispatched, Action<int>? progress = null) : IReplayCalls, IDisposable
 {
     private sealed record Call(Action Execute, Action Cancel);
     private readonly Channel<Call> channel = Channel.CreateBounded<Call>(new BoundedChannelOptions(1)
     { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly CancellationTokenSource closed = new();
+    private readonly CancellationTokenSource dispatchClosed = new();
+    public CancellationToken DispatchClosed => dispatchClosed.Token;
     private int next;
     public ValueTask<T> ReadAsync<T>(Func<T> callback, CancellationToken token)
-        => InvokeAsync(callback, token);
-    public ValueTask<T> SendAsync<T>(int index, Func<Action, ReplaySend<T>> callback, CancellationToken token)
         => InvokeAsync(() =>
+        {
+            try { return callback(); }
+            catch (ReplayObservationTypeMismatchException error)
+            {
+                throw new RunFailureException(new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract), error);
+            }
+        }, token);
+    public int ConfirmedCount { get; private set; }
+    public ValueTask<(bool Found, T Result, bool Succeeded)> PollAsync<T>(int index,
+        Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken token)
+        => InvokeAsync(() =>
+        {
+            if (index < 0 || index >= next || operation.HasReplayReceipt(index) || operation.Actions!.Deliveries[index] != DeliveryState.Sent)
+                throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
+            var result = callback();
+            if (result.Found)
+            {
+                if (operation.ConfirmReplayAction(index, result.Succeeded) is not { } count)
+                    return (false, default(T)!, false);
+                ConfirmedCount = count;
+                progress?.Invoke(count);
+            }
+            return result;
+        }, token);
+    public ValueTask<T> SendAsync<T>(int index, Func<Action, ReplaySend<T>> callback, CancellationToken token)
+        => SendCore(index, begin => callback(() => begin(null)), token);
+
+    public ValueTask<T> SendTimedAsync<T>(int index, Func<Action<Action>, ReplaySend<T>> callback, CancellationToken token)
+        => SendCore(index, begin => callback(verify => begin(verify ?? throw Failure(RunReason.InvalidContract, RunOrigin.Contract))), token);
+
+    private ValueTask<T> SendCore<T>(int index, Func<Action<Action?>, ReplaySend<T>> callback, CancellationToken token)
+    {
+        Exception? stopped = null;
+        return InvokeAsync(() =>
         {
             if (operation.DispatchClosedByGoal) throw new ReplayDispatchClosedException();
             if (index != next || index < 0 || index >= operation.Actions!.Deliveries.Count)
@@ -25,12 +59,17 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
             if (check() != ReplayCheck.Approved) throw Failure(RunReason.ActionFailed, RunOrigin.Host);
             token.ThrowIfCancellationRequested();
             bool began = false;
-            var receipt = callback(() =>
+            var receipt = callback(verify =>
             {
                 if (began) throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
                 token.ThrowIfCancellationRequested();
                 if (check() != ReplayCheck.Approved) throw Failure(RunReason.ActionFailed, RunOrigin.Host);
-                operation.BeginDispatch(index); began = true; next++; dispatched();
+                operation.BeginDispatch(index, verify is null ? null : () =>
+                {
+                    try { verify(); }
+                    catch (Exception exception) { stopped = exception; throw; }
+                });
+                began = true; next++; dispatched();
             });
             if (receipt.Enqueued && !began)
             {
@@ -41,9 +80,10 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
             }
             if (receipt.Enqueued) operation.Actions.ConfirmSent(index);
             return receipt.Value;
-        }, token);
+        }, token, exception => ReferenceEquals(exception, stopped));
+    }
 
-    private async ValueTask<T> InvokeAsync<T>(Func<T> callback, CancellationToken token)
+    private async ValueTask<T> InvokeAsync<T>(Func<T> callback, CancellationToken token, Func<Exception, bool>? schedulerStop = null)
     {
         long timing = RuntimeTiming.NextOperation();
         RuntimeTiming.Mark(run, "replay.queue.request", timing);
@@ -65,7 +105,10 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
             catch (Exception exception)
             {
                 RuntimeTiming.Mark(run, "replay.queue.fault", timing, detail: exception is OperationCanceledException ? 1 : 0);
-                if (exception is not (OperationCanceledException or ReplayDispatchClosedException)) run.PostProviderException(exception is RunFailureException ? exception
+                // Return Gua's own stop to its scheduler for classification and bounded
+                // cleanup. Transport/admission faults still reach arbitration immediately.
+                if (exception is not (OperationCanceledException or ReplayDispatchClosedException) && schedulerStop?.Invoke(exception) != true)
+                    run.PostProviderException(exception is RunFailureException ? exception
                     : new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host), exception));
                 completion.TrySetException(exception);
             }
@@ -86,10 +129,20 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
     }
     public void Pump(CancellationToken token)
     {
+        NotifyGoalClosure();
         if (!channel.Reader.TryRead(out var call)) return;
         if (token.IsCancellationRequested || closed.IsCancellationRequested) call.Cancel(); else call.Execute();
     }
-    public async ValueTask WaitAsync(CancellationToken token) => _ = await channel.Reader.WaitToReadAsync(token).ConfigureAwait(false);
+    public async ValueTask WaitAsync(CancellationToken token)
+    {
+        NotifyGoalClosure();
+        _ = await channel.Reader.WaitToReadAsync(token).ConfigureAwait(false);
+    }
+    private void NotifyGoalClosure()
+    {
+        if (operation.DispatchClosedByGoal && !dispatchClosed.IsCancellationRequested)
+            FiniteOperation.CancelSafely(dispatchClosed, run.PostException);
+    }
     public void Dispose()
     {
         closed.Cancel(); channel.Writer.TryComplete();

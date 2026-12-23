@@ -1,19 +1,30 @@
+using Gua.Playtest.Runner.Conditions;
 using Gua.Playtest.Runner.Execution;
+using Gua.Playtest.Runner.Replay;
 
 namespace Gua.Playtest.Runner.Preparation;
 
 /// <summary>Retain late source faults in both modes and exact exit evidence for owned launched processes.</summary>
 internal sealed class ProcessObservationFeed(IRunObservationFeed feed, IOwnedProcess? process,
     Func<CancellationToken, ValueTask<bool>> readStatus, Action<PreparationEvent> recordTrace, Action<Exception> recordException,
-    Action<Exception>? recordProviderFailure = null) : IRunObservationFeed
+    Action<Exception>? recordProviderFailure = null) : IReplayObservationFeed
 {
     private readonly SemaphoreSlim captureOwner = new(1);
-    public async ValueTask<RunObservation> CaptureAsync(CancellationToken cancellationToken)
+    public ValueTask<RunObservation> CaptureAsync(CancellationToken cancellationToken)
+        => CaptureOwnedAsync(feed.CaptureAsync, cancellationToken);
+
+    public ValueTask<ReplayObservation> CaptureAsync(PreparedCondition checkpoint, CancellationToken cancellationToken)
+        => feed is IReplayObservationFeed replay
+            ? CaptureOwnedAsync(token => replay.CaptureAsync(checkpoint, token), cancellationToken)
+            : ValueTask.FromException<ReplayObservation>(new RunFailureException(
+                new(RunReason.InvalidContract, RunPhase.Execution, RunOrigin.Contract)));
+
+    private async ValueTask<T> CaptureOwnedAsync<T>(Func<CancellationToken, ValueTask<T>> capture, CancellationToken cancellationToken)
     {
         return await WatchAsync(async token =>
         {
             await captureOwner.WaitAsync(token).ConfigureAwait(false);
-            try { return await feed.CaptureAsync(token).ConfigureAwait(false); }
+            try { return await capture(token).ConfigureAwait(false); }
             // Source ownership lasts until the actual invocation ends, including
             // a late result after wrapper supersession or process exit.
             finally { captureOwner.Release(); }

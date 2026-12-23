@@ -48,6 +48,12 @@ immediately. The adapter receives `ReplayDispatchClosedException` on a later sen
 settles the actual prefix with required input neutralization. A partial successful receipt
 is accepted only for this explicit Goal closure and the exact dispatched count; failed or
 unconfirmed prefix results still fail. Impossible completion counts do not enter progress.
+Both UI adapters close pending waits and recheck queued selector reads
+on the owner. A failure in a sent action still produces a failed receipt.
+`DispatchClosed` also wakes Gua's timed scheduler if the simulation clock has
+stopped. Unsent work can be cancelled only after outstanding prefix results
+settle. The adapter still needs evidence for that prefix, including required
+application times, ordered execution, safety release and neutral confirmation.
 Confirmed final-batch coverage enters progress even when its receipt settles Goal in the
 same owner turn. A fully covered Plan without pending checkpoints has no omitted suffix.
 
@@ -55,8 +61,18 @@ same owner turn. A fully covered Plan without pending checkpoints has no omitted
 marshals its reads and actual sends back to the serialized execution owner. Every send
 uses its batch index once, in order, and invokes `beforeSend` immediately before native
 enqueue after transport preflight. This boundary rechecks cancellation, deadlines,
-current admission, delivery state and authority. An enqueue acknowledgement is not an
-action completion. Closed queues revoke late work. All synchronous callbacks must be
+current admission, delivery state and authority. `PollAsync` records each
+correlated result on that owner before the next UI operation. A timed
+result is associated with its original index even when it arrives
+out of order. The owner must observe the result strictly before the
+operation's result deadline. A late poll or batch receipt cannot increase
+the completed count. An earlier correlated result survives cancellation
+or expiry during later work. An outstanding delivery contributes one
+`ActionUnconfirmed` cause, even when the adapter reports it in the same
+turn. A timing violation and actual deadline expiry remain separate causes.
+A confirmed failure still wins over cancellation.
+An enqueue acknowledgement alone cannot confirm completion.
+Closed queues revoke late work. All synchronous callbacks must be
 bounded by the concrete transport's request policy.
 Caller cancellation retains the supplied token through queued reads, sends and blocked
 queue writers. Queue revocation and unrelated provider cancellation do not impersonate
@@ -120,10 +136,23 @@ re-input a hold. Simulation needs an explicit scope; application-time and same-t
 requirements need corresponding host capabilities and measured completion evidence.
 Unsupported strict modes fail before playback instead of falling back to weaker timing.
 
+For timed playback, `SendTimedAsync` checks the schedule at the final owner
+admission boundary after the last external real clock sample. The owner
+checks the time spent inside Gua's guard against the remaining real-time
+window without calling external clock providers after that guard. Gua's
+`Late` outcome, including a late final admission, records `ReplayTimingViolation`
+(Clock, priority 1). Missing confirmation for an earlier send still records
+`ActionUnconfirmed` and takes precedence. `GuaTimedReplay.LastResult` retains
+the original Gua result and input timings when returned, including on a
+failure or an early Goal stop. It is private diagnostic evidence.
+
 These APIs consume Recording, while Trace remains Gua's execution evidence format.
 They provide no Planner or adoption command. Concrete engine wiring, Profile/permission
 certification, real Planner isolation, Trace persistence and CLI composition use their
 respective host integration boundaries. Pinned Gua 1.4.1 also supplies guarded remote
-dispatch. The separate [one-click Windows Replay](replay-runtime.md) uses
-`GuaGuardedClickReplay`, the public GuaReplayer scheduler and remote atomic guard.
-It does not relax the legacy adapter's lease or broaden its timing support.
+dispatch. The [CLI UI path](replay-runtime.md) checks all batches against the
+effective permissions and runs `GuaGuardedUiReplay` with the public GuaReplayer.
+A fresh guard binds each unique match to source, epoch, profile and revision
+at the host. The single-click adapter remains available for existing callers.
+The legacy adapter still needs a lifecycle lease. Neither UI path supports
+`recorded` timing.
