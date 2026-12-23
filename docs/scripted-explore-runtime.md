@@ -25,8 +25,10 @@ scalar read with an exact ASCII ID (1..128 characters, letters/digits or `-_.:`)
 Immediate assertions, target searches and all/any groups are allowed. Goal
 branches may also use within with a zero or omitted hold. Target searches
 need a string `id` read on the same selector. Role/name/regex selectors,
-positive holds, Observe, World, credentials, fixture, Navigation, held input
-and general action scripts are refused before launch.
+positive holds, Observe, World, inline credentials, Navigation, held input
+and general action scripts are refused before launch. An [approved launch load](preparation.md#fixture-load)
+must target a separate UI control. Its mapping and receipt stay outside the Planner input.
+Only available, identity-matched values make a complete public observation.
 
 In addition to Goal/Setup reads, Environment.permissions.reads must explicitly
 contain these public preflight reads for the command's target:

@@ -181,9 +181,10 @@ public sealed class PreparationTests
         public TimeSpan Timeout => ReadTimeout is null ? TimeSpan.FromSeconds(1) : ReadTimeout();
         public int Calls { get; private set; }
         public SetupReceipt Receipt { get; set; } = SetupReceipt.Confirmed;
+        public Action? OnExecute { get; set; }
         public bool IsAuthorized(HostMode mode) { BeforeAuthorization?.Invoke(); return Authorized; }
         public ValueTask<SetupReceipt> ExecuteOperationAsync(int index, IPreparationConnection connection, CancellationToken token)
-        { Calls++; OperationStarted.TrySetResult(); if (OperationFailure is not null) throw OperationFailure;
+        { Calls++; OnExecute?.Invoke(); OperationStarted.TrySetResult(); if (OperationFailure is not null) throw OperationFailure;
             return PendingReceipt is null ? ValueTask.FromResult(Receipt) : new(PendingReceipt.Task); }
     }
     private static PreparationPolicy Policy(HostMode hostMode = HostMode.Attach, PlayMode playMode = PlayMode.Replay)
@@ -192,6 +193,37 @@ public sealed class PreparationTests
             TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(1), 3, TimeSpan.FromSeconds(1));
     private static RunSession Run(IClock clock) => new(new RunLimits(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(2),
         TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), 5, 5, 2, 100), clock, clock);
+    [Theory]
+    [InlineData("missing", 0, PreparationCode.SetupForbidden)]
+    [InlineData("empty", 0, PreparationCode.SetupForbidden)]
+    [InlineData("other", 0, PreparationCode.SetupForbidden)]
+    [InlineData("substituted", 1, PreparationCode.IdentityMismatch)]
+    [InlineData("pending", 1, PreparationCode.OutstandingRequests)]
+    [InlineData("loaded", 1, PreparationCode.Completed)]
+    public async Task Named_setup_binds_approval_and_the_source_across_an_epoch_change(string mode, int calls, PreparationCode expected)
+    {
+        var clock = new Clock();
+        var trace = new Trace();
+        var connection = new Connection();
+        var setup = mode == "missing" ? null : new Setup
+        {
+            FixtureId = mode == "other" ? "other" : "room",
+            OperationIds = mode == "empty" ? [] : ["scene"],
+            OnExecute = () => connection.Identity = connection.Identity with
+            {
+                Epoch = "loaded", SourceId = mode == "substituted" ? "another" : "source",
+                HasOutstandingRequests = mode == "pending"
+            }
+        };
+        var policy = Policy() with { RequiredFixtureId = "room" };
+        var result = await Execute(new(policy, clock, new Launcher(), new Connector(connection), trace), clock, setup);
+        Assert.Equal(calls, setup?.Calls ?? 0);
+        Assert.Equal(mode == "loaded" ? 1 : 0, connection.Synchronizations);
+        Assert.Contains(trace.Events, e => e.Code == expected && (mode != "loaded" || e.Stage == PreparationStage.Ready));
+        Assert.Equal(mode == "loaded" ? ResultStatus.Unverified : ResultStatus.Failed, result.Primary.Status);
+        Assert.Equal(1, connection.Releases);
+    }
+
     [Theory]
     [InlineData(null, 0, PreparationCode.SetupForbidden)]
     [InlineData("other-fixture", 0, PreparationCode.SetupForbidden)]

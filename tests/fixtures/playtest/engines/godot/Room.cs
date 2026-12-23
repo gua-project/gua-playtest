@@ -38,6 +38,7 @@ public partial class Room : Node, IFixtureScene
     }
 
     public void BindShop(Action purchase) => shop.Pressed += purchase;
+    public void ShowLoad(bool title) => shop.Text = title ? "Load shop" : "Buy";
     public void ClickShop() => shop.EmitSignal(BaseButton.SignalName.Pressed);
     public void SpawnEnemies(int count)
     {

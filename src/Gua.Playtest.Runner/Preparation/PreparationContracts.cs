@@ -22,6 +22,8 @@ public sealed record PreparationPolicy(HostMode HostMode, PlayMode PlayMode, Uri
     TimeSpan ShutdownTimeout, NavigationPreparationPolicy? Navigation = null)
 {
     public Guid? AttachedDeviceId { get; init; }
+    /// <summary>Require this exact trusted fixture for a named Environment start.</summary>
+    public string? RequiredFixtureId { get; init; }
 }
 // Returned metadata, including capability membership, is pure and worker-safe.
 public sealed record HostIdentity(string? AttestedGameBuildId, string Protocol, string Profile, string Clock,

@@ -11,6 +11,7 @@ using Gua.Playtest.Core;
 using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.GuaIntegration;
 using Gua.Playtest.Runner.Conditions;
+using Gua.Playtest.Runner.Preparation;
 using Xunit;
 
 namespace Gua.Playtest.Foundation.Tests;
@@ -18,6 +19,99 @@ namespace Gua.Playtest.Foundation.Tests;
 [Collection("Preparation owner timing")]
 public sealed class SingleUiCursorLossTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Strict_synchronization_accepts_an_empty_ui_and_does_not_clear_a_pending_request(bool pending)
+    {
+        using var host = new GuaRuntime();
+        host.BeginFrame("title");
+        if (pending) host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10)));
+        host.EndFrame();
+        using var port = new TcpListener(IPAddress.Loopback, 0);
+        port.Start(); int number = ((IPEndPoint)port.LocalEndpoint).Port; port.Stop();
+        Assert.True(host.StartInspectorBridge(number));
+        using var other = new GuaWebSocketContext(host.InspectorBridgeUrl);
+        var epoch = other.GetContextStatus().SessionEpoch;
+        var clock = new MonotonicClock();
+        var later = PreparedCondition.Create(JsonNode.Parse("""
+            {"kind":"targets","target":{"source":"ui","selector":{"id":{"value":"future-boss"}}},"operator":"exists"}
+            """)!.AsObject(), new(100, 1024));
+        var connection = new GuaObservationConnection(new(host.InspectorBridgeUrl), "fixture-build", "Debug", clock,
+            later, null, 100, 65536, TimeSpan.FromSeconds(2), () => { }, (_, _) => { }, true);
+        ulong requestId = 0;
+        try
+        {
+            Assert.False((await connection.IdentifyAsync(default)).HasOutstandingRequests);
+            if (pending)
+            {
+                Assert.Equal(GuaActionError.None, other.EnqueueAction(new(GuaActionType.Click, NodeId: "start"), out requestId));
+                var error = await Assert.ThrowsAsync<PreparationException>(() => connection.SynchronizeAsync("initial", default).AsTask());
+                Assert.Equal(PreparationCode.OutstandingRequests, error.Code);
+            }
+            else
+            {
+                var initial = await connection.SynchronizeAsync("initial", default);
+                Assert.True(initial.PreconditionsSatisfied);
+                Assert.True(initial.Continuous);
+                Assert.Equal(TruthValue.False, later.Start(clock, TimeSpan.Zero)
+                    .EvaluateAt(initial.Observation.Success, initial.Observation.CapturedAt).Evaluation.Truth);
+            }
+        }
+        finally { Assert.True(await connection.ReleaseAsync(default)); }
+        Assert.Equal(epoch, other.GetContextStatus().SessionEpoch);
+        if (pending)
+        {
+            Assert.True(host.TryConsumeAction(GuaActionType.Click, "start", out var original));
+            Assert.Equal(requestId, original.RequestId);
+            host.EmitActionResult(original, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task A_new_epoch_cannot_supply_a_goal_for_the_prepared_run(bool click, bool scoped)
+    {
+        using var host = new GuaRuntime();
+        void Publish(bool ready)
+        {
+            host.BeginFrame("title");
+            host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10), Checked: ready));
+            host.EndFrame();
+        }
+        Publish(false);
+        using var port = new TcpListener(IPAddress.Loopback, 0);
+        port.Start(); int number = ((IPEndPoint)port.LocalEndpoint).Port; port.Stop();
+        Assert.True(host.StartInspectorBridge(number));
+        var clock = new MonotonicClock();
+        var condition = PreparedCondition.Create(JsonNode.Parse("""
+            {"kind":"assertion","read":{"target":{"source":"ui","selector":{"id":{"value":"start"}}},
+              "region":"standard","field":"state.checked","valueType":{"type":"bool"}},
+             "quantifier":"one","operator":"equals","expected":{"type":"bool","value":true}}
+            """)!.AsObject(), new(100, 1024));
+        int snapshots = 0;
+        var connection = new GuaObservationConnection(new(host.InspectorBridgeUrl), "fixture-build", "Debug", clock,
+            condition, null, 100, 65536, TimeSpan.FromSeconds(2), () => { }, (_, _) => snapshots++, click, null, scoped);
+        try
+        {
+            var initial = await connection.SynchronizeAsync("first", default);
+            Assert.Equal(TruthValue.False, condition.Start(clock, TimeSpan.Zero)
+                .EvaluateAt(initial.Observation.Success, initial.Observation.CapturedAt).Evaluation.Truth);
+            using var control = new GuaWebSocketContext(host.InspectorBridgeUrl);
+            control.Reset();
+            Publish(true);
+            Assert.NotEqual(initial.CapturedIdentity.Epoch, control.GetContextStatus().SessionEpoch.ToString());
+            var error = await Assert.ThrowsAsync<Gua.Playtest.Runner.Execution.RunFailureException>(
+                () => connection.CaptureAsync(default).AsTask());
+            Assert.Equal(Gua.Playtest.Runner.Execution.RunOrigin.Host, error.Cause.Origin);
+            Assert.Equal(initial.CapturedIdentity, connection.LastIdentity);
+            Assert.Equal(1, snapshots);
+        }
+        finally { Assert.True(await connection.ReleaseAsync(default)); }
+    }
+
     [Theory]
     [InlineData(false, true, TruthValue.True)]
     [InlineData(true, true, TruthValue.True)]

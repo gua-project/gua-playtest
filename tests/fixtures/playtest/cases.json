@@ -125,6 +125,14 @@
         "otherOwnerInputReleased": false,
         "attachedProcessTerminated": false
       }
+    },
+    {
+      "id": "load-shop",
+      "scene": "title",
+      "clock": "fixedTick",
+      "seed": 16,
+      "fault": null,
+      "expected": { "loads": 1, "requests": 1, "transactions": 1, "status": "Passed" }
     }
   ],
   "variants": [

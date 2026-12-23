@@ -14,6 +14,28 @@ namespace Gua.Playtest.Bridge.Tests;
 public sealed class GuardedUiClickTests
 {
     [Fact]
+    public void Reset_before_preflight_cannot_retarget_a_prepared_click_to_the_same_id()
+    {
+        using var host = new GuaRuntime();
+        Frame(host);
+        using var observations = Observe(Start(host));
+        using var click = observations.CreateGuardedUiClick();
+        var prepared = observations.Identify();
+        using var control = new GuaWebSocketContext(host.InspectorBridgeUrl);
+        control.Reset();
+        Frame(host, "Another game");
+        Assert.NotEqual(prepared.SessionEpoch, observations.Identify().SessionEpoch);
+        int sends = 0;
+        var result = click.Click("start", () => sends++, default);
+        Assert.Equal(0, sends);
+        Assert.Equal(GuaRemoteDispatchState.Rejected, result.State);
+        Assert.False(result.DispatchBegan);
+        Assert.Null(result.RequestId);
+        Assert.Equal(result, click.Click("start", () => sends++, default));
+        Assert.False(host.TryConsumeAction(GuaActionType.Click, "start", out _));
+    }
+
+    [Fact]
     public void Original_nonzero_native_completion_error_is_preserved()
     {
         using var runtime = new GuaRuntime(); Frame(runtime);

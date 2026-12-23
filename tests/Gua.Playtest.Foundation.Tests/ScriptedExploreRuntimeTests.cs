@@ -197,6 +197,8 @@ public sealed class ScriptedExploreRuntimeTests
         if (mode is "ui-click-host-no-result" or "cancel-consumed")
         {
             Assert.Equal("ActionUnconfirmed", result.RootElement.GetProperty("code").GetString());
+            Assert.Equal(mode == "cancel-consumed" ? "Aborted" : "TimedOut", details.GetProperty("click").GetProperty("status").GetString());
+            Assert.Equal("Enqueued", details.GetProperty("click").GetProperty("stage").GetString());
             Assert.Equal(1, details.GetProperty("plannerRequests").GetInt32());
             Assert.Equal(1, details.GetProperty("decisions").GetInt32());
             var journal = hostEvidence.GetProperty("journal");
@@ -385,6 +387,38 @@ public sealed class ScriptedExploreRuntimeTests
         if (mismatch == "basis-profile") basis.Observation["profile"] = "Debug";
         Assert.False(ScriptedUiExplore.ContextCurrent(current, basis, guard));
     }
+    [Fact]
+    public void Planner_cannot_see_a_value_from_truncated_private_or_replaced_reads()
+    {
+        var identity = new UiSnapshotIdentity("host", 1, "Player", 2, 3);
+        var requested = ScriptedUiExplore.PublicReads("start");
+        var source = new ObservationIdentity("host", 1, "player", "ui", "start", 2, 3);
+        var point = new BridgeRead(ReadAvailability.Available, "private-marker", source,
+            JsonSerializer.SerializeToElement(new { type = "bool", value = true }));
+        var ready = new BridgeReadCollection(DateTimeOffset.UnixEpoch, ReadAvailability.Available, [point]);
+        JsonObject Project(BridgeReadCollection sample) =>
+            ScriptedUiExplore.ProjectPublic("id", new(identity, [sample, ready]), requested);
+        Assert.True(Project(ready)["complete"]!.GetValue<bool>());
+        var hidden = ready with { Reads = [point with { Availability = ReadAvailability.Unavailable }] };
+        var absent = ready with { Reads = [] };
+        Assert.True(JsonNode.DeepEquals(Project(absent), Project(hidden)));
+        foreach (var (sample, status) in new[]
+        {
+            (hidden, "unavailable"), (ready with { Availability = ReadAvailability.Truncated }, "truncated"),
+            (ready with { Availability = ReadAvailability.Gap }, "gap"),
+            (ready with { Reads = [point with { Identity = source with { Profile = "debug" } }] }, "stale"),
+            (ready with { Reads = [point with { Identity = source with { RuntimeId = "other" } }] }, "stale"),
+            (ready with { Reads = [point with { Identity = source with { SessionEpoch = 2 } }] }, "stale")
+        })
+        {
+            var projected = Project(sample);
+            Assert.Equal(status, projected["reads"]![0]!["status"]!.GetValue<string>());
+            Assert.False(projected["complete"]!.GetValue<bool>());
+            Assert.Null(projected["reads"]![0]!["value"]);
+            Assert.DoesNotContain("private-marker", projected.ToJsonString());
+        }
+    }
+
     [Fact]
     public void Pending_work_cannot_advertise_cached_values_as_a_new_public_observation()
     {

@@ -76,8 +76,9 @@ A required success Goal and optional failure Goal follow the [condition read
 rules](observation-runtime.md#condition-reads). All branches, including Setup,
 Plan initial and checkpoints, need approved reads. Scenario Setup is an
 immediate read-only assertion, target search or all/any group. Setup and
-Plan initial must hold at the certified starting boundary. Replay never writes
-a Trace snapshot back to the game.
+Plan initial must hold at the certified starting boundary. A separately
+[approved load](preparation.md#fixture-load) runs once before that boundary,
+outside the recorded steps. Replay never writes a Trace snapshot back to the game.
 
 For N steps, `beforeStep` runs from 0 through N. Checkpoints at the same
 boundary run in file order with fresh observation authority and their own

@@ -24,13 +24,14 @@ one explicitly permitted scalar assertion. Optional Scenario.setup describes
 the desired initial state. Immediate assertions, all and any share the initial
 synchronization unit and are evaluated by PreparedCondition before Running.
 Every read needs permission and a supported type. A false or unknown Setup
-refuses the run before any click. No fixture or state mutation is supplied.
+refuses the run before the play click. A separately [approved load](preparation.md#fixture-load)
+can run first. Its receipt and operation limit are separate from the play click and Recording.
 Scenario.constraints.allowedActionIds, when present, must also allow click.
-Credentials, fixture, navigation, grouped or temporal Goals and failure
+Inline credentials, navigation, grouped or temporal Goals and failure
 conditions remain outside this lane. [Ordered fixed clicks](guild-herb.md)
 allow all groups of standard UI assertions in Setup and success under Player.
-`observe-run` still refuses Setup and every
-input permission and never accepts `--target-id`.
+`observe-run` can check current-state preconditions. It refuses input permissions,
+load options and `--target-id`.
 
 The supplied action ceiling is not increased. If the initial Goal already holds,
 no click is sent. Otherwise one operation is reserved. Zero budget prevents the

@@ -10,6 +10,7 @@ public sealed class Room : MonoBehaviour, IFixtureScene
     private Transform actor;
     private FixtureGame game;
     private bool spatial;
+    private string label = "Buy";
     private const int Wall = 8;
 
     private void Start()
@@ -42,8 +43,9 @@ public sealed class Room : MonoBehaviour, IFixtureScene
 
     private void OnGUI()
     {
-        if (GUI.Button(new Rect(0, 0, 120, 50), "Buy")) ClickShop();
+        if (GUI.Button(new Rect(0, 0, 120, 50), label)) ClickShop();
     }
+    public void ShowLoad(bool title) => label = title ? "Load shop" : "Buy";
     public void BindShop(Action purchase) => shop.AddListener(purchase.Invoke);
     public void ClickShop() => shop.Invoke();
 

@@ -5,9 +5,36 @@ using Gua.Testing;
 
 namespace Gua.Playtest.GuaIntegration;
 
+public interface IGuardedReceipt
+{
+    GuaRemoteDispatchState State { get; }
+    bool DispatchBegan { get; }
+    bool? Succeeded { get; }
+}
+
 public sealed record GuardedUiReceipt(GuaRemoteDispatchState State, bool DispatchBegan, ulong? RequestId,
     bool? Succeeded, string Reason, string SourceId, ulong SessionEpoch, string Profile, ulong Revision, string? NodeId = null,
-    int? GuaErrorCode = null, string? DispatchError = null);
+    int? GuaErrorCode = null, string? DispatchError = null) : IGuardedReceipt
+{
+    public string? RunId { get; init; }
+    public string? ActionExecutionId { get; init; }
+    public string? ActionId { get; init; }
+    public JsonElement? Selector { get; init; }
+    private ActionAttemptStatus? EndedAs { get; init; }
+    public string Status => (EndedAs ?? State switch
+    {
+        GuaRemoteDispatchState.Completed when Succeeded == true => ActionAttemptStatus.Succeeded,
+        GuaRemoteDispatchState.Completed => ActionAttemptStatus.Failed,
+        GuaRemoteDispatchState.Rejected => ActionAttemptStatus.Rejected,
+        _ => ActionAttemptStatus.Pending
+    }).ToString();
+    public GuardedUiReceipt EndWait(bool cancelled) => EndedAs is null &&
+        State is GuaRemoteDispatchState.Enqueued or GuaRemoteDispatchState.Uncertain
+        ? this with { EndedAs = cancelled ? ActionAttemptStatus.Aborted : ActionAttemptStatus.TimedOut } : this;
+    public string Stage => (State == GuaRemoteDispatchState.Completed ? ConfirmedActionStage.HostCompleted :
+        RequestId.HasValue ? ConfirmedActionStage.Enqueued :
+        DispatchBegan ? ConfirmedActionStage.DispatchAttempted : ConfirmedActionStage.NotSent).ToString();
+}
 
 /// <summary>One explicit UI attempt, using the published remote atomic guard.
 /// Borrows the observation context and owns a separate guarded connection. Never retries an attempt.</summary>
@@ -24,14 +51,17 @@ public sealed class GuardedUiClick : IDisposable
     private volatile bool buildMismatch;
     public bool BuildMismatchObserved => buildMismatch;
     private readonly RuntimeNetworkProfile? networkProfile;
-    internal GuardedUiClick(GuaWebSocketContext observation, GuaObservationProfile profile, string sourceId, RuntimeNetworkProfile? networkProfile = null)
+    internal GuardedUiClick(GuaWebSocketContext observation, GuaObservationProfile profile, BridgeSessionIdentity identity,
+        RuntimeNetworkProfile? networkProfile = null)
     {
         this.networkProfile = networkProfile;
         this.observation = observation; this.profile = profile;
         // Public factory verifies guarded_dispatch_v1 and source identity on both connections.
-        dispatch = observation.CreateGuardedDispatchSession(sourceId);
+        dispatch = observation.CreateGuardedDispatchSession(identity.SourceId);
+        SessionEpoch = identity.SessionEpoch;
     }
     public string SourceId => dispatch.SourceId;
+    public ulong SessionEpoch { get; }
     public GuardedUiReceipt? Receipt { get { lock (gate) return receipt; } }
 
     /// <summary>Original server-owned definitions on this same guarded source. No projection or synthesis.</summary>
@@ -62,12 +92,17 @@ public sealed class GuardedUiClick : IDisposable
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             if (receipt is not null) return receipt;
-            receipt = new(GuaRemoteDispatchState.Rejected, false, null, null, "preflight-rejected", SourceId, 0, profile.ToString(), 0);
+            receipt = new(GuaRemoteDispatchState.Rejected, false, null, null, "preflight-rejected", SourceId, SessionEpoch, profile.ToString(), 0)
+            {
+                ActionExecutionId = Guid.NewGuid().ToString("N"),
+                ActionId = JsonNamingPolicy.CamelCase.ConvertName(request.Action.ToString()),
+                Selector = JsonSerializer.SerializeToElement(selector)
+            };
             token.ThrowIfCancellationRequested();
             var status = observation.GetContextStatus();
             using var snapshot = JsonDocument.Parse(observation.GetObserveSnapshotJson());
             var document = snapshot.RootElement.GetProperty("document");
-            if (document.GetProperty("sourceId").GetString() != SourceId ||
+            if (status.SessionEpoch != SessionEpoch || document.GetProperty("sourceId").GetString() != SourceId ||
                 document.GetProperty("sessionEpoch").GetUInt64() != status.SessionEpoch ||
                 !string.Equals(document.GetProperty("profile").GetString(), profile.ToString(), StringComparison.OrdinalIgnoreCase))
                 return receipt = receipt with { Reason = "identity-mismatch" };
@@ -158,7 +193,7 @@ public sealed class GuardedUiClick : IDisposable
             Reason = attempt.State switch { GuaRemoteDispatchState.Enqueued => "enqueued",
                 GuaRemoteDispatchState.Completed => "host-completed", GuaRemoteDispatchState.Uncertain => "unconfirmed", _ => "host-rejected" } };
     }
-    private static string? SafeCode(string? value) => value is null ? null : value.Length is > 0 and <= 128 &&
+    internal static string? SafeCode(string? value) => value is null ? null : value.Length is > 0 and <= 128 &&
         value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or ':' or '.') ? value : "invalid-error-code";
     public void Dispose() { lock (gate) { if (disposed) return; disposed = true; dispatch.Dispose(); } }
 }

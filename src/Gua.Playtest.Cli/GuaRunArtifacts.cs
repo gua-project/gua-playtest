@@ -77,11 +77,73 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
         return true;
     }
 
+    private PreparationEvent? preparation;
+    internal GuardedUiReceipt? SetupResult { get; private set; }
+    // The transport receipt is immutable. Close the wait in a different event,
+    // preserving both the original response and the latest confirmed stage.
+    internal void CloseActionWaits(RunSnapshot snapshot, ref GuardedUiReceipt? lastClick,
+        Dictionary<string, GuardedInputReceipt>? inputs = null)
+    {
+        lock (gate)
+        {
+            bool aborted = !snapshot.Events.Any(e => e.Reason is RunReason.WaitExpired or RunReason.MaxDuration or RunReason.PreparationTimeout)
+                && snapshot.Primary.Cause.Reason is not (RunReason.PreparationTimeout or RunReason.MaxDuration or RunReason.WaitExpired);
+            void RecordEnd<T>(T receipt)
+            {
+                try
+                {
+                    var step = Trace.BeginStep(GuaTraceStepKind.Lifecycle, "Action wait ended without confirmation");
+                    if (string.IsNullOrEmpty(step) || !Trace.Record(step, "runner.action-unconfirmed", JsonSerializer.SerializeToElement(receipt)))
+                        captureFailed = true;
+                    Trace.EndStep(step, GuaTraceOutcome.Failed);
+                }
+                catch (Exception) { captureFailed = true; }
+            }
+            if (SetupResult is { Status: "Pending" }) RecordEnd(SetupResult = SetupResult.EndWait(aborted));
+            if (lastClick is { Status: "Pending" }) RecordEnd(lastClick = lastClick.EndWait(aborted));
+            if (inputs is not null)
+                foreach (var receipt in inputs.Values.Where(r => r.Status == ActionAttemptStatus.Pending).ToArray())
+                    RecordEnd(inputs[receipt.ActionExecutionId] = receipt.EndWait(aborted));
+        }
+    }
+
+    internal void RecordSetup(GuardedUiReceipt receipt)
+    {
+        lock (gate)
+        {
+            if (primary is not null || completionAttempted) return;
+            SetupResult = receipt with { RunId = RunId };
+            try
+            {
+                var step = Trace.BeginStep(GuaTraceStepKind.Lifecycle, "Approved fixture load");
+                if (string.IsNullOrEmpty(step) ||
+                    !Trace.Record(step, "runner.setup-click", JsonSerializer.SerializeToElement(SetupResult)))
+                    captureFailed = true;
+                Trace.EndStep(step, receipt.State == GuaRemoteDispatchState.Enqueued || receipt.Succeeded == true
+                    ? GuaTraceOutcome.Passed : GuaTraceOutcome.Failed);
+            }
+            catch { captureFailed = true; }
+        }
+    }
+    internal object? PreparationSummary
+    {
+        get
+        {
+            lock (gate) return preparation is { } item
+                ? new { stage = item.Stage.ToString(), code = item.Code.ToString() } : null;
+        }
+    }
+
     public void Record(PreparationEvent evidence)
     {
         lock (gate)
         {
             if (completionAttempted) { captureFailed = true; return; }
+            // Surface the same fixed diagnostic codes as the lifecycle Trace.
+            // A later process-exit notification must not rewrite a ready start.
+            if (preparation is null || preparation.Stage != PreparationStage.Ready &&
+                preparation.Code is PreparationCode.Started or PreparationCode.Completed)
+                preparation = evidence;
             var step = Trace.BeginStep(GuaTraceStepKind.Lifecycle, "Preparing");
             if (string.IsNullOrEmpty(step) || !Trace.RecordStructural(step, "runner.preparation",
                 JsonSerializer.SerializeToElement(new { stage = evidence.Stage.ToString(), code = evidence.Code.ToString() })))

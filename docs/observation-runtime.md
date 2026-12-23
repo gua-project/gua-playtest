@@ -41,8 +41,10 @@ must additionally bind that executable and its DLL/package hashes to the selecte
 source commit/archive. The command does not infer archive provenance from a hash.
 
 `observe-run` requires a success condition and allows a failure condition.
-It refuses Setup, fixture, credentials, navigation, input permissions and raw
-input before launching. Player and Debug require the actual host profile to match.
+An optional immediate `Scenario.setup` is checked in the initial Goal sample.
+Only the current state is available here. Omit `fixture` or use `{"fixtureId":"current"}`.
+Named loads, inline credentials, navigation, input permissions and raw input
+are refused before launch. Player and Debug require the actual host profile to match.
 
 ## Condition reads
 

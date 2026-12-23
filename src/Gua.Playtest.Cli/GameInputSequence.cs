@@ -1,0 +1,55 @@
+using Gua.Playtest.Core;
+using Gua.Playtest.Core.Contracts;
+using Gua.Playtest.GuaIntegration;
+using Gua.Playtest.Runner.Execution;
+
+namespace Gua.Playtest.Cli;
+
+/// <summary>Explicit trusted presses only. No free-form command, value, confirmation,
+/// background hold or Planner authority is accepted on this entrypoint.</summary>
+internal sealed record GameInputSequence(GameInputVerb Verb, string[] Targets)
+{
+    internal const string Semantic = "--press-action";
+    internal const string Keyboard = "--press-key";
+    internal const string Refusal = "GameInputNotPermitted";
+
+    internal static GameInputSequence Resolve(ScenarioDocument scenario, EnvironmentDocument environment,
+        Dictionary<string, List<string>> options)
+    {
+        bool raw = options.ContainsKey(Keyboard);
+        var targets = options.GetValueOrDefault(raw ? Keyboard : Semantic);
+        if (raw == options.ContainsKey(Semantic) || targets is not { Count: >= 1 and <= 64 } ||
+            targets.Any(t => t.Length is < 1 or > 127 || (raw
+                ? !t.All(char.IsAsciiLetterOrDigit)
+                : t == GuardedGameInput.PhysicalKeyAction || !char.IsAsciiLetterLower(t[0]) ||
+                  !t.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '-' or '_' or '.'))))
+            throw new InvalidDataException("RuntimeArgumentsInvalid");
+        var policy = EffectiveExecution.Resolve(scenario, environment);
+        if (environment.Profile is not ("Player" or "Debug") || environment.Navigation is not null ||
+            environment.Connection.Credential is not null || environment.Permissions.RawInput != raw ||
+            !RuntimeConditionReads.Permitted(scenario, environment, RuntimeReadLane.Observe) ||
+            targets.Any(t => !policy.ActionIds.Contains(raw ? GuardedGameInput.PhysicalKeyAction : t, StringComparer.Ordinal)))
+            throw new InvalidDataException(Refusal);
+        return new(raw ? GameInputVerb.PhysicalKey : GameInputVerb.Press, targets.ToArray());
+    }
+
+    internal GuardedGameInput CreateOwner(BridgeObservations observations, string runId)
+        => observations.CreateGuardedGameInput(runId, Targets.Length,
+            Verb == GameInputVerb.Press ? Targets : [], Verb == GameInputVerb.PhysicalKey ? Targets : []);
+
+    internal async ValueTask<bool> ExecuteAsync(RunSession run, IClock clock, GuaObservationConnection connection,
+        IRunObservationFeed feed, Action<GuardedInputReceipt> record, CancellationToken caller, CancellationToken operationToken)
+    {
+        var input = connection.Input ?? throw new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host));
+        for (int index = 0; index < Targets.Length && run.Primary is null; index++)
+        {
+            operationToken.ThrowIfCancellationRequested();
+            var id = Guid.NewGuid().ToString("N");
+            var target = Targets[index];
+            if (!await GuardedActionDriver.ExecuteAsync(run, clock, feed,
+                before => input.Send(id, Verb, target, before, caller), () => input.Poll(id), record,
+                () => connection.VerifyInputDispatch(input), caller, index == Targets.Length - 1)) break;
+        }
+        return false;
+    }
+}

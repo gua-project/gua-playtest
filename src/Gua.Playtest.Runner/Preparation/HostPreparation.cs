@@ -67,6 +67,9 @@ public sealed class HostPreparation
             throw new ArgumentException("PreparationPolicyInvalid", nameof(policy));
         if (policy.AttachedDeviceId is { } id && (id == Guid.Empty || device is not null || policy.HostMode != HostMode.Attach || !policy.RequireBuildAttestation))
             throw new ArgumentException("AttestedDeviceAttachRequired", nameof(policy));
+        if (policy.RequiredFixtureId is { } fixture && (string.IsNullOrWhiteSpace(fixture) || fixture.Length > 128 ||
+            policy.Navigation is { } nav && fixture != nav.FixtureId))
+            throw new ArgumentException("PreparationFixtureInvalid", nameof(policy));
         foreach (var duration in new[] { policy.OperationTimeout, policy.RetryDelay, policy.ShutdownTimeout })
             if (duration <= TimeSpan.Zero || duration > TimeSpan.FromDays(1)) throw new ArgumentException("PreparationLimitInvalid", nameof(policy));
         if (policy.Navigation is { } navigation && (NavigationPreparationCheck.ValidatePolicy(navigation) != "Valid" ||
@@ -241,7 +244,7 @@ public sealed class HostPreparation
         var connected = connection!;
         var identity = await Step(PreparationStage.Identity, preparationDeadline, connected.IdentifyAsync, cancellationToken).ConfigureAwait(false);
         await ValidateIdentityAsync(identity, preparationDeadline, cancellationToken).ConfigureAwait(false);
-        if (policy.Navigation is not null && setup is null)
+        if ((policy.Navigation is not null || policy.RequiredFixtureId is not null) && setup is null)
             await FailAsync(PreparationStage.Setup, PreparationCode.SetupForbidden);
         if (setup is not null)
         {
@@ -260,14 +263,20 @@ public sealed class HostPreparation
                 setupDeadline = Min(setupDeadline, setupStartedAt + current.Timeout);
                 if (current.Operations.Length != operations.Length || current.Operations[index] != operations[index])
                     await FailAsync(PreparationStage.Setup, PreparationCode.SetupForbidden);
-                var receipt = await Step(PreparationStage.Setup, setupDeadline,
-                    token => setup.ExecuteOperationAsync(index, connected, token), cancellationToken).ConfigureAwait(false);
-                if (receipt != SetupReceipt.Confirmed)
-                    await FailAsync(PreparationStage.Setup, receipt == SetupReceipt.Failed ? PreparationCode.SetupFailed : PreparationCode.SetupUnconfirmed);
+                await Step(PreparationStage.Setup, setupDeadline, async token =>
+                {
+                    var receipt = await setup.ExecuteOperationAsync(index, connected, token).ConfigureAwait(false);
+                    if (receipt != SetupReceipt.Confirmed)
+                        throw new PreparationException(PreparationStage.Setup,
+                            receipt == SetupReceipt.Failed ? PreparationCode.SetupFailed : PreparationCode.SetupUnconfirmed);
+                    return true;
+                }, cancellationToken).ConfigureAwait(false);
             }
             // Approved scene/save setup can establish a new epoch. Verify it rather than assuming old identity survived.
+            var priorSource = identity.SourceId;
             identity = await Step(PreparationStage.Identity, preparationDeadline, connected.IdentifyAsync, cancellationToken).ConfigureAwait(false);
             await ValidateIdentityAsync(identity, preparationDeadline, cancellationToken).ConfigureAwait(false);
+            if (identity.SourceId != priorSource) await FailAsync(PreparationStage.Identity, PreparationCode.IdentityMismatch);
         }
         if (policy.PlayMode == PlayMode.Explore)
         {
@@ -452,15 +461,16 @@ public sealed class HostPreparation
             // blocking getter cannot prevent its original timer/cancellation from running.
             // A late worker may finish reading, but has no Run, cleanup or dispatch authority.
             if (!setup.IsAuthorized(policy.HostMode)) throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
-              if (policy.Navigation is { } navigation && setup.FixtureId != navigation.FixtureId)
-                  throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
+            if ((policy.RequiredFixtureId ?? policy.Navigation?.FixtureId) is { } fixture && setup.FixtureId != fixture)
+                throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
             var source = setup.OperationIds; var allowed = setup.AllowedOperationIds;
             var maximum = setup.MaximumOperations; var timeout = setup.Timeout;
             if (source is null || allowed is null || maximum is < 1 or > 1000 ||
                 timeout <= TimeSpan.Zero || timeout > TimeSpan.FromDays(1))
                 throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
             var count = source.Count;
-            if (count < 0 || count > maximum) throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
+            if (count < 0 || count > maximum || count == 0 && policy.RequiredFixtureId is not null)
+                throw new PreparationException(PreparationStage.Setup, PreparationCode.SetupForbidden);
             var operations = new string[count];
             for (var index = 0; index < count; index++)
             {

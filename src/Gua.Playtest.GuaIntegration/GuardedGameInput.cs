@@ -1,0 +1,224 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Gua.Core;
+using Gua.Testing;
+
+namespace Gua.Playtest.GuaIntegration;
+
+public enum GameInputVerb { Press, Hold, Release, PhysicalKey }
+
+public sealed record GuardedInputReceipt(string RunId, string ActionExecutionId, string ActionId, string Target,
+    [property: JsonConverter(typeof(JsonStringEnumConverter<GameInputVerb>))] GameInputVerb Operation,
+    GuaDispatchGuard Guard, GuaRemoteDispatchState State,
+    [property: JsonConverter(typeof(JsonStringEnumConverter<ActionAttemptStatus>))] ActionAttemptStatus Status,
+    [property: JsonConverter(typeof(JsonStringEnumConverter<ConfirmedActionStage>))] ConfirmedActionStage Stage,
+    string Reason, ulong? RequestId = null, bool? Succeeded = null,
+    int? GuaErrorCode = null, string? DispatchError = null) : IGuardedReceipt
+{
+    public bool DispatchBegan => Stage != ConfirmedActionStage.NotSent;
+    public JsonElement? Completion { get; init; }
+    public GuardedInputReceipt EndWait(bool cancelled) => Status == ActionAttemptStatus.Pending
+        ? this with { Status = cancelled ? ActionAttemptStatus.Aborted : ActionAttemptStatus.TimedOut, Reason = "completion-unconfirmed" }
+        : this;
+}
+
+/// <summary>One Run, one dedicated Gua owner, one outstanding operation. The caller owns
+/// the deadline and authorization. No general commands, self-confirmation or automatic retries.</summary>
+public sealed class GuardedGameInput : IDisposable
+{
+    public const string PhysicalKeyAction = "press_physical_key";
+    private readonly BridgeObservations observations;
+    private readonly GuaRemoteGuardedSession owner;
+    private readonly GuaDispatchGuard initial;
+    private readonly string runId;
+    private readonly int maximumAttempts, maxNodes, maxBytes;
+    private readonly HashSet<string> actions, keys;
+    private readonly HashSet<string> held = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, GuardedInputReceipt> history = new(StringComparer.Ordinal);
+    private readonly object gate = new();
+    private GuaRemoteDispatchAttempt? pending;
+    private string? active;
+    private bool stopped, disposed;
+    private volatile bool buildMismatch;
+    public bool BuildMismatchObserved => buildMismatch;
+
+    internal GuardedGameInput(BridgeObservations observations, GuaWebSocketContext context, GuaObservationProfile profile,
+        BridgeSessionIdentity identity, string runId, int maximumAttempts, IReadOnlyCollection<string> actions,
+        IReadOnlyCollection<string> keys, int maxNodes, int maxBytes)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(runId);
+        if (maximumAttempts <= 0) throw new ArgumentOutOfRangeException(nameof(maximumAttempts));
+        this.runId = runId;
+        this.maximumAttempts = maximumAttempts;
+        this.actions = new(actions, StringComparer.Ordinal);
+        this.keys = new(keys, StringComparer.Ordinal);
+        this.maxNodes = maxNodes;
+        this.maxBytes = maxBytes;
+        this.observations = observations;
+        initial = new(identity.SessionEpoch, profile, 0, identity.SourceId);
+        owner = context.CreateGuardedDispatchSession(identity.SourceId);
+    }
+
+    public string SourceId => initial.SourceId;
+    public ulong SessionEpoch => initial.SessionEpoch;
+    public IReadOnlyList<GuardedInputReceipt> Attempts { get { lock (gate) return history.Values.ToArray(); } }
+    /// <summary>Includes uncertain holds. Neither lease expiry nor disconnect certifies a release.</summary>
+    public IReadOnlyList<string> UnconfirmedReleases { get { lock (gate) return held.ToArray(); } }
+
+    public GuardedInputReceipt Send(string executionId, GameInputVerb verb, string target,
+        Action beforeDispatch, CancellationToken token = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(beforeDispatch);
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (history.TryGetValue(executionId, out var existing)) return existing;
+            if (history.Count >= maximumAttempts) throw new InvalidOperationException("InputAttemptLimit");
+            var raw = verb == GameInputVerb.PhysicalKey;
+            var receipt = new GuardedInputReceipt(runId, executionId, raw ? PhysicalKeyAction : target, target, verb,
+                initial, GuaRemoteDispatchState.Rejected, ActionAttemptStatus.Rejected, ConfirmedActionStage.NotSent, "input-unavailable");
+            history.Add(executionId, receipt);
+            if (stopped || active is not null || !Enum.IsDefined(verb) || target.Length is < 1 or > 127 ||
+                !(raw ? keys : actions).Contains(target) || !raw && (verb == GameInputVerb.Release) != held.Contains(target))
+                return receipt;
+
+            active = executionId;
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                var identity = observations.Identify();
+                if (identity.SourceId != SourceId || identity.SessionEpoch != SessionEpoch)
+                {
+                    stopped = true;
+                    return history[executionId] = receipt with { Reason = "identity-mismatch" };
+                }
+                if (!raw)
+                {
+                    if (Resolve(verb, target) is not { } guard) return receipt;
+                    history[executionId] = receipt = receipt with { Guard = guard };
+                }
+                var request = verb switch
+                {
+                    GameInputVerb.Press => new GuaRemoteGameInputRequest("press_game_input_action", target),
+                    GameInputVerb.Hold => new GuaRemoteGameInputRequest("set_game_input_action", target, Value: true, LeaseMs: 5000),
+                    GameInputVerb.Release => new GuaRemoteGameInputRequest("release_game_input_action", target),
+                    GameInputVerb.PhysicalKey => new GuaRemoteGameInputRequest(PhysicalKeyAction, target),
+                    _ => throw new ArgumentOutOfRangeException(nameof(verb))
+                };
+                var attempt = owner.SendGameInput(receipt.Guard, request, () =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    beforeDispatch();
+                    token.ThrowIfCancellationRequested();
+                    ObjectDisposedException.ThrowIf(disposed, this);
+                    history[executionId] = receipt = receipt with { Stage = ConfirmedActionStage.DispatchAttempted };
+                });
+                if (attempt.State == GuaRemoteDispatchState.Enqueued) pending = attempt;
+                return Retain(receipt, attempt);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                return history[executionId] = receipt with { Status = ActionAttemptStatus.Aborted, Reason = "cancelled" };
+            }
+            catch (InvalidDataException error) when (error.Message == "RuntimeBuildMismatch")
+            {
+                stopped = buildMismatch = true;
+                history[executionId] = receipt with { Reason = "build-mismatch" };
+                throw;
+            }
+            finally { if (pending is null) active = null; }
+        }
+    }
+
+    // Resolve on this owner's current profile-projected Action Map. The host checks
+    // the same epoch/profile/revision atomically. A missing future action is legal at startup.
+    private GuaDispatchGuard? Resolve(GameInputVerb verb, string target)
+    {
+        var json = owner.GetGameInputActionsJson();
+        if (Encoding.UTF8.GetByteCount(json) > maxBytes ||
+            !(GuaDistribution.ValidateJson("game-input-actions-v2.schema.json", json) ||
+              GuaDistribution.ValidateJson("game-input-actions.schema.json", json))) return null;
+        using var map = JsonDocument.Parse(json);
+        var root = map.RootElement;
+        var definitions = root.GetProperty("actions");
+        if (root.GetProperty("sessionEpoch").GetUInt64() != SessionEpoch || definitions.GetArrayLength() > maxNodes) return null;
+        var matches = definitions.EnumerateArray().Where(a => a.GetProperty("id").GetString() == target).Take(2).ToArray();
+        if (matches is not [var action] || !action.GetProperty("active").GetBoolean() ||
+            action.GetProperty("valueType").GetString() != "button" || action.GetProperty("requiresConfirmation").GetBoolean() ||
+            action.TryGetProperty("agentExposure", out var exposure) && exposure.GetString() == "private" ||
+            verb != GameInputVerb.Press && !action.GetProperty("holdable").GetBoolean()) return null;
+        return initial with { Revision = root.GetProperty("revision").GetUInt64() };
+    }
+
+    public GuardedInputReceipt Poll(string executionId)
+    {
+        lock (gate)
+        {
+            var receipt = history[executionId];
+            if (active != executionId || pending is null) return receipt;
+            var attempt = owner.Poll(pending);
+            if (attempt.State == GuaRemoteDispatchState.Enqueued) return receipt;
+            pending = null;
+            active = null;
+            return Retain(receipt, attempt);
+        }
+    }
+
+    private GuardedInputReceipt Retain(GuardedInputReceipt receipt, GuaRemoteDispatchAttempt attempt)
+    {
+        var succeeded = attempt.Completion?.GetProperty("succeeded").GetBoolean();
+        if (attempt.State == GuaRemoteDispatchState.Uncertain) stopped = true;
+        if (receipt.Operation == GameInputVerb.Hold && attempt.State != GuaRemoteDispatchState.Rejected && succeeded != false)
+            held.Add(receipt.Target);
+        if (receipt.Operation == GameInputVerb.Release && succeeded == true || receipt.Operation == GameInputVerb.Hold && succeeded == false)
+            held.Remove(receipt.Target);
+        var (status, reason) = attempt.State switch
+        {
+            GuaRemoteDispatchState.Completed => (succeeded == true ? ActionAttemptStatus.Succeeded : ActionAttemptStatus.Failed, "host-completed"),
+            GuaRemoteDispatchState.Rejected => (ActionAttemptStatus.Rejected, "host-rejected"),
+            GuaRemoteDispatchState.Enqueued => (ActionAttemptStatus.Pending, "enqueued"),
+            _ => (ActionAttemptStatus.Pending, "unconfirmed")
+        };
+        return history[receipt.ActionExecutionId] = receipt with
+        {
+            State = attempt.State, RequestId = attempt.RequestId, Status = status, Reason = reason, Succeeded = succeeded,
+            Stage = succeeded.HasValue ? ConfirmedActionStage.HostCompleted :
+                attempt.RequestId.HasValue ? ConfirmedActionStage.Enqueued : receipt.Stage,
+            GuaErrorCode = attempt.Completion?.GetProperty("errorCode").GetInt32(),
+            Completion = attempt.Completion is { } reply ? JsonSerializer.SerializeToElement(new
+            {
+                completed = reply.GetProperty("completed"), succeeded = reply.GetProperty("succeeded"),
+                requestId = reply.GetProperty("requestId"), sessionEpoch = reply.GetProperty("sessionEpoch"),
+                errorCode = reply.GetProperty("errorCode")
+            }) : null,
+            DispatchError = GuardedUiClick.SafeCode(attempt.Error)
+        };
+    }
+
+    public GuardedInputReceipt EndWait(string executionId, bool cancelled)
+    {
+        lock (gate)
+        {
+            var receipt = history[executionId];
+            if (receipt.Status != ActionAttemptStatus.Pending) return receipt;
+            pending = null;
+            active = null;
+            stopped = true;
+            return history[executionId] = receipt.EndWait(cancelled);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            if (disposed) return;
+            disposed = true;
+            foreach (var id in history.Keys.ToArray()) EndWait(id, true);
+            owner.Dispose();
+        }
+    }
+}

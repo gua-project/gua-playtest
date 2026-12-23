@@ -84,7 +84,7 @@ public static class CliApplication
         // Preserve the offline validation path when no explicit runtime was supplied.
         if (args.FirstOrDefault() == "replay" && args.Any(arg => arg is "--executable" or "--network-profile"))
             args[0] = "replay-run";
-        if (admission is not null && args.FirstOrDefault() is not ("observe-run" or "click-run" or "fixed-click-run" or "scripted-explore-run" or "replay-run"))
+        if (admission is not null && args.FirstOrDefault() is not ("observe-run" or "input-run" or "click-run" or "fixed-click-run" or "scripted-explore-run" or "replay-run"))
             return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "RuntimeCommandRequired", 2);
         if (args is ["--help"] or [])
         {
@@ -102,12 +102,14 @@ public static class CliApplication
             help += "\ngua-playtest cloud-auth forget --origin <https-origin> --project <id> (Windows)";
             help += "\ngua-playtest observe-run --scenario <file> --environment <file> --executable <game.exe> --executable-sha256 <hash> --working-directory <dir> --output-root <private-dir> --allow-root <root> (Windows, observation-only; see docs/observation-runtime.md)";
             help += "\ngua-playtest click-run (same launch options as observe-run) --target-id <explicit-ui-id> (one guarded UI click; see docs/single-ui-runtime.md)";
+            help += "\ngua-playtest input-run (same launch options) --press-action <button-id> ... or --press-key <code> ... (see docs/gua-bridge.md)";
+            help += "\nApproved fixture load on action commands requires --setup-click <fixture-id>=<ui-id> for launch or --attach-setup-click <fixture-id>=<ui-id> for authenticated attach.";
             help += "\ngua-playtest fixed-click-run (Windows Player launch options) --target-id <id> ... (ordered guarded clicks; see docs/guild-herb.md)";
             help += "\ngua-playtest scripted-explore-run (explicit Windows launch options) --target-id <ui-id> (Player-only scripted Planner/Explore; see docs/scripted-explore-runtime.md)";
             help += "\ngua-playtest plan create --managed-root <private-root> --allow-root <root> --scenario <file> (--from-run <directory> | --recording <file>) --timing <conditionSynchronized|recorded>";
             help += "\ngua-playtest plan accept --managed-root <private-root> --plan <managed-plan.json> --trial <id> --approve --approve-expectations";
             help += "\ngua-playtest replay-run --managed-root <private-root> --plan <managed-plan.json> --environment <file> (conditionSynchronized UI, explicit runtime, --allow-candidate before adoption, also replay with runtime options, see docs/replay-runtime.md)";
-            help += "\nobserve-run, click-run and replay-run accept --network-profile <local-json> for authenticated Windows/macOS LAN attach in place of executable/working-directory options.";
+            help += "\nobserve-run, click-run, input-run and replay-run accept --network-profile <local-json> for authenticated Windows/macOS LAN attach in place of executable/working-directory options.";
             await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "HelpShown", help }) : help);
             return 0;
         }
@@ -138,7 +140,7 @@ public static class CliApplication
         }
         if (args.FirstOrDefault() == "dashboard")
             return await DashboardCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
-        if (args.FirstOrDefault() == "observe-run")
+        if (args.FirstOrDefault() is "observe-run" or "input-run")
             return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics, attemptRunId: attemptRunId);
         if (args.FirstOrDefault() == "fixed-click-run")
             return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics, sequence: true, attemptRunId: attemptRunId);

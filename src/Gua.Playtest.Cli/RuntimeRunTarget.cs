@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.GuaIntegration;
 using Gua.Playtest.Runner.Artifacts;
@@ -121,11 +122,22 @@ internal sealed class RuntimeRunTarget : IDisposable
     internal static PersistenceRedactor CreateRedactor(string? secret) =>
         new(secret is null ? [] : [secret], ["password", "token", "authorization", "secretValue"]);
 
-    internal JsonElement Configuration(string hash, object limits, PersistenceRedactor redactor, ArtifactLimits artifactLimits, string? targetId = null)
-        => Launch is null
-            ? redactor.RedactDocument(JsonSerializer.SerializeToElement(new { driver = targetId is null ? "observation-only" : "single-ui-click",
-                clock = "real", hostMode = "attach", sourceEnvironmentCopySha256 = hash, device = Profile!.Device, limits, clickTargetId = targetId }), artifactLimits)
+    internal JsonElement Configuration(string hash, object limits, PersistenceRedactor redactor, ArtifactLimits artifactLimits,
+        string? targetId = null, ApprovedUiSetup? setup = null)
+    {
+        var document = Launch is null
+            ? JsonSerializer.SerializeToElement(new { driver = targetId is null ? "observation-only" : "single-ui-click",
+                clock = "real", sourceEnvironmentCopySha256 = hash, device = Profile!.Device, limits, clickTargetId = targetId })
             : ObservationRunCommand.EffectiveConfiguration(hash, limits, Launch, BuildSetting.Value, redactor, artifactLimits, targetId);
+        var effective = JsonNode.Parse(document.GetRawText())!.AsObject();
+        effective["hostMode"] = Mode == HostMode.Launch ? "launch" : "attach";
+        effective["strictStart"] = true;
+        effective["currentRestorable"] = false;
+        effective["manualInputExcluded"] = false;
+        effective["gameStateIsolated"] = false;
+        if (setup is not null) effective["setup"] = setup.Description();
+        return redactor.RedactDocument(JsonSerializer.SerializeToElement(effective), artifactLimits);
+    }
 
     private sealed class BoundConnector(RuntimeNetworkProfile profile, IPreparationConnector connector) : IAuthenticatedDeviceConnector
     {
