@@ -1,9 +1,7 @@
-using System.Text;
+using System.Reflection;
 using System.Text.Json;
 using Gua.Playtest.Core;
-using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.GuaIntegration;
-using Gua.Playtest.Runner;
 using Gua.Playtest.Runner.Artifacts;
 using Gua.Playtest.Runner.Execution;
 
@@ -12,6 +10,8 @@ namespace Gua.Playtest.Cli;
 public static class CliApplication
 {
     public const int MaxDocumentBytes = 1024 * 1024;
+    internal static string Version => typeof(CliApplication).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
     /// <summary>Result boundary for a trusted execution composition. Does not execute or certify a Run.</summary>
     public static Task<int> WriteRunResultAsync(RunOutcome outcome, PersistenceResult persistence,
         TextWriter output, TextWriter diagnostics, bool json)
@@ -88,7 +88,9 @@ public static class CliApplication
             return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "RuntimeCommandRequired", 2);
         if (args is ["--help"] or [])
         {
-            var help = "gua-playtest validate --allow-root <existing-directory> <json-or-yaml-file>\ngua-playtest validate --gua-schema <packaged-schema-name> <json-file>\ngua-playtest doctor --native\ngua-playtest plan create|accept (see docs/cli.md)\ngua-playtest report --allow-root <root> --trace <saved-trace-directory> [--output <new-html>]\ngua-playtest explore --allow-root <root> --scenario <file> --environment <file>\ngua-playtest replay --allow-root <root> --plan <file> --environment <file>\ngua-playtest dashboard --registry <file> --artifact-root <root> --allow-root <root> --port <1024..65535>\nUse --json for one final JSON document. Execution requires an approved runtime composition.";
+            var help = "gua-playtest validate [--diagnostics] --allow-root <existing-directory> <json-or-yaml-file>\ngua-playtest validate --gua-schema <packaged-schema-name> <json-file>\ngua-playtest doctor --native\ngua-playtest plan create|accept (see docs/cli.md)\ngua-playtest report --allow-root <root> --trace <saved-trace-directory> [--output <new-html>]\ngua-playtest explore --allow-root <root> --scenario <file> --environment <file>\ngua-playtest replay --allow-root <root> --plan <file> --environment <file>\ngua-playtest dashboard --registry <file> --artifact-root <root> --allow-root <root> --port <1024..65535>\nUse --json for one final JSON document. Execution requires an approved runtime composition.";
+            help += "\ngua-playtest explain <diagnostic-code>";
+            help += "\ngua-playtest schema export --output <local-directory>";
             help += "\ngua-playtest runtime-network store-key|observe --profile <local-json>";
             help += "\ngua-playtest device add|update <name> --ios (macOS interactive terminal)";
             help += "\ngua-playtest observe-run --device <name> --scenario <file>";
@@ -111,6 +113,10 @@ public static class CliApplication
             await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "HelpShown", help }) : help);
             return 0;
         }
+        if (args.FirstOrDefault() is "validate" or "explain")
+            return await ValidationCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
+        if (args.FirstOrDefault() == "schema")
+            return await SchemaCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "runtime-network")
             return await RuntimeNetworkCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "device")
@@ -133,7 +139,7 @@ public static class CliApplication
             return await CloudCredentialCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args is ["--version"])
         {
-            await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "VersionShown", version = "0.1.0-dev", guaVersion = PackageCompatibility.PackageVersion }) : $"0.1.0-dev (Gua packages {PackageCompatibility.PackageVersion})");
+            await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "VersionShown", version = Version, guaVersion = PackageCompatibility.PackageVersion }) : $"{Version} (Gua packages {PackageCompatibility.PackageVersion})");
             return 0;
         }
         if (args.FirstOrDefault() == "dashboard")
@@ -163,68 +169,7 @@ public static class CliApplication
             { result = new(ValidationStatus.Interrupted, "doctor-interrupted"); }
             catch (Exception) { result = new(ValidationStatus.Unavailable, "native-package-unavailable-or-incompatible"); }
         }
-        else if (args is ["validate", "--allow-root", var root, var contractFile])
-        {
-            try
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var authorized = StaticPathAuthority.File(contractFile, [root], "InvalidAllowedRoots");
-                result = await new ValidationRunner(new ContractValidatorAdapter(StaticPathAuthority.Validator([root]))).ValidateAsync(authorized, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            { result = new(ValidationStatus.Interrupted, "validation-interrupted"); }
-            catch (Exception)
-            { result = new(ValidationStatus.Invalid, "InvalidAllowedRoots"); }
-        }
-        else if (args is ["validate", "--gua-schema", var schema, var file])
-        {
-            try
-            {
-                // Read at most the limit + 1, including files that grow while being read.
-                await using var stream = File.OpenRead(StaticPathAuthority.ExplicitLocalFile(file));
-                var bytes = new byte[MaxDocumentBytes + 1];
-                var count = 0;
-                while (count < bytes.Length)
-                {
-                    var read = await stream.ReadAsync(bytes.AsMemory(count), cancellationToken);
-                    if (read == 0) break;
-                    count += read;
-                }
-                result = count > MaxDocumentBytes
-                    ? new(ValidationStatus.Invalid, "document-too-large")
-                    : await new ValidationRunner(new PackagedSchemaValidator(schema)).ValidateAsync(
-                        new UTF8Encoding(false, true).GetString(bytes, 0, count).TrimStart('\uFEFF'), cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            { result = new(ValidationStatus.Interrupted, "validation-interrupted"); }
-            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
-            { result = new(ValidationStatus.Invalid, "document-unreadable"); }
-        }
-        else result = new(ValidationStatus.Unavailable, args.FirstOrDefault() == "validate" ? "explicit-validation-arguments-required" : "unsupported-command");
-        if (result.Pointer is { } pointer)
-        {
-            var message = result.Code switch
-            {
-                "DisplayNameInvalid" => "Use 1 to 128 characters on one line, with non-whitespace text and no control characters.",
-                "DescriptionInvalid" => "Use 1 to 4096 characters with non-whitespace text. Only LF line breaks are allowed.",
-                "CheckpointArrayRequired" => "Provide an array of checkpoints or omit the field.",
-                "CheckpointObjectRequired" => "Each checkpoint must be an object.",
-                "CheckpointLimitExceeded" => "Specify at most 100 checkpoints.",
-                "CheckpointIdInvalid" => "Use 1 to 128 ASCII letters, digits, dots, hyphens or underscores. Start with a letter or digit.",
-                "DuplicateCheckpointId" => "Use a unique checkpoint ID within the Scenario.",
-                "CheckpointBooleanRequired" => "Use true or false, without quotes.",
-                "CheckpointFieldUnknown" => "Use only id, name, description, condition, exposeToPlanner and useForStagnation.",
-                "UnicodeInvalid" => "Use valid Unicode text.",
-                "TypeMismatch" => "Match the checkpoint operator and expected value to the declared read type.",
-                "IntegerRange" => "Use an exact integer in the allowed range.",
-                "SelectorDistanceInvalid" => "Use a finite, nonnegative maximum distance in the object selector.",
-                "RegexInvalid" => "Use a valid regular expression.",
-                _ => "Use a valid checkpoint condition with the same syntax as goal.success."
-            };
-            if (!json) await diagnostics.WriteLineAsync($"{pointer} {message}");
-            return await CommandOutput.WriteAsync(output, diagnostics, json, result.Status.ToString(), result.Code,
-                result.ExitCode, new { pointer, message });
-        }
+        else result = new(ValidationStatus.Unavailable, "unsupported-command");
         return await CommandOutput.WriteAsync(output, diagnostics, json, result.Status.ToString(), result.Code,
             result.Status == ValidationStatus.Interrupted ? 4 : result.ExitCode);
     }

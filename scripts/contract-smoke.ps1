@@ -33,6 +33,11 @@ try {
         if ($exit -ne $expectedExit -or $response.code -ne $case.expected) { throw "Contract mismatch: $($case.file)" }
         $checks += [pscustomobject]@{ file=$case.file; expected=$case.expected; actual=$response.code; exit=$exit }
     }
+    $bundle = Join-Path $stage 'editor'
+    $manifest = & dotnet $dll schema export --json --output $bundle | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $manifest.code -ne 'SchemasExported') { throw 'Native-free schema export failed' }
+    $report = & dotnet $dll validate --json --diagnostics --allow-root $bundle (Join-Path $bundle 'examples/typo.scenario.yaml') | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 2 -or $report.code -ne 'SchemaInvalid' -or $report.details.diagnostics.Count -ne 3) { throw 'Native-free diagnostics failed' }
     $lines = & dotnet $dll doctor --json --native
     if ($LASTEXITCODE -ne 2 -or (($lines -join "`n") | ConvertFrom-Json).code -ne 'native-package-unavailable-or-incompatible') { throw 'Missing-native control did not fail' }
 } finally { Set-Location $previous }
@@ -41,6 +46,7 @@ try {
     sdk = (& dotnet --version)
     guaVersion = '1.4.1'
     nativeFilesRemoved = $native.Count
+    authoring = @{ export=$manifest.code; diagnosticVersion=$report.details.version; errors=$report.details.diagnostics.Count }
     tests = $checks
     scope = 'Actual published CLI with Gua native payload removed; static forms/paths only. No host, engine, Planner or Goal scoring.'
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $stage 'evidence.json') -Encoding utf8NoBOM

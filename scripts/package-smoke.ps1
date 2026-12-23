@@ -192,7 +192,37 @@ Write-Output 'build tool diagnostic'
         throw 'QA product or output isolation mismatch'
     }
 }
+function Assert-PackagedAuthoring([string]$Command, [string]$Label) {
+    $bundle = Join-Path $stage ('authoring-' + $Label)
+    $export = @('schema', 'export', '--output', $bundle)
+    $manifest = Assert-Cli $Command $export 0 'SchemasExported' -PassThru
+    if ($manifest.cliVersion -ne '0.1.0-dev' -or $manifest.schemaVersion -ne 1 -or
+        $manifest.guaSchemaVersion -ne '1.1.1' -or
+        (Get-FileHash -LiteralPath (Join-Path $bundle 'Gua.LICENSE')).Hash -ne
+        (Get-FileHash -LiteralPath (Join-Path $root 'docs/schemas/gua-1.1.1/LICENSE')).Hash) { throw 'Schema release or notice mismatch' }
+    foreach ($name in @('scenario.schema.json','environment.schema.json','replay-plan.schema.json','playtest.code-workspace') + $manifest.schemas) {
+        if (!(Test-Path -LiteralPath (Join-Path $bundle $name) -PathType Leaf)) { throw "Missing editor resource: $name" }
+    }
+    Assert-Cli $Command $export 0 'SchemasExported'
+    $examples = Join-Path $bundle 'examples'
+    Assert-Cli $Command @('validate','--allow-root',$examples,(Join-Path $examples 'plan.json')) 0 'Valid'
+    foreach ($ext in @('json','yaml')) {
+        $example = Join-Path $examples ('typo.scenario.' + $ext)
+        $report = Assert-Cli $Command @('validate','--diagnostics','--allow-root',$examples,$example) 2 'SchemaInvalid' -PassThru
+        $choice = @($report.diagnostics | Where-Object pointer -EQ '/goal/success/operator')
+        if ($report.version -ne 1 -or $report.truncated -or $report.diagnostics.Count -ne 3 -or
+            $choice.Count -ne 1 -or $choice[0].start.line -lt 1 -or 'exists' -notin $choice[0].suggestions) {
+            throw "Bad packaged diagnostics: $ext"
+        }
+    }
+    Assert-Cli $Command @('explain', 'InvalidChoice') 0 'DiagnosticExplained'
+    $edited = Join-Path $bundle 'scenario.schema.json'
+    Set-Content -LiteralPath $edited -Value 'local edit' -NoNewline
+    Assert-Cli $Command $export 2 'SchemaOutputConflict'
+    if ((Get-Content -LiteralPath $edited -Raw) -cne 'local edit') { throw 'Regeneration overwrote a local edit' }
+}
 function Assert-OfflineCommands([string]$Command, [string]$Label) {
+    Assert-PackagedAuthoring $Command $Label
     Assert-Cli $Command @('cloud-auth', 'store') 2 'CloudAuthArgumentsInvalid'
     Assert-QaBuild $Command $Label
     Assert-Cli $Command @('source-prepare') 2 'InvalidSourceArguments'
