@@ -78,6 +78,7 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
     }
 
     private PreparationEvent? preparation;
+    private bool actionWaitsClosed;
     internal GuardedUiReceipt? SetupResult { get; private set; }
     // The transport receipt is immutable. Close the wait in a different event,
     // preserving both the original response and the latest confirmed stage.
@@ -86,6 +87,7 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
     {
         lock (gate)
         {
+            actionWaitsClosed = true;
             bool aborted = !snapshot.Events.Any(e => e.Reason is RunReason.WaitExpired or RunReason.MaxDuration or RunReason.PreparationTimeout)
                 && snapshot.Primary.Cause.Reason is not (RunReason.PreparationTimeout or RunReason.MaxDuration or RunReason.WaitExpired);
             void RecordEnd<T>(T receipt)
@@ -111,7 +113,7 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
     {
         lock (gate)
         {
-            if (primary is not null || completionAttempted) return;
+            if (actionWaitsClosed || primary is not null || completionAttempted) return;
             SetupResult = receipt with { RunId = RunId };
             try
             {
