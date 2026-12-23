@@ -100,13 +100,16 @@ public sealed class BridgeObservations : IDisposable
             var before = ParseTransport(ObservationCallDiagnostics.Call("observe-snapshot", context.GetObserveSnapshotJson)).GetProperty("document");
             var tree = ParseTree(ObservationCallDiagnostics.Call("ui-tree", context.GetUiTreeJson), "ui-tree.schema.json");
             var after = ParseTransport(ObservationCallDiagnostics.Call("observe-snapshot", context.GetObserveSnapshotJson)).GetProperty("document");
+            // Both Observe samples identify the session even when the UI tree
+            // omits its optional epoch. A supplied tree epoch must agree.
+            var epoch = after.GetProperty("sessionEpoch").GetUInt64();
             if (before.GetProperty("sourceId").GetString() != after.GetProperty("sourceId").GetString() ||
-                before.GetProperty("sessionEpoch").GetUInt64() != after.GetProperty("sessionEpoch").GetUInt64() ||
-                !tree.TryGetProperty("sessionEpoch", out var epoch) || epoch.GetUInt64() != after.GetProperty("sessionEpoch").GetUInt64() ||
+                before.GetProperty("sessionEpoch").GetUInt64() != epoch ||
+                tree.TryGetProperty("sessionEpoch", out var treeEpoch) && treeEpoch.GetUInt64() != epoch ||
                 tree.GetProperty("frameSequence").GetUInt64() < before.GetProperty("uiFrame").GetUInt64() ||
                 tree.GetProperty("frameSequence").GetUInt64() > after.GetProperty("uiFrame").GetUInt64())
                 throw new InvalidOperationException("UiSnapshotIdentityChanged");
-            var identity = new UiSnapshotIdentity(after.GetProperty("sourceId").GetString()!, epoch.GetUInt64(),
+            var identity = new UiSnapshotIdentity(after.GetProperty("sourceId").GetString()!, epoch,
                 profile.ToString(), tree.GetProperty("revision").GetUInt64(), tree.GetProperty("frameSequence").GetUInt64());
             var nodes = tree.GetProperty("nodes").EnumerateArray().ToLookup(node => node.GetProperty("id").GetString()!, StringComparer.Ordinal);
             var budget = new ObservationBudget(maxNodes, maxBytes);

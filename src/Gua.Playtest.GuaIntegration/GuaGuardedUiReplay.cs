@@ -101,7 +101,8 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             if (nodes.GetArrayLength() > policy.MaxNodes ||
                 nodes.EnumerateArray().Select(n => n.GetProperty("id").GetString()).Distinct(StringComparer.Ordinal).Count() != nodes.GetArrayLength() ||
                 before.SessionEpoch != after.SessionEpoch || before.Revision != after.Revision ||
-                tree.GetProperty("revision").GetUInt64() != after.Revision || tree.GetProperty("sessionEpoch").GetUInt64() != after.SessionEpoch)
+                tree.GetProperty("revision").GetUInt64() != after.Revision ||
+                tree.TryGetProperty("sessionEpoch", out var epoch) && epoch.GetUInt64() != after.SessionEpoch)
                 throw new InvalidDataException("ReplayTreeChanged");
             // Of the wait fields, only value permits several scalar types in
             // the UI schema. Gua 1.4.1 would stringify a number or boolean.

@@ -153,7 +153,7 @@ public sealed class GuaUiReplay : IReplayPlayback
                     using var document = JsonDocument.Parse(treeJson);
                     var tree = document.RootElement;
                     if (tree.GetProperty("revision").GetUInt64() != before.Revision ||
-                        tree.GetProperty("sessionEpoch").GetUInt64() != before.SessionEpoch ||
+                        tree.TryGetProperty("sessionEpoch", out var epoch) && epoch.GetUInt64() != before.SessionEpoch ||
                         !BridgeSelectors.UiMatchesTree(selector, tree, [id])) throw new InvalidOperationException("ReplayQueryChanged");
                 }
                 var after = context.GetContextStatus();

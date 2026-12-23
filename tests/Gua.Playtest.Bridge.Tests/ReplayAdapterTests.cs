@@ -6,6 +6,7 @@ using Gua.Testing;
 using Gua.Playtest.Core;
 using Gua.Playtest.GuaIntegration;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Gua.Testing.Recording;
 using Xunit;
 
@@ -56,6 +57,76 @@ public sealed class ReplayAdapterTests
     }
     private GuaUiReplay Playback(IGuaContext context) => new(context, () => new Lease(lifecycle),
         (_, _) => ReplayCheck.Approved, TimeSpan.FromMilliseconds(5));
+
+    [Theory]
+    [InlineData("guarded", false)]
+    [InlineData("guarded", true)]
+    [InlineData("lease", false)]
+    [InlineData("lease", true)]
+    [InlineData("snapshot", false)]
+    [InlineData("snapshot", true)]
+    public async Task OptionalUiEpochUsesBracketedIdentityAndRejectsMismatch(string lane, bool mismatch)
+    {
+        using var host = new GuaRuntime(); Ui(host, "buy");
+        var reads = 0;
+        await using var proxy = new GuardedReplyProxy(Start(host), _ => false, (type, reply) =>
+        {
+            if (type != "get_ui_tree") return reply;
+            var root = JsonNode.Parse(reply)!;
+            var tree = root["result"]!.AsObject();
+            if (mismatch) tree["sessionEpoch"] = tree["sessionEpoch"]!.GetValue<ulong>() + 1;
+            else Assert.True(tree.Remove("sessionEpoch"));
+            Assert.True(GuaDistribution.ValidateJson("ui-tree.schema.json", tree.ToJsonString()));
+            reads++;
+            return System.Text.Encoding.UTF8.GetBytes(root.ToJsonString());
+        });
+        using var reader = lane == "lease" ? null :
+            new BridgeObservations(proxy.Endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        var visible = JsonNode.Parse("""
+            {"target":{"source":"ui","selector":{"id":{"value":"buy"}}},"region":"standard","field":"visible","valueType":{"type":"bool"}}
+            """)!.AsObject();
+        if (lane == "snapshot")
+        {
+            var identity = reader!.Identify();
+            if (mismatch)
+                Assert.Equal("UiSnapshotIdentityChanged", Assert.Throws<InvalidOperationException>(() => reader.ReadUiSnapshot([visible])).Message);
+            else
+            {
+                var snapshot = reader.ReadUiSnapshot([visible]);
+                Assert.Equal(identity.SessionEpoch, snapshot.Identity.SessionEpoch);
+                Assert.True(Assert.Single(snapshot.Collections[0].Reads).Value!.Value.GetProperty("value").GetBoolean());
+            }
+            Assert.Equal(1, reads);
+            return;
+        }
+        using var click = reader?.CreateGuardedUiClick();
+        using var context = lane == "lease" ? new GuaWebSocketContext(proxy.Endpoint) : null;
+        IReplayPlayback replay = context is not null ? Playback(context) : new GuaGuardedUiReplay(
+            new(["click"], [visible], 100, 65536), () => click!, _ => throw new InvalidOperationException("UnexpectedSuffix"),
+            () => { }, _ => { }, (_, _) => { }, TimeSpan.FromMilliseconds(5));
+        var batch = Batch(wait: "visible:buy") with { Timeout = TimeSpan.FromSeconds(5) };
+        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        var calls = new Calls(() =>
+        {
+            Assert.True(host.TryConsumeAction(GuaActionType.Click, "buy", out var request));
+            host.EmitActionResult(request, true);
+        });
+        if (mismatch)
+        {
+            var error = await Record.ExceptionAsync(() => replay.PlayAsync(batch, calls, default).AsTask());
+            Assert.Equal(lane == "guarded" ? "ReplayTreeChanged" : "ReplayQueryChanged", error?.Message);
+            Assert.Equal(0, calls.Sends);
+        }
+        else
+        {
+            var result = await replay.PlayAsync(batch, calls, default);
+            Assert.Equal(ReplayReceiptStatus.Succeeded, result.Status);
+            Assert.Equal(1, result.CompletedSteps);
+            Assert.Equal(1, calls.Sends);
+        }
+        Assert.True(reads > 0);
+        Assert.False(host.TryConsumeAction(GuaActionType.Click, "buy", out _));
+    }
 
     [Fact]
     public void BothUiAdaptersValidateDerivedSelectorsBeforeAdmission()
