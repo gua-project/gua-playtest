@@ -11,6 +11,9 @@ using Xunit;
 
 namespace Gua.Playtest.Bridge.Tests;
 
+// Keep unrelated native traffic out of the recorder's timed WebSocket preflight.
+// The held replies and concurrent release/freeze checks still race within each test.
+[Collection("UI snapshot native")]
 public sealed class GuardedClickRecordingTests
 {
     private static string Start(GuaRuntime host)
