@@ -78,6 +78,21 @@ public sealed class ValidationDiagnosticsTests : IDisposable
     }
 
     [Fact]
+    public async Task SingleCarriageReturnsHaveTheSameLocationsInBothFormats()
+    {
+        const string text = "{\r\"kind\":\"scenario\",\r\"schemaVersion\":3\r}";
+        foreach (var format in new[] { "json", "yaml" })
+        {
+            var version = Assert.Single((await Check(text, format)).Diagnostics, d => d.Pointer == "/schemaVersion");
+            Assert.Equal(new SourcePosition(3, 17), version.Start);
+            Assert.Equal(new SourcePosition(3, 18), version.End);
+        }
+        var syntax = Assert.Single((await Check(text.Replace('3', '!'), code: "MalformedDocument")).Diagnostics);
+        Assert.Equal(new SourcePosition(3, 17), syntax.Start);
+        Assert.Equal(syntax.Start, syntax.End);
+    }
+
+    [Fact]
     public async Task YamlCollectionsEndAfterTheirDelimiterAndNeverPastTheFile()
     {
         const string input = "kind: scenario\r\ngoal: {}\r\nname: [日本😺]";
@@ -252,6 +267,55 @@ public sealed class ValidationDiagnosticsTests : IDisposable
         var details = await Check(input, code: "IntegerRange");
         Assert.Equal(["/actionDefinitions/revision", "/actionDefinitions/actions/0/valueSchema/minLength",
             "/actionDefinitions/actions/0/valueSchema/maxLength"], details.Diagnostics.Select(d => d.Pointer));
+    }
+
+    [Fact]
+    public async Task NumericValuesReportUnknownFieldsAtKeysWithoutBlamingValidNumbers()
+    {
+        var doc = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("scenario.json")))!;
+        var assertion = doc["goal"]!["success"]!;
+        assertion["read"]!["field"] = "state.caretPosition";
+        assertion["read"]!["valueType"]!["type"] = "integer";
+        assertion["expected"] = JsonNode.Parse("""{"type":"integer","value":1}""");
+        Assert.Empty((await Check(doc.ToJsonString(), code: "Valid")).Diagnostics);
+        foreach (var format in new[] { "json", "yaml" })
+        {
+            assertion["expected"] = JsonNode.Parse("""{"type":"integer","value":1,"PRIVATEKEY":"PRIVATE","elementType":"number"}""");
+            var text = doc.ToJsonString();
+            var report = await Check(text, format);
+            Assert.All(report.Diagnostics, d =>
+            {
+                Assert.Equal("UnknownProperty", d.Code);
+                Assert.Equal("/goal/success/expected", d.Pointer);
+            });
+            Assert.Collection(report.Diagnostics,
+                d => AssertBounds(d, 1, text, "\"PRIVATEKEY\""),
+                d => AssertBounds(d, 1, text, "\"elementType\""));
+        }
+        assertion["expected"] = JsonNode.Parse("""{"type":"list","elementType":"number","value":[1e308],"PRIVATEKEY":"PRIVATE"}""");
+        var list = Assert.Single((await Check(doc.ToJsonString())).Diagnostics);
+        Assert.Equal("UnknownProperty", list.Code);
+        Assert.Equal("/goal/success/expected", list.Pointer);
+    }
+
+    [Fact]
+    public async Task PlannerInputReportsIndependentReadsWithNoSecretValues()
+    {
+        var input = await ExchangeContractsTests.PlannerInput();
+        var reads = input["observation"]!["reads"]!.AsArray();
+        reads.Add(reads[0]!.DeepClone());
+        Assert.Empty((await Check(input.ToJsonString(), code: "Valid")).Diagnostics);
+        reads[0]!["value"] = JsonNode.Parse("""{"type":"string","value":"PRIVATE"}""");
+        reads[1]!["status"] = "stale";
+        var details = await Check(input.ToJsonString(), code: "TypeMismatch");
+        Assert.Collection(details.Diagnostics,
+            d => { Assert.Equal("TypeMismatch", d.Code); Assert.Equal("/observation/reads/0/value/type", d.Pointer); },
+            d => { Assert.Equal("ObservationShapeInvalid", d.Code); Assert.Equal("/observation/reads/1/status", d.Pointer); });
+        Assert.All(details.Diagnostics, d => Assert.NotNull(d.Start));
+        input["basedOnObservationId"] = "PRIVATE";
+        var mismatch = await Check(input.ToJsonString(), code: "IdentityMismatch");
+        Assert.Equal("/basedOnObservationId", mismatch.Diagnostics[0].Pointer);
+        Assert.Equal(3, mismatch.Diagnostics.Count);
     }
 
     [Fact]

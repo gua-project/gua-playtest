@@ -5,14 +5,19 @@ using Json.Schema;
 namespace Gua.Playtest.Core.Contracts;
 
 /// <summary>Project failed evaluations, never evaluator error text or instance values.</summary>
-internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector diagnostics)
+internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector diagnostics, JsonNode? sourceNode)
 {
+    // Normalized numeric Values are evaluated as standalone schema instances.
+    // Keep evaluation relative to that copy and locations relative to the file.
+    private readonly JsonPointer? prefix = sourceNode is null ? null : JsonPointer.Parse(DiagnosticCollector.Pointer(sourceNode));
+    private JsonPointer Location(EvaluationResults result) => prefix?.Combine(result.InstanceLocation) ?? result.InstanceLocation;
+
     internal void Visit(EvaluationResults result) => Visit(result, ContractSchemas.At(result.SchemaLocation));
 
     private void Visit(EvaluationResults result, JsonNode? definition)
     {
         if (result.IsValid) return;
-        var at = result.InstanceLocation;
+        var at = Location(result);
         // The child of an additionalProperties keyword is an arbitrary user key.
         // Stop even for an open dictionary whose values have a schema.
         if (result.EvaluationPath is [.., "additionalProperties"] && at.Count > 0)
@@ -28,7 +33,7 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
         }
         if (result.HasErrors)
         {
-            if (definition is not JsonObject schema || !at.TryEvaluate(document, out var value))
+            if (definition is not JsonObject schema || !result.InstanceLocation.TryEvaluate(document, out var value))
             {
                 diagnostics.Add("SchemaInvalid", at.ToString());
                 return;
@@ -97,7 +102,7 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
 
     private void VisitChoice(EvaluationResults result, JsonObject schema, JsonNode? value)
     {
-        var at = result.InstanceLocation;
+        var at = Location(result);
         // Report only the selected branch. A missing/invalid discriminator is a
         // single repair, not all the errors from every unrelated alternative.
         if (schema["oneOf"] is JsonArray alternatives && value is JsonObject map)

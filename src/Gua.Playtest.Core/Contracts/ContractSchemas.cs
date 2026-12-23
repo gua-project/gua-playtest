@@ -64,9 +64,10 @@ public static partial class ContractSchemas
         diagnostics?.ThrowIfInvalid();
     }
 
-    internal static void Validate(string schemaName, JsonNode document, DiagnosticCollector? diagnostics = null)
+    internal static void Validate(string schemaName, JsonNode document, DiagnosticCollector? diagnostics = null,
+        JsonNode? sourceNode = null)
     {
-        lock (EvaluationGate) Evaluate(Schemas[schemaName], document, diagnostics);
+        lock (EvaluationGate) Evaluate(Schemas[schemaName], document, diagnostics, sourceNode);
     }
 
     internal static void ValidateCondition(JsonObject condition)
@@ -78,7 +79,8 @@ public static partial class ContractSchemas
         }
     }
 
-    private static void Evaluate(JsonSchema root, JsonNode document, DiagnosticCollector? diagnostics = null)
+    private static void Evaluate(JsonSchema root, JsonNode document, DiagnosticCollector? diagnostics = null,
+        JsonNode? sourceNode = null)
     {
         var options = new EvaluationOptions { RequireFormatValidation = true };
         options.SchemaRegistry.Fetch = _ => throw new ContractException("SchemaReferenceMissing");
@@ -89,7 +91,7 @@ public static partial class ContractSchemas
         {
             diagnostics.Remember(failure);
             options.OutputFormat = OutputFormat.Hierarchical;
-            new SchemaDiagnostics(document, diagnostics).Visit(root.Evaluate(document, options));
+            new SchemaDiagnostics(document, diagnostics, sourceNode).Visit(root.Evaluate(document, options));
         }
         throw failure;
     }

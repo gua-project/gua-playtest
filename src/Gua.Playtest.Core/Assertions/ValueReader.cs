@@ -21,7 +21,9 @@ internal static class ValueReader
 {
     internal static bool IsValueException(Exception ex) => ex is ContractException or JsonException or InvalidOperationException or FormatException or OverflowException or ArgumentException;
 
-    public static AssertionValue Read(JsonObject node, EnumCatalogSnapshot? catalog)
+    public static AssertionValue Read(JsonObject node, EnumCatalogSnapshot? catalog) => Read(node, catalog, null);
+
+    private static AssertionValue Read(JsonObject node, EnumCatalogSnapshot? catalog, DiagnosticCollector? diagnostics)
     {
         var type = ValueTypeIdentity.Read(node);
         if (type.Kind == "enum" || (type.IsCollection && type.ElementKind == "enum"))
@@ -36,7 +38,7 @@ internal static class ValueReader
             : [Scalar(node["value"]!, type.Kind, type.EnumType, catalog)];
         var value = new AssertionValue(type, items);
         if (type.Kind == "set" && items.Distinct().Count() != items.Length) throw new ContractException("SetDuplicate");
-        ContractSchemas.Validate("value-v1.schema.json", SchemaValue(node, value));
+        ContractSchemas.Validate("value-v1.schema.json", SchemaValue(node, value), diagnostics, node);
         return value;
     }
 
@@ -127,11 +129,15 @@ internal static class ValueReader
             {
                 try
                 {
-                    var value = Read(map, null);
+                    var value = Read(map, null, diagnostics);
                     map["value"] = SchemaValue(map, value)["value"]!.DeepClone();
                 }
                 catch (ContractException error) when (diagnostics is not null)
-                { diagnostics.Capture(error, map["value"] ?? map); }
+                {
+                    // The schema evaluator has already located structural errors
+                    // (e.g. unknown fields) on the original typed Value.
+                    if (error.Code != "SchemaInvalid") diagnostics.Capture(error, map["value"] ?? map);
+                }
             }
         }
 

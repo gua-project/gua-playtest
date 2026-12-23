@@ -34,10 +34,17 @@ internal static class ContractSemantics
             else if (node is JsonArray list) foreach (var child in list) if (child is not null) Walk(child);
         }
 
-        void Read(JsonNode read)
+        bool Read(JsonNode read)
         {
-            try { CheckRead(read.AsObject()); }
-            catch (ContractException error) when (diagnostics is not null) { Report(error, read); }
+            try { CheckRead(read.AsObject()); return true; }
+            catch (ContractException error) when (diagnostics is not null) { Report(error, read); return false; }
+        }
+
+        void Reject(string code, JsonNode location)
+        {
+            var error = new ContractException(code);
+            if (diagnostics is null) throw error;
+            diagnostics.Capture(error, location);
         }
 
         foreach (var field in new[] { "setup", "initial" }) if (document[field] is { } condition) Walk(condition);
@@ -52,10 +59,7 @@ internal static class ContractSemantics
                 if (!Uri.TryCreate(Text(document["connection"]!, "endpoint"), UriKind.Absolute, out var endpoint)
                     || endpoint.Scheme is not ("ws" or "wss") || string.IsNullOrEmpty(endpoint.Host)
                     || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0)
-                {
-                    if (diagnostics is null) throw new ContractException("EndpointInvalid");
-                    Report(new("EndpointInvalid"), document["connection"]!["endpoint"]!);
-                }
+                    Reject("EndpointInvalid", document["connection"]!["endpoint"]!);
                 if (document["navigation"] is { } navigation)
                 {
                     var p = System.Text.Json.JsonSerializer.Deserialize<NavigationProfile>(navigation, ContractJson.Options)!;
@@ -76,19 +80,37 @@ internal static class ContractSemantics
                 catch (ContractException error) when (diagnostics is not null) { Report(error, decision); }
                 break;
             case "plannerInput":
-                if (Text(document, "basedOnObservationId") != Text(document["observation"]!, "observationId")) throw new ContractException("IdentityMismatch");
+                var observation = document["observation"]!;
+                if (Text(document, "basedOnObservationId") != Text(observation, "observationId"))
+                    Reject("IdentityMismatch", document["basedOnObservationId"]!);
                 var sourceNames = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var source in document["observation"]!["sources"]!.AsArray())
-                    if (!sourceNames.Add(Text(source!, "source"))) throw new ContractException("ObservationShapeInvalid");
-                foreach (var read in document["observation"]!["reads"]!.AsArray())
+                foreach (var source in observation["sources"]!.AsArray())
+                    if (!sourceNames.Add(Text(source!, "source"))) Reject("ObservationShapeInvalid", source!["source"]!);
+                foreach (var entry in observation["reads"]!.AsArray())
                 {
-                    CheckRead(read!["read"]!.AsObject());
-                    if (!sourceNames.Contains(Text(read["read"]!["target"]!, "source"))) throw new ContractException("ObservationShapeInvalid");
-                    if ((Text(read!, "status") == "available") != (read!["value"] is not null)) throw new ContractException("ObservationShapeInvalid");
-                    if (document["observation"]!["complete"]!.GetValue<bool>() && Text(read!, "status") is "omitted" or "truncated" or "stale" or "gap") throw new ContractException("ObservationShapeInvalid");
-                    if (read["value"] is { } value)
+                    // Stop within the failing read, then check the next independent entry.
+                    var read = entry!["read"]!;
+                    if (!Read(read)) continue;
+                    var target = read["target"]!;
+                    if (!sourceNames.Contains(Text(target, "source")))
+                    {
+                        Reject("ObservationShapeInvalid", target["source"]!);
+                        continue;
+                    }
+                    var status = Text(entry, "status");
+                    if ((status == "available") != (entry["value"] is not null) ||
+                        (observation["complete"]!.GetValue<bool>() && status is "omitted" or "truncated" or "stale" or "gap"))
+                    {
+                        Reject("ObservationShapeInvalid", entry["status"]!);
+                        continue;
+                    }
+                    if (entry["value"] is { } value)
                         foreach (var field in new[] { "type", "elementType", "enumType" })
-                            if (Text(read["read"]!["valueType"]!, field) != Text(value, field)) throw new ContractException("TypeMismatch");
+                            if (Text(read["valueType"]!, field) != Text(value, field))
+                            {
+                                Reject("TypeMismatch", value[field] ?? value);
+                                break;
+                            }
                 }
                 break;
         }

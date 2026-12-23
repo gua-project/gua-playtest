@@ -64,11 +64,12 @@ internal sealed class SourceMap
     {
         // Move monotonically. Recounting the prefix per token is quadratic on long lines.
         var remaining = bytes[offset..end];
-        while (remaining.IndexOf((byte)'\n') is var newline && newline >= 0)
+        while (remaining.IndexOfAny((byte)'\r', (byte)'\n') is var newline && newline >= 0)
         {
             line++;
             column = 1;
-            remaining = remaining[(newline + 1)..];
+            var size = remaining[newline..].StartsWith("\r\n"u8) ? 2 : 1;
+            remaining = remaining[(newline + size)..];
         }
         column += Encoding.UTF8.GetCharCount(remaining);
         offset = end;
@@ -88,14 +89,19 @@ internal sealed class SourceMap
     internal void SyntaxError(JsonException error, ReadOnlySpan<byte> bytes)
     {
         if (error.LineNumber is not long row || error.BytePositionInLine is not long pos) return;
+        // System.Text.Json counts LF only. Recover its absolute byte offset and
+        // use the same CR, LF, CRLF and UTF-16 conversion as ordinary tokens.
+        var start = 0;
         for (var i = 0; i < row; i++)
         {
-            var next = bytes.IndexOf((byte)'\n');
+            var next = bytes[start..].IndexOf((byte)'\n');
             if (next < 0) return;
-            bytes = bytes[(next + 1)..];
+            start += next + 1;
         }
-        if (pos > bytes.Length) return;
-        var point = new SourcePosition((int)row + 1, Encoding.UTF8.GetCharCount(bytes[..(int)pos]) + 1);
+        if (pos > bytes.Length - start) return;
+        offset = 0;
+        line = column = 1;
+        var point = Advance(bytes, start + (int)pos);
         Failure = new(point, point);
     }
 }
