@@ -128,6 +128,12 @@ WebSocket connection cancellation, before any decision or click. SDK requests
 use the fixture wait timeout, so a one-second connection ceiling could prevent
 these rows from reaching the behavior they test. This test-input alignment is
 not a demonstrated fix for that connection cancellation's underlying cause.
+The `ui-click-host-private-event` fixture uses the same native window. On Windows
+the one-second wait could expire after a successful click and before the Goal
+observation, including on the original e11ac4d baseline. The test requires one
+click and decision, GoalSatisfied, CaptureFailed with zero recorded actions,
+incomplete post-processing and exit 11. It checks that no Recording was saved
+and the private completion marker is absent from output and saved artifacts.
 Other fixture rows, contract examples and product timeouts are unchanged. A response
 can still correctly expire before send if it exceeds the fixture's finite limit.
 These are explicit integration-test inputs, not changed product defaults.

@@ -65,7 +65,7 @@ public sealed class ScriptedExploreRuntimeTests
         environment["limits"]!["waitTimeoutMilliseconds"] = 1000;
         environment["limits"]!["maxDecisions"] = 4;
         var nativeProgress = mode is "ui-click-host" or "ui-click-host-no-goal" or "roundtrip" or "condition-roundtrip"
-            or "ui-click-host-no-result" or "cancel-consumed";
+            or "ui-click-host-no-result" or "cancel-consumed" or "ui-click-host-private-event";
         if (nativeProgress)
         {
             // Native composition checks real clicks and independent Goal outcomes,
@@ -183,6 +183,21 @@ public sealed class ScriptedExploreRuntimeTests
         }
         if (mode != "cancel-consumed")
             Assert.Equal(mode is not ("ui-click-host-fail" or "ui-click-host-private-event" or "ui-click-host-no-result"), details.GetProperty("postProcessingComplete").GetBoolean());
+        if (mode == "ui-click-host-private-event")
+        {
+            Assert.Equal("Passed", result.RootElement.GetProperty("status").GetString());
+            Assert.Equal("GoalSatisfied", result.RootElement.GetProperty("code").GetString());
+            Assert.True(details.GetProperty("click").GetProperty("succeeded").GetBoolean());
+            Assert.Equal(1, details.GetProperty("plannerRequests").GetInt32());
+            Assert.Equal(1, details.GetProperty("decisions").GetInt32());
+            Assert.Equal("CaptureFailed", details.GetProperty("recordingState").GetString());
+            Assert.Equal(0, details.GetProperty("recordedActions").GetInt32());
+            var directory = details.GetProperty("artifactDirectory").GetString()!;
+            Assert.Empty(Directory.GetFiles(directory, "recording.json", SearchOption.AllDirectories));
+            Assert.DoesNotContain("private-completion-marker", output.ToString());
+            foreach (var file in Directory.GetFiles(directory, "*", SearchOption.AllDirectories))
+                Assert.DoesNotContain("private-completion-marker", await File.ReadAllTextAsync(file));
+        }
         if (mode is "ui-click-host" or "roundtrip" or "ui-click-host-no-goal")
         {
             if (mode != "ui-click-host-no-goal") Assert.Equal("GoalSatisfied", result.RootElement.GetProperty("code").GetString());
