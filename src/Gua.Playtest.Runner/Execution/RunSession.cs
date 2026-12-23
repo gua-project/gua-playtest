@@ -482,6 +482,7 @@ public sealed class RunSession
                     AddError(retained, value);
                     if (pair.Item3 && IsTrue(value)) retained.Add(new(RunReason.FailureCondition, RunPhase.Preparation, RunOrigin.Condition));
                 }
+                RetainCheckpointContractErrors(boundary, retained);
             }
             catch (Exception exception)
             {
@@ -519,6 +520,7 @@ public sealed class RunSession
                 if (pair.Item3 && IsTrue(value))
                     retained.Add(new(RunReason.FailureCondition, RunPhase.Preparation, RunOrigin.Condition));
             }
+            RetainCheckpointContractErrors(boundary, retained);
         }
         catch (Exception exception)
         {
@@ -533,6 +535,29 @@ public sealed class RunSession
             { RecordException(failure); retained.Add(failure.Cause with { Phase = RunPhase.Preparation }); }
         }
         return retained;
+    }
+    private void RetainCheckpointContractErrors(RunStartBoundary boundary, List<RunEvent> retained)
+    {
+        if (CheckpointMonitor is not { } monitor || boundary.InitialObservation.Checkpoints is not { } observation) return;
+        if (observation.RealCapturedAt is { } paired && paired != boundary.RealCapturedAt)
+            retained.Add(new(RunReason.ObservationContractViolation, RunPhase.Preparation, RunOrigin.Contract));
+        // Inspect only certified data. These disposable sessions cannot establish
+        // a reach, start a hold, or consume progress before Running.
+        var at = boundary.InitialObservation.CapturedAt;
+        var previous = certifiedConditionSnapshot.Value;
+        certifiedConditionSnapshot.Value = at;
+        try
+        {
+            foreach (var definition in monitor.Definitions.Checkpoints)
+            {
+                if (!observation.Units.TryGetValue(definition.Id, out var unit)) continue;
+                var value = definition.Condition.Start(validatedConditionClock, at).EvaluateAt(unit.Condition, at);
+                if (value.Evaluation.Error == EvaluationError.None) continue;
+                AddError(retained, value);
+                break;
+            }
+        }
+        finally { certifiedConditionSnapshot.Value = previous; }
     }
     /// <summary>Replay/approved non-Planner work. The complete segment reserves before any transport.</summary>
     public ApprovedOperation? ApproveOperation(int actionCount, TimeSpan observationWindow)

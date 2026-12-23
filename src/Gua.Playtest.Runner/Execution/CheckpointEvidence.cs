@@ -11,6 +11,9 @@ public sealed class CheckpointUnit
     public ConditionObservationUnit Condition { get; }
     public IReadOnlyList<string> TraceObservationIds { get; }
     public bool TraceReferencesIncomplete { get; }
+    /// <summary>Provider's gap counter for this tree. A changed generation reports
+    /// loss even if the original capture was superseded before delivery.</summary>
+    public long GapGeneration { get; init; }
 
     public CheckpointUnit(string id, ConditionObservationUnit condition, IEnumerable<string?>? traceObservationIds = null)
     {
@@ -49,13 +52,20 @@ public sealed record CheckpointReach(TimeSpan RunElapsed, TimeSpan ConditionElap
     long ObservationNumber, long? PreviousActionNumber, IReadOnlyList<string> TraceObservationIds,
     bool TraceReferencesIncomplete);
 
+/// <summary>When a loss was observed. A resubscription may only become known at the next
+/// accepted unit. No inference is made about an unseen event's exact time or value.</summary>
+public sealed record CheckpointLoss(TimeSpan RunElapsed, TimeSpan ConditionElapsed, bool UsesConfirmationTime,
+    long ObservationNumber, bool Missing, bool Gap, EvaluationCode? UnknownCode);
+
 /// <summary>Immutable private Run evidence, in Scenario definition order. Initial is outside the
 /// runtime count and history budget. First/last include Initial and survive history truncation.</summary>
 public sealed record CheckpointResult(string Id, CheckpointStatus Status, CheckpointReach? Initial,
     TimeSpan? FirstConfirmedAt, TimeSpan? LastConfirmedAt, long ReachCount, IReadOnlyList<CheckpointReach> Reaches,
-    long MissingSamples, long UnknownSamples, EvaluationCode? LastUnknownCode, bool HadGap)
+    long MissingSamples, long UnknownSamples, EvaluationCode? LastUnknownCode, bool HadGap,
+    IReadOnlyList<CheckpointLoss> Losses, long OmittedLosses)
 {
     public bool InitiallyReached => Initial is not null;
     public long OmittedReaches => ReachCount - Reaches.Count;
     public bool HistoryTruncated => OmittedReaches != 0;
+    public bool LossHistoryTruncated => OmittedLosses != 0;
 }

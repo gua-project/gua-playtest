@@ -775,19 +775,26 @@ public sealed partial class RunTests
     [InlineData("true", RunReason.FailureCondition)]
     [InlineData("1", RunReason.ObservationContractViolation)]
     [InlineData("false", RunReason.PreparationTimeout)]
-    public async Task CompletedTimedOutCertificateRetainsOnlyFailureEvidenceWithoutRunning(string failureValue, RunReason expected)
+    [InlineData("false", RunReason.ObservationContractViolation, "1")]
+    [InlineData("false", RunReason.PreparationTimeout, "true")]
+    public async Task CompletedTimedOutCertificateRetainsOnlyFailureEvidenceWithoutRunning(string failureValue, RunReason expected,
+        string? checkpoint = null)
     {
         var pending = new TaskCompletionSource<RunStartBoundary>(); var condition = new Clock(); RunStartBoundary? boundary = null;
         var clock = new FiniteRaceClock(() => pending.SetResult(boundary!)); var sameCondition = Condition();
-        var run = new RunSession(Limits(), clock, condition, sameCondition, sameCondition); bool executed = false, released = false;
+        var run = new RunSession(Limits(), clock, condition, sameCondition, sameCondition,
+            scenarioProgress: checkpoint is null ? null : CheckpointTests.Definitions("A"));
+        bool executed = false, released = false;
         var cleanup = new OwnedCleanup(); cleanup.Register(CleanupStage.ResourceRelease, _ => { released = true; return ValueTask.FromResult(true); });
         var result = await RunExecutor.ExecuteAsync(run, clock, cleanup, (session, _, _) =>
         {
             var request = session.ArmRunningBoundary();
-            boundary = request.Certify(request.RequestId, clock.Elapsed, new(condition.Elapsed, Unit(), Unit(failureValue)), "live", true);
+            boundary = request.Certify(request.RequestId, clock.Elapsed, new(condition.Elapsed, Unit(), Unit(failureValue))
+                { Checkpoints = checkpoint is null ? null : new([new("A", Unit(checkpoint))]) }, "live", true);
             return new(pending.Task);
         }, (_, _) => { executed = true; return ValueTask.FromResult(true); });
         Assert.False(executed); Assert.True(released); Assert.Null(run.RunningOrigin); Assert.False(run.GoalVerified);
+        if (checkpoint is not null) Assert.Equal(CheckpointStatus.NotEvaluated, Assert.Single(result.Checkpoints).Status);
         Assert.Equal(expected, result.Primary.Cause.Reason); Assert.Contains(result.Events, x => x.Reason == RunReason.PreparationTimeout);
         Assert.DoesNotContain(result.Events, x => x.Reason == RunReason.GoalSatisfied);
     }

@@ -33,7 +33,7 @@ public sealed class CheckpointTests
     private static ConditionObservationUnit Lost(EvaluationCode code, string path = "$") => new([KeyValuePair.Create(path,
         new ConditionLeafObservation("scope", false, [], unavailable: code))]);
     private static CheckpointObservation Sample(params CheckpointUnit[] items) => new(items);
-    private static ProgressDefinitions Definitions(params string[] ids) =>
+    internal static ProgressDefinitions Definitions(params string[] ids) =>
         ProgressDefinitions.FromScenarioCheckpoints(new ScenarioDocument("collect", "v1", "Collect", new("Explore", null, null),
             new(5000, 10, null), null) { Checkpoints = ids.Select(id => new ScenarioCheckpointDefinition(id, "Chest", Condition())).ToArray() }, Options);
 
@@ -122,6 +122,11 @@ public sealed class CheckpointTests
         Assert.Equal(Ms(80), point.LastConfirmedAt);
         Assert.Equal(2, point.MissingSamples); Assert.Equal(2, point.UnknownSamples);
         Assert.True(point.HadGap); Assert.Equal(EvaluationCode.Stale, point.LastUnknownCode);
+        Assert.Equal([Ms(30), Ms(40), Ms(70), Ms(90)], point.Losses.Select(loss => loss.RunElapsed));
+        Assert.Equal([4L, 5L, 8L, 10L], point.Losses.Select(loss => loss.ObservationNumber));
+        Assert.True(point.Losses[0].Missing); Assert.Null(point.Losses[0].UnknownCode);
+        Assert.True(point.Losses[1].Gap); Assert.Equal(EvaluationCode.Gap, point.Losses[1].UnknownCode);
+        Assert.False(point.LossHistoryTruncated);
         Assert.All(point.Reaches, reach => { Assert.Null(reach.PreviousActionNumber); Assert.True(reach.TraceReferencesIncomplete); });
         Assert.Equal(CheckpointStatus.NotReached, snapshot.Checkpoints[1].Status);
         Assert.Equal(CheckpointStatus.Indeterminate, snapshot.Checkpoints[2].Status);
@@ -160,6 +165,37 @@ public sealed class CheckpointTests
         Assert.All(results, point => Assert.Equal(Ms(180), Assert.Single(point.Reaches).RunElapsed));
         Assert.True(results[0].HadGap);
         Assert.Equal(2, results[1].MissingSamples);
+    }
+
+    [Fact]
+    public void LossEvidenceHasASeparateBoundAndReportsOmissionsInLocalOutput()
+    {
+        var clock = new Clock();
+        var run = Create(clock, Definitions("A", "B"));
+        Begin(run, clock, null);
+        for (int i = 1; i < 20; i++)
+        {
+            clock.Elapsed = Ms(i);
+            run.Evaluate(Empty, clock.Elapsed, checkpoints: Sample(new CheckpointUnit("A", Lost(EvaluationCode.Gap))));
+        }
+        clock.Elapsed = Ms(20);
+        run.Evaluate(Empty, clock.Elapsed, checkpoints: Sample(new("A", Unit(true)), new("B", Unit(true))), cancelled: true);
+        var outcome = run.Finish([]);
+        var json = JsonNode.Parse(CommandOutput.Serialize("Aborted", "Cancelled",
+            CommandOutput.Checkpoints(outcome, new([], []))))!["details"]!.AsArray();
+        Assert.All(json, point =>
+        {
+            Assert.Equal("Reached", point!["status"]!.GetValue<string>());
+            Assert.False(point["historyTruncated"]!.GetValue<bool>());
+            Assert.Equal(20d, Assert.Single(point["reaches"]!.AsArray())!["runMilliseconds"]!.GetValue<double>());
+            Assert.True(point["lossHistoryTruncated"]!.GetValue<bool>());
+            Assert.Equal(4, point["omittedLosses"]!.GetValue<int>());
+            var losses = point["losses"]!.AsArray();
+            Assert.Equal(16, losses.Count);
+            Assert.Equal(15d, losses[^1]!["conditionMilliseconds"]!.GetValue<double>());
+        });
+        Assert.Equal("Gap", json[0]!["losses"]![1]!["unknownCode"]!.GetValue<string>());
+        Assert.True(json[1]!["losses"]![1]!["missing"]!.GetValue<bool>());
     }
 
     [Fact]

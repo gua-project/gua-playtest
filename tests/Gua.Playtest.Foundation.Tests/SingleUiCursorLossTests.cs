@@ -19,6 +19,75 @@ namespace Gua.Playtest.Foundation.Tests;
 [Collection("Preparation owner timing")]
 public sealed class SingleUiCursorLossTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task WorldGapCannotMaskUiFailureOrDisappearWhenCaptureIsSuperseded(bool monitorWorld, bool supersede)
+    {
+        using var host = new GuaRuntime();
+        void Render(bool value)
+        {
+            host.BeginFrame("fixture");
+            host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10), Checked: value));
+            host.EndFrame();
+        }
+        Render(false);
+        using var owner = host.CreateObserveOwner(GuaObserveSource.World);
+        bool found = false;
+        using var item = owner.Property("found", () => GuaValue.Bool(found));
+        item.Notify();
+        using var port = new TcpListener(IPAddress.Loopback, 0); port.Start();
+        int number = ((IPEndPoint)port.LocalEndpoint).Port; port.Stop();
+        Assert.True(host.StartInspectorBridge(number));
+        var clock = new MonotonicClock();
+        var ui = PreparedCondition.Create(JsonNode.Parse("""
+            {"kind":"assertion","read":{"target":{"source":"ui","selector":{"id":{"value":"start"}}},"region":"standard","field":"state.checked","valueType":{"type":"bool"}},"quantifier":"one","operator":"equals","expected":{"type":"bool","value":true}}
+            """)!.AsObject(), new(100, 1024));
+        var definitions = CheckpointTests.Definitions(monitorWorld ? ["found"] : []);
+        using var discarded = new CancellationTokenSource();
+        int gaps = 0;
+        var connection = new GuaObservationConnection(new(host.InspectorBridgeUrl), "fixture-build", "Debug", clock,
+            null, ui, 100, 100000, TimeSpan.FromSeconds(2), () => { }, (collection, _) =>
+            {
+                if (collection.Availability != ReadAvailability.Gap) return;
+                gaps++;
+                if (supersede) discarded.Cancel();
+            }) { ScenarioCheckpoints = definitions.Checkpoints };
+        try
+        {
+            var timeout = TimeSpan.FromSeconds(5);
+            var run = new RunSession(new(timeout, timeout, timeout, timeout, timeout, timeout, 10, 10, 2, 100),
+                clock, clock, failure: ui, scenarioProgress: definitions);
+            run.BeginPreparation();
+            await connection.IdentifyAsync(default);
+            var capture = run.ArmRunningBoundary();
+            var first = await connection.SynchronizeAsync(capture.RequestId, default);
+            run.BeginRunning(capture.Certify(capture.RequestId, first.RealCapturedAt, first.Observation, "synchronized", true));
+            host.SetObserveHistoryLimits(1);
+            found = true; item.Notify(); found = false; item.Notify();
+            Render(true);
+            if (supersede)
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connection.CaptureAsync(discarded.Token).AsTask());
+                Render(false); // A discarded UI failure must not have result authority.
+            }
+            var live = await connection.CaptureAsync(default);
+            run.Evaluate(live.Success, live.CapturedAt, failureUnit: live.Failure, checkpoints: live.Checkpoints, executionComplete: true);
+            Assert.Equal(supersede ? RunReason.ExplorationFinished : RunReason.FailureCondition, run.Primary!.Cause.Reason);
+            if (!monitorWorld) { Assert.Empty(run.CapturePrimary().Checkpoints); return; }
+            var point = Assert.Single(run.CapturePrimary().Checkpoints);
+            Assert.True(point.HadGap);
+            Assert.Equal(1, gaps);
+            Assert.True(Assert.Single(point.Losses).Gap);
+            Assert.Equal(2, point.Losses[0].ObservationNumber);
+            Assert.Equal(CheckpointStatus.Indeterminate, point.Status);
+            Assert.Equal(0, point.ReachCount);
+            Assert.Equal(supersede ? 0 : 1, point.UnknownSamples);
+        }
+        finally { Assert.True(await connection.ReleaseAsync(default)); }
+    }
+
     [Fact]
     public async Task OneLiveReadFeedsIndependentPlanGoalAndScenarioConditionsWithoutRecording()
     {
@@ -70,9 +139,10 @@ public sealed class SingleUiCursorLossTests
     [Theory]
     [InlineData(false, true, TruthValue.True)]
     [InlineData(true, true, TruthValue.True)]
+    [InlineData(true, true, TruthValue.True, true)]
     [InlineData(true, false, TruthValue.Unknown)]
     public async Task Private_recording_refusal_and_lost_cursor_do_not_replace_independent_point_goal(
-        bool disconnect, bool standardUi, TruthValue expected)
+        bool disconnect, bool standardUi, TruthValue expected, bool monitorWorld = false)
     {
         using var host = new GuaRuntime();
         host.BeginFrame("title"); host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10))); host.EndFrame();
@@ -84,7 +154,8 @@ public sealed class SingleUiCursorLossTests
         if (!standardUi) { json["read"]!["region"] = "observe"; json["read"]!.AsObject().Remove("field"); json["read"]!["name"] = "not-exposed"; }
         var condition = PreparedCondition.Create(json, new AssertionOptions(100, 1024));
         var connection = new GuaObservationConnection(new(host.InspectorBridgeUrl), "fixture-build", "Debug", source,
-            condition, null, 100, 100000, TimeSpan.FromSeconds(2), () => { }, (_, _) => { }, enableClick: true);
+            condition, null, 100, 100000, TimeSpan.FromSeconds(2), () => { }, (_, _) => { }, enableClick: true)
+        { ScenarioCheckpoints = monitorWorld ? CheckpointTests.Definitions("found").Checkpoints : [] };
         try
         {
             await connection.IdentifyAsync(default);
@@ -117,6 +188,9 @@ public sealed class SingleUiCursorLossTests
             var captured = await connection.CaptureAsync(default);
             var evaluation = condition.Start(source, TimeSpan.Zero).EvaluateAt(captured.Success, captured.CapturedAt);
             Assert.Equal(expected, evaluation.Evaluation.Truth);
+            if (monitorWorld)
+                Assert.Equal(TruthValue.Unknown, connection.ScenarioCheckpoints[0].Condition.Start(source, TimeSpan.Zero)
+                    .EvaluateAt(captured.Checkpoints!.Units["found"].Condition, captured.CapturedAt).Evaluation.Truth);
             Assert.Equal(initial.CapturedIdentity.SourceId, connection.LastIdentity!.SourceId);
             Assert.Equal(initial.CapturedIdentity.Epoch, connection.LastIdentity.Epoch);
             Assert.False(host.TryConsumeAction(GuaActionType.Click, "start", out _));
@@ -173,6 +247,52 @@ public sealed class SingleUiCursorLossTests
             Assert.False(host.TryConsumeAction(GuaActionType.Click, "start", out _));
         }
         finally { Assert.True(await connection.ReleaseAsync(default)); }
+    }
+
+    [Fact]
+    public void MixedUiAndCursorReadsRetainOneAggregateObservationBudget()
+    {
+        using var host = new GuaRuntime();
+        host.BeginFrame("fixture"); host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10))); host.EndFrame();
+        using var owner = host.CreateObserveOwner(GuaObserveSource.World);
+        bool value = false;
+        using var item = owner.Property("found", () => GuaValue.Bool(value));
+        item.Notify();
+        using var port = new TcpListener(IPAddress.Loopback, 0); port.Start();
+        int number = ((IPEndPoint)port.LocalEndpoint).Port; port.Stop();
+        Assert.True(host.StartInspectorBridge(number));
+        var ui = JsonNode.Parse("""{"target":{"source":"ui","selector":{"id":{"value":"start"}}},"region":"standard","field":"visible","valueType":{"type":"bool"}}""")!.AsObject();
+        var world = JsonNode.Parse("""{"target":{"source":"world"},"region":"property","name":"found","valueType":{"type":"bool"}}""")!.AsObject();
+        BridgeObservations Reader(int nodes, int bytes) =>
+            new(host.InspectorBridgeUrl, GuaObservationProfile.Debug, TimeSpan.FromSeconds(2), nodes, bytes);
+        static void CheckLimit(IReadOnlyList<BridgeReadCollection> batch) => Assert.All(batch, entry =>
+        {
+            Assert.Equal(ReadAvailability.Truncated, entry.Availability);
+            var failure = Assert.Single(entry.Reads);
+            Assert.Equal("observation-limit", failure.Reason);
+            Assert.Null(failure.Value); Assert.Null(failure.Identity);
+        });
+        using (var reader = Reader(2, 100000))
+        {
+            var scope = reader.Identify();
+            Assert.All(reader.ReadConditionBatch([world, ui], scope), entry => Assert.Equal(ReadAvailability.Available, entry.Availability));
+            value = true; item.Notify(); // Two reads plus one change exceed two nodes.
+            CheckLimit(reader.ReadConditionBatch([ui, world], reader.Identify()));
+        }
+        const int bytes = 8192;
+        using var bounded = Reader(100, bytes);
+        var identity = bounded.Identify();
+        JsonObject[] Group(JsonObject read)
+        {
+            var single = Assert.Single(bounded.ReadConditionBatch([read], identity));
+            Assert.Equal(ReadAvailability.Available, single.Availability);
+            var size = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(single).Length;
+            var group = Enumerable.Repeat(read, bytes * 3 / 4 / size).ToArray();
+            Assert.NotEmpty(group);
+            Assert.All(bounded.ReadConditionBatch(group, identity), entry => Assert.Equal(ReadAvailability.Available, entry.Availability));
+            return group;
+        }
+        CheckLimit(bounded.ReadConditionBatch([.. Group(world), .. Group(ui)], identity));
     }
 
     [Fact]

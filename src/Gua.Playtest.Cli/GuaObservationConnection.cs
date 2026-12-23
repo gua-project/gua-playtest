@@ -266,7 +266,12 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             {
                 var first = index;
                 var unit = Unit(point.Condition);
-                points.Add(new(point.Id, unit, slots.Skip(first).Take(index - first).Select(slot => traceIds[slot])));
+                var used = slots.Skip(first).Take(index - first);
+                points.Add(new(point.Id, unit, used.Select(slot => traceIds[slot]))
+                {
+                    // Only trees using the shared cursor can lose history on resubscription.
+                    GapGeneration = used.Any(slot => !RuntimeConditionReads.UiPoint(requests[slot])) ? observationGeneration : 0
+                });
             }
             run = run with { Checkpoints = new(points, capturedAt) };
         }

@@ -200,6 +200,11 @@ Each `CheckpointUnit` uses the exact Scenario ID, its own condition paths and, w
 available, Gua Trace observation IDs in leaf order. A provider using separate real
 and condition clocks can pair the capture with `CheckpointObservation.RealCapturedAt`.
 Missing units break unproven holds. Timer-only cycles do not count as captures.
+If a cursor gap can be consumed by a superseded capture, advance the affected
+units' `GapGeneration` and invalidate their continuity. The next accepted unit
+reports the loss without recovering any discarded values.
+If preparation ends before Running, a completed certificate still contributes
+contract violations. Its Checkpoints remain unevaluated for reach and progress.
 
 The owner evaluates each tree at the same validated condition timestamp as Goal.
 The earliest pending time condition can request another capture. Reaching or

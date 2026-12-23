@@ -15,26 +15,29 @@ internal sealed class CheckpointMonitor(ProgressDefinitions definitions, int evi
         internal ProgressTracker.MilestoneState? State;
         internal CheckpointReach? Initial;
         internal TimeSpan? First, Last;
-        internal long Count, Missing, Unknown;
+        internal long Count, Missing, Unknown, OmittedLosses;
+        internal long? GapGeneration;
         internal bool Evaluated, Gap;
         internal EvaluationCode? LastUnknown;
         internal readonly List<CheckpointReach> History = [];
+        internal readonly List<CheckpointLoss> Losses = [];
 
         internal CheckpointResult Result()
         {
             var status = Initial is not null ? CheckpointStatus.InitiallyReached :
                 Count != 0 ? CheckpointStatus.Reached :
                 !Evaluated ? CheckpointStatus.NotEvaluated :
-                Unknown != 0 || Missing != 0 ? CheckpointStatus.Indeterminate : CheckpointStatus.NotReached;
+                Unknown != 0 || Missing != 0 || Gap ? CheckpointStatus.Indeterminate : CheckpointStatus.NotReached;
             return new(Definition.Id, status, Initial, First, Last, Count, Array.AsReadOnly(History.ToArray()),
-                Missing, Unknown, LastUnknown, Gap);
+                Missing, Unknown, LastUnknown, Gap, Array.AsReadOnly(Losses.ToArray()), OmittedLosses);
         }
     }
 
     private readonly Point[] points = definitions.Checkpoints.Select(p => new Point(p, definitions.Milestones.Contains(p))).ToArray();
     private int remaining = Math.Min(evidenceLimit, 1024);
+    private int remainingLosses = Math.Min(evidenceLimit, 1024);
     private long observations;
-    private TimeSpan lastReach;
+    private TimeSpan lastEvidence;
     private bool improved, missing;
     internal ProgressDefinitions Definitions => definitions;
     internal bool ProgressDefined => definitions.Milestones.Count != 0;
@@ -74,7 +77,7 @@ internal sealed class CheckpointMonitor(ProgressDefinitions definitions, int evi
         if (realCapture.HasValue) LastRealCapture = realCapture;
         // A late pair may predate the previous unpaired delivery, even with ordered
         // captures. Keep the timeline monotone and identify both confirmation times.
-        var useConfirmationTime = realCapture is null || realCapture < lastReach;
+        var useConfirmationTime = realCapture is null || realCapture < lastEvidence;
         var confirmed = useConfirmationTime ? now : realCapture!.Value;
         var elapsed = confirmed - realOrigin;
         observations++;
@@ -90,21 +93,34 @@ internal sealed class CheckpointMonitor(ProgressDefinitions definitions, int evi
             if (evaluation.NextEvaluationAt is { } next && (NextEvaluationAt is null || next < NextEvaluationAt))
                 NextEvaluationAt = next;
             if (result.Error == EvaluationError.InvalidConfiguration || error == EvaluationError.None) error = result.Error;
-            point.Gap |= sample.Gap;
+            var unit = observation?.Units.GetValueOrDefault(point.Definition.Id);
+            var gap = sample.Gap || unit is not null && point.GapGeneration is { } previous && unit.GapGeneration != previous;
+            if (unit is not null) point.GapGeneration = unit.GapGeneration;
+            point.Gap |= gap;
+            EvaluationCode? unknown = !sample.Missing && result.Truth == TruthValue.Unknown ? result.Code : null;
+            if (sample.Missing || gap || unknown.HasValue)
+            {
+                lastEvidence = confirmed;
+                if (remainingLosses == 0) point.OmittedLosses++;
+                else
+                {
+                    point.Losses.Add(new(elapsed, conditionElapsed, useConfirmationTime, observations, sample.Missing, gap, unknown));
+                    remainingLosses--;
+                }
+            }
             if (sample.Missing) point.Missing++;
             else
             {
                 point.Evaluated = true;
-                if (result.Truth == TruthValue.Unknown) { point.Unknown++; point.LastUnknown = result.Code; }
+                if (unknown.HasValue) { point.Unknown++; point.LastUnknown = unknown; }
             }
             if (point.Progress)
             {
-                ProgressKnown &= !sample.Missing && result.Truth != TruthValue.Unknown;
+                ProgressKnown &= !sample.Missing && !gap && !unknown.HasValue;
                 improved |= !initial && sample.Value.Improved;
             }
-            if (!sample.Value.Arrived || sample.Missing) continue;
-            var unit = observation!.Units[point.Definition.Id];
-            lastReach = confirmed;
+            if (!sample.Value.Arrived || unit is null) continue;
+            lastEvidence = confirmed;
             var reach = new CheckpointReach(elapsed, conditionElapsed, useConfirmationTime, observations, actions == 0 ? null : actions,
                 unit.TraceObservationIds, unit.TraceReferencesIncomplete);
             point.First ??= elapsed;

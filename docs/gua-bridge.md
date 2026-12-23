@@ -71,7 +71,10 @@ targets. Other quantifiers evaluate the full available set.
 
 `ReadConditionBatch` binds the Runner's search to the identified profile, source
 and epoch. It uses one tree for standard UI reads and a common cursor poll
-otherwise. A valid untruncated search can yield zero matches within that profile.
+for the other reads, including in a mixed batch. The two groups share the
+connection lock, request ordering and total node and byte limits. Overflow
+discards both groups. A cursor gap alone cannot hide a current standard UI
+failure or create a UI match. A valid untruncated search can yield zero matches within that profile.
 When the World query explicitly reports truncation, the condition batch keeps
 verified matches with collection availability `Truncated`. These matches may
 prove existence, an `any` witness or ambiguity. They cannot establish a total.
@@ -82,7 +85,10 @@ Mixed readings require stable revisions for the relevant UI, World Object
 and Observe data. A confirmed match with a failing getter retains its getter
 error. A value contradicting its declared type is a contract violation.
 On a gap the CLI reports loss, changes the observation generation and obtains
-a new subscription. Only World properties can prove a positive hold in these
+a new subscription. A Scenario Checkpoint using the cursor carries this
+generation into the next accepted observation even if work completion superseded
+the original gap capture. Discarded values carry no result authority.
+Only World properties can prove a positive hold in these
 commands. Their witnesses include source, epoch, profile, generation, owner,
 registration, type and observed revision. A new revision conservatively resets
 continuity even if a property's final value equals the previous value.

@@ -29,7 +29,13 @@ internal static class CommandOutput
             firstConfirmedMilliseconds = point.FirstConfirmedAt?.TotalMilliseconds,
             lastConfirmedMilliseconds = point.LastConfirmedAt?.TotalMilliseconds,
             point.ReachCount, reaches = point.Reaches.Select(Reach), point.HistoryTruncated, point.OmittedReaches,
-            point.MissingSamples, point.UnknownSamples, lastUnknownCode = point.LastUnknownCode?.ToString(), point.HadGap
+            point.MissingSamples, point.UnknownSamples, lastUnknownCode = point.LastUnknownCode?.ToString(), point.HadGap,
+            point.LossHistoryTruncated, point.OmittedLosses,
+            losses = point.Losses.Select(loss => new
+            {
+                runMilliseconds = loss.RunElapsed.TotalMilliseconds, conditionMilliseconds = loss.ConditionElapsed.TotalMilliseconds,
+                loss.UsesConfirmationTime, loss.ObservationNumber, loss.Missing, loss.Gap, unknownCode = loss.UnknownCode?.ToString()
+            })
         });
     }
 
