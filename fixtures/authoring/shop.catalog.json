@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "buildId": "sample-shop",
+  "profile": "player",
+  "scope": "currentSession",
+  "completeness": "partial",
+  "stateSource": "observe-v1",
+  "uiSource": "ui-tree-v2",
+  "actionSource": "game-input-actions-v1",
+  "observedStates": [
+    { "source": "world", "runtimeId": "", "name": "purchaseCount", "type": "integer", "elementType": null, "enumType": null }
+  ],
+  "observedUi": [
+    { "id": "purchase", "actions": ["click", "focus"] }
+  ],
+  "declaredActions": [
+    { "id": "guard", "argumentType": "button", "range": null, "holdable": true, "risk": "safe", "requiresConfirmation": false }
+  ]
+}

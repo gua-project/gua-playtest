@@ -193,6 +193,16 @@ Write-Output 'build tool diagnostic'
     }
 }
 function Assert-PackagedAuthoring([string]$Command, [string]$Label) {
+    $projectDir = Join-Path $stage ('init-' + $Label)
+    Assert-Cli $Command @('init','--output',$projectDir) 0 'ProjectInitialized'
+    Assert-Cli $Command @('validate','--allow-root',$projectDir,(Join-Path $projectDir 'scenario.json')) 0 'Valid'
+    $config = Join-Path $projectDir 'playtest.json'
+    $validate = @('validate','--allow-root',$projectDir,'--project',$config)
+    $summary = Assert-Cli $Command $validate 0 'ProjectValid' -PassThru
+    if ($summary.results.Count -ne 2 -or $summary.failed -ne 0) { throw 'Missing project validation results' }
+    Set-Content -LiteralPath $config -Value '{"schemaVersion":1,"files":[]}' -Encoding utf8NoBOM
+    Assert-Cli $Command $validate 2 'NoValidationTargets'
+    Assert-Cli $Command @('inspect','--catalog',(Join-Path $root 'fixtures/authoring/shop.catalog.json')) 0 'CatalogRead'
     $bundle = Join-Path $stage ('authoring-' + $Label)
     $export = @('schema', 'export', '--output', $bundle)
     $manifest = Assert-Cli $Command $export 0 'SchemasExported' -PassThru

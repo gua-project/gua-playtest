@@ -30,25 +30,12 @@ internal static class ValidationCommand
             args = args.Where(a => a != "--diagnostics").ToArray();
         }
 
+        if (args is ["validate", "--allow-root", var allowed, "--project", var project])
+            return await ValidateProjectAsync(project, allowed, output, diagnostics, json, detailed, cancellationToken);
         ValidationDiagnostics? details = null;
         ValidationResult result;
         if (args is ["validate", "--allow-root", var root, var contractFile])
-        {
-            try
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var authorized = StaticPathAuthority.File(contractFile, [root], "InvalidAllowedRoots");
-                var validator = StaticPathAuthority.Validator([root]);
-                var adapter = detailed || !json
-                    ? new ContractValidatorAdapter(validator, report => details = report)
-                    : new ContractValidatorAdapter(validator);
-                result = await new ValidationRunner(adapter).ValidateAsync(authorized, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            { result = new(ValidationStatus.Interrupted, "validation-interrupted"); }
-            catch (Exception)
-            { result = new(ValidationStatus.Invalid, "InvalidAllowedRoots"); }
-        }
+            (result, details) = await ValidateFileAsync(contractFile, root, detailed || !json, cancellationToken);
         else if (args is ["validate", "--gua-schema", var schema, var file])
         {
             try
@@ -96,16 +83,73 @@ internal static class ValidationCommand
         details ??= ValidationDiagnostics.FromResult(result);
         var exit = await CommandOutput.WriteAsync(output, diagnostics, json, result.Status.ToString(), result.Code,
             result.Status == ValidationStatus.Interrupted ? 4 : result.ExitCode, detailed ? details : null);
-        if (!json)
-        {
-            foreach (var item in details.Diagnostics)
-            {
-                var position = item.Start is { } start ? $":{start.Line}:{start.Column}" : "";
-                var hint = string.Join(", ", item.Suggestions);
-                await diagnostics.WriteLineAsync($"{item.DocumentId}{position} {item.Pointer} {item.Code} — {item.Message} {hint} (gua-playtest explain {item.Code})");
-            }
-            if (details.Truncated) await diagnostics.WriteLineAsync($"Showing the first {details.Limit} diagnostics.");
-        }
+        if (!json) await WriteDiagnosticsAsync(diagnostics, details, "");
         return exit;
+    }
+
+    private static async Task<(ValidationResult, ValidationDiagnostics?)> ValidateFileAsync(string file, string root,
+        bool detailed, CancellationToken token)
+    {
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            var authorized = StaticPathAuthority.File(file, [root], "InvalidAllowedRoots");
+            var validator = StaticPathAuthority.Validator([root]);
+            ValidationDiagnostics? details = null;
+            var adapter = detailed ? new ContractValidatorAdapter(validator, report => details = report)
+                : new ContractValidatorAdapter(validator);
+            var result = await new ValidationRunner(adapter).ValidateAsync(authorized, token);
+            return (result, details);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        { return (new(ValidationStatus.Interrupted, "validation-interrupted"), null); }
+        catch (Exception)
+        { return (new(ValidationStatus.Invalid, "InvalidAllowedRoots"), null); }
+    }
+
+    private static async Task<int> ValidateProjectAsync(string project, string root, TextWriter output,
+        TextWriter diagnostics, bool json, bool detailed, CancellationToken token)
+    {
+        Task<int> Invalid(string code) => CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", code, 2);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            var path = StaticPathAuthority.File(project, [root], "InvalidAllowedRoots");
+            var config = await AuthoringFiles.ReadAsync<PlaytestProject>(path, 65536, token);
+            if (config.SchemaVersion != 1 || config.Files.Length > 256 ||
+                config.Files.Any(f => string.IsNullOrWhiteSpace(f) || Path.IsPathRooted(f) || f.Contains(':')) ||
+                config.Files.Distinct(StringComparer.Ordinal).Count() != config.Files.Length)
+                return await Invalid("InvalidProject");
+            if (config.Files.Length == 0) return await Invalid("NoValidationTargets");
+            var results = new List<object>();
+            int failed = 0;
+            foreach (var name in config.Files)
+            {
+                var target = Path.Combine(Path.GetDirectoryName(path)!, name);
+                var (result, report) = await ValidateFileAsync(target, root, detailed || !json, token);
+                token.ThrowIfCancellationRequested();
+                if (result.Status == ValidationStatus.Interrupted) throw new OperationCanceledException();
+                if (result.Status != ValidationStatus.Valid) failed++;
+                report ??= ValidationDiagnostics.FromResult(result);
+                if (!json) await WriteDiagnosticsAsync(diagnostics, report, $"files[{results.Count}]/");
+                results.Add(new { index = results.Count, status = result.Status.ToString(), result.Code, details = detailed ? report : null });
+            }
+            return await CommandOutput.WriteAsync(output, diagnostics, json, failed == 0 ? "Valid" : "Invalid",
+                failed == 0 ? "ProjectValid" : "ProjectInvalid", failed == 0 ? 0 : 2, new { version = 1, count = results.Count, failed, results });
+        }
+        catch (OperationCanceledException)
+        { return await CommandOutput.WriteAsync(output, diagnostics, json, "Interrupted", "validation-interrupted", 4); }
+        catch (Exception) { return await Invalid("InvalidProject"); }
+    }
+
+    private static async Task WriteDiagnosticsAsync(TextWriter diagnostics, ValidationDiagnostics details, string prefix)
+    {
+        foreach (var item in details.Diagnostics)
+        {
+            var position = item.Start is { } start ? $":{start.Line}:{start.Column}" : "";
+            var hint = string.Join(", ", item.Suggestions);
+            await diagnostics.WriteLineAsync($"{prefix}{item.DocumentId}{position} {item.Pointer} {item.Code} — {item.Message} {hint} (gua-playtest explain {item.Code})");
+        }
+        if (details.Truncated) await diagnostics.WriteLineAsync($"Showing the first {details.Limit} diagnostics.");
     }
 }

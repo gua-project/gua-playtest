@@ -517,7 +517,7 @@ public sealed class BridgeObservations : IDisposable
     private static bool TypeMatches(JsonElement value, JsonObject type) =>
         new[] { "type", "elementType", "enumType" }.All(k => type[k] is null ? !value.TryGetProperty(k, out _) :
             value.TryGetProperty(k, out var actual) && actual.GetString() == type[k]!.GetValue<string>());
-    private static bool CatalogMatches(JsonElement value, JsonElement? catalog)
+    internal static bool CatalogMatches(JsonElement value, JsonElement? catalog)
     {
         if (!value.TryGetProperty("enumType", out var enumType)) return true;
         if (catalog is null) return false;

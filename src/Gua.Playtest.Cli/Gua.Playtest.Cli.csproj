@@ -14,6 +14,7 @@
     <PackageReference Include="Gua.Execution.Custom" Version="[1.0.0]" />
     <PackageReference Include="Gua.Execution.Godot" Version="[1.0.0]" />
     <EmbeddedResource Include="DashboardAssets/*" />
+    <EmbeddedResource Include="../../fixtures/authoring/*.md.template" LogicalName="Init.%(Filename)" />
     <EmbeddedResource Include="../../docs/schemas/gua-1.1.1/LICENSE" LogicalName="Authoring.Gua.LICENSE" />
     <EmbeddedResource Include="../../fixtures/contracts/scenario.json;../../fixtures/contracts/scenario.yaml;../../fixtures/contracts/environment.json;../../fixtures/contracts/plan.json;../../fixtures/contracts/recording.json"
                       LogicalName="Authoring.%(Filename)%(Extension)" />
