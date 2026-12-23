@@ -450,15 +450,23 @@ public sealed class RunSession
         certifiedConditionSnapshot.Value = at;
         try
         {
-            var samples = monitor.Evaluate(observation, validatedConditionClock, conditionOrigin, at);
+            CheckpointMonitor.Capture capture;
             lock (arbitrationGate)
             {
                 if (AbandonedEvaluation || State != ExecutionState.Running) return;
-                var error = monitor.Commit(samples, observation, captured, now, realOrigin,
-                    at - conditionOrigin, Budget.Snapshot.Actions, initial);
-                if (error != EvaluationError.None)
-                    QueuePending(new(error == EvaluationError.InvalidConfiguration ? RunReason.InvalidContract :
-                        RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract));
+                capture = monitor.BeginCapture(captured, now, realOrigin, at - conditionOrigin, Budget.Snapshot.Actions, initial);
+            }
+            foreach (var sample in monitor.Evaluate(observation, validatedConditionClock, conditionOrigin, at))
+            {
+                lock (arbitrationGate)
+                {
+                    if (AbandonedEvaluation || State != ExecutionState.Running) return;
+                    monitor.Commit(capture, sample);
+                    var error = sample.Value.Condition.Evaluation.Error;
+                    if (error != EvaluationError.None)
+                        QueuePending(new(error == EvaluationError.InvalidConfiguration ? RunReason.InvalidContract :
+                            RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract));
+                }
             }
         }
         finally { certifiedConditionSnapshot.Value = previous; }

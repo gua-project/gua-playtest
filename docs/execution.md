@@ -210,6 +210,10 @@ Checkpoint contract violation. It does not run Checkpoint comparisons during
 interrupted cleanup. Reaches, holds and progress begin only in Running.
 
 The owner evaluates each tree at the same validated condition timestamp as Goal.
+All trees in a capture share one observation number, real timestamp and previous
+Action. The owner publishes each completed tree before evaluating the next.
+If a later comparison is interrupted, prior reaches, losses and violations survive.
+An abandoned comparison cannot add evidence after primary publication.
 The earliest pending time condition can request another capture. Reaching or
 expiring a Scenario Checkpoint contributes no terminal candidate. Observation
 contract violations retain the usual priority. The owner freezes the ordered

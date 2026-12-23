@@ -1,6 +1,5 @@
 using Gua.Playtest.Core;
 using Gua.Playtest.Core.Contracts;
-using Gua.Playtest.Runner.Conditions;
 using Gua.Playtest.Runner.Execution;
 using Gua.Playtest.Runner.Exploration;
 using Xunit;
@@ -218,14 +217,10 @@ public sealed partial class RunTests
         if (slowCheckpoint)
         {
             // This comparison would exceed the entire one-second cleanup allowance.
-            var regex = System.Text.Json.Nodes.JsonNode.Parse("""
-                {"kind":"assertion","read":{"target":{"source":"world"},"region":"property","name":"text","valueType":{"type":"string"}},
-                 "operator":"matches","expected":{"type":"string","value":"^(a+)+$"},"quantifier":"one"}
-                """)!.AsObject();
+            var regex = CheckpointTests.SlowComparison();
             progress = ProgressDefinitions.FromScenarioCheckpoints(new ScenarioDocument("collect", "v1", "Collect", new("Explore", null, null),
                 new(5000, 10, null), null) { Checkpoints = [new("slow", "Text", regex), new("A", "Other", regex)] }, new(1500, 100));
-            var value = new ConditionObservationUnit([KeyValuePair.Create("$", new ConditionLeafObservation("scope", true,
-                [new("text", "{\"type\":\"string\",\"value\":\"" + new string('a', 20000) + "!\"}")]))]);
+            var value = CheckpointTests.SlowValue();
             points = invalidCheckpoint ? new([new("slow", value), new("A", Unit())]) : new([new("slow", value)]);
         }
         var run = new RunSession(Limits(), clock, clock, failure: certified ? Condition() : null,

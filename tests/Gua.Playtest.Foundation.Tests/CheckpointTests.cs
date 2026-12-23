@@ -37,6 +37,14 @@ public sealed class CheckpointTests
         ProgressDefinitions.FromScenarioCheckpoints(new ScenarioDocument("collect", "v1", "Collect", new("Explore", null, null),
             new(5000, 10, null), null) { Checkpoints = ids.Select(id => new ScenarioCheckpointDefinition(id, "Chest", Condition())).ToArray() }, Options);
 
+    internal static JsonObject SlowComparison() => JsonNode.Parse("""
+        {"kind":"assertion","read":{"target":{"source":"world"},"region":"property","name":"text","valueType":{"type":"string"}},
+         "operator":"matches","expected":{"type":"string","value":"^(a+)+$"},"quantifier":"one"}
+        """)!.AsObject();
+
+    internal static ConditionObservationUnit SlowValue() => new([KeyValuePair.Create("$", new ConditionLeafObservation("scope", true,
+        [new("text", "{\"type\":\"string\",\"value\":\"" + new string('a', 20000) + "!\"}")]))]);
+
     private static RunSession Create(Clock real, ProgressDefinitions definitions, Clock? condition = null, bool goal = false)
         => new(new(Ms(5000), Ms(2000), Ms(1000), Ms(1000), Ms(1000), Ms(1000), 10, 10, 2, 32),
             real, condition ?? real, goal ? PreparedCondition.Create(Condition(), Options) : null, scenarioProgress: definitions);
@@ -165,6 +173,69 @@ public sealed class CheckpointTests
         Assert.All(results, point => Assert.Equal(Ms(180), Assert.Single(point.Reaches).RunElapsed));
         Assert.True(results[0].HadGap);
         Assert.Equal(2, results[1].MissingSamples);
+    }
+
+    [Theory]
+    [InlineData(false, true)] [InlineData(false, false)] [InlineData(true, true)]
+    public async Task InterruptedComparisonKeepsCompletedTreesWithoutPublishingLateResults(bool initial, bool violation)
+    {
+        var clock = new Clock();
+        var definitions = ProgressDefinitions.FromScenarioCheckpoints(new ScenarioDocument("collect", "v1", "Collect",
+            new("Explore", null, null), new(5000, 10, null), null)
+            { Checkpoints = [new("A", "First", Condition()), new("B", "Second", Condition()),
+                new("C", "Slow", SlowComparison()), new("D", "Last", Condition())] }, new(5, 100));
+        var run = Create(clock, definitions);
+        if (!initial)
+        {
+            Begin(run, clock, Sample(new("A", Unit(false)), new("B", Unit(false)), new("D", Unit(false))));
+            clock.Elapsed = Ms(50);
+        }
+        var points = Sample(new("A", violation ? Lost(EvaluationCode.TypeMismatch) : Unit(true)),
+            new("B", Unit(true), ["completed"]), new("C", SlowValue()), new("D", Unit(true)));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        var owner = Task.Factory.StartNew(() =>
+        {
+            var thread = Thread.CurrentThread;
+            // Suspend only this evaluation inside the real regex timeout, after A and B.
+            void Pause(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e)
+            {
+                if (Thread.CurrentThread == thread && e.Exception is System.Text.RegularExpressions.RegexMatchTimeoutException)
+                {
+                    entered.TrySetResult();
+                    resume.Wait(TimeSpan.FromSeconds(5));
+                }
+            }
+            AppDomain.CurrentDomain.FirstChanceException += Pause;
+            try
+            {
+                if (initial) Begin(run, clock, points);
+                else run.Evaluate(Empty, clock.Elapsed, checkpoints: points);
+            }
+            finally { AppDomain.CurrentDomain.FirstChanceException -= Pause; }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            run.Evaluate(cancelled: true);
+            Assert.False(owner.IsCompleted);
+            var snapshot = run.CapturePrimary();
+            Assert.Equal(violation ? RunReason.ObservationContractViolation : RunReason.Cancelled, run.Primary!.Cause.Reason);
+            Assert.Contains(run.Events, item => item.Reason == RunReason.Cancelled);
+            Assert.Equal(violation ? 1 : 0, run.Events.Count(item => item.Reason == RunReason.ObservationContractViolation));
+            var completed = snapshot.Checkpoints[1];
+            var reached = initial ? Assert.IsType<CheckpointReach>(completed.Initial) : Assert.Single(completed.Reaches);
+            Assert.Equal(initial ? 1 : 2, reached.ObservationNumber);
+            Assert.Equal(clock.Elapsed, reached.RunElapsed);
+            Assert.Equal("completed", Assert.Single(reached.TraceObservationIds));
+            if (!violation) Assert.Equal(reached.ObservationNumber, Assert.Single(snapshot.Checkpoints[0].Reaches).ObservationNumber);
+            resume.Set();
+            await owner.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Same(snapshot.Checkpoints, run.CapturePrimary().Checkpoints);
+            Assert.Equal(0, snapshot.Checkpoints[2].UnknownSamples);
+            Assert.Equal(initial ? CheckpointStatus.NotEvaluated : CheckpointStatus.NotReached, snapshot.Checkpoints[3].Status);
+        }
+        finally { resume.Set(); await owner.WaitAsync(TimeSpan.FromSeconds(3)); }
     }
 
     [Fact]

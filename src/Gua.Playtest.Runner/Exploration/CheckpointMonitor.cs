@@ -5,7 +5,7 @@ using Gua.Playtest.Runner.Execution;
 namespace Gua.Playtest.Runner.Exploration;
 
 /// <summary>One history per Run, including Replay. Condition evaluation runs outside the publication
-/// gate. Only the owner commits a completed unit, before the corresponding primary can freeze.</summary>
+/// gate. The owner publishes completed trees individually with one shared capture boundary.</summary>
 internal sealed class CheckpointMonitor(ProgressDefinitions definitions, int evidenceLimit)
 {
     private sealed class Point(MilestoneDefinition definition, bool progress)
@@ -52,88 +52,89 @@ internal sealed class CheckpointMonitor(ProgressDefinitions definitions, int evi
         return result;
     }
 
-    internal readonly record struct Sample(ProgressTracker.MilestoneSample Value, bool Missing, bool Gap);
+    internal readonly record struct Capture(TimeSpan Confirmed, TimeSpan Elapsed, TimeSpan ConditionElapsed,
+        bool UsesConfirmationTime, long Number, long? PreviousAction, bool Initial);
 
-    internal Sample[] Evaluate(CheckpointObservation? observation, IClock clock, TimeSpan origin, TimeSpan at)
-    {
-        var samples = new Sample[points.Length];
-        for (var i = 0; i < points.Length; i++)
-        {
-            var point = points[i];
-            var unit = observation?.Units.GetValueOrDefault(point.Definition.Id)?.Condition;
-            point.State ??= new(point.Definition, clock, origin);
-            var value = point.State.Evaluate(unit, at);
-            // A latched time condition can still be True during a cursor gap.
-            var gap = unit?.Leaves.Values.Any(leaf => leaf?.Unavailable == EvaluationCode.Gap ||
-                leaf?.Targets.Any(target => target is { ValueJson: null, Unavailable: EvaluationCode.Gap }) == true) == true;
-            samples[i] = new(value, unit is null, gap);
-        }
-        return samples;
-    }
-
-    internal EvaluationError Commit(Sample[] samples, CheckpointObservation? observation, TimeSpan? realCapture,
-        TimeSpan now, TimeSpan realOrigin, TimeSpan conditionElapsed, long actions, bool initial)
+    internal Capture BeginCapture(TimeSpan? realCapture, TimeSpan now, TimeSpan realOrigin,
+        TimeSpan conditionElapsed, long actions, bool initial)
     {
         if (realCapture.HasValue) LastRealCapture = realCapture;
         // A late pair may predate the previous unpaired delivery, even with ordered
         // captures. Keep the timeline monotone and identify both confirmation times.
         var useConfirmationTime = realCapture is null || realCapture < lastEvidence;
         var confirmed = useConfirmationTime ? now : realCapture!.Value;
-        var elapsed = confirmed - realOrigin;
-        observations++;
         NextEvaluationAt = null;
         ProgressKnown = ProgressDefined;
-        var error = EvaluationError.None;
+        return new(confirmed, confirmed - realOrigin, conditionElapsed, useConfirmationTime,
+            ++observations, actions == 0 ? null : actions, initial);
+    }
+
+    internal readonly record struct Sample(int Index, CheckpointUnit? Unit, ProgressTracker.MilestoneSample Value, bool Gap);
+
+    // Yield each completed tree before starting the next, potentially slow, comparison.
+    internal IEnumerable<Sample> Evaluate(CheckpointObservation? observation, IClock clock, TimeSpan origin, TimeSpan at)
+    {
         for (var i = 0; i < points.Length; i++)
         {
             var point = points[i];
-            var sample = samples[i];
-            var evaluation = sample.Value.Condition;
-            var result = evaluation.Evaluation;
-            if (evaluation.NextEvaluationAt is { } next && (NextEvaluationAt is null || next < NextEvaluationAt))
-                NextEvaluationAt = next;
-            if (result.Error == EvaluationError.InvalidConfiguration || error == EvaluationError.None) error = result.Error;
             var unit = observation?.Units.GetValueOrDefault(point.Definition.Id);
-            var gap = sample.Gap || unit is not null && point.GapGeneration is { } previous && unit.GapGeneration != previous;
-            if (unit is not null) point.GapGeneration = unit.GapGeneration;
-            point.Gap |= gap;
-            EvaluationCode? unknown = !sample.Missing && result.Truth == TruthValue.Unknown ? result.Code : null;
-            if (sample.Missing || gap || unknown.HasValue)
-            {
-                lastEvidence = confirmed;
-                if (remainingLosses == 0) point.OmittedLosses++;
-                else
-                {
-                    point.Losses.Add(new(elapsed, conditionElapsed, useConfirmationTime, observations, sample.Missing, gap, unknown));
-                    remainingLosses--;
-                }
-            }
-            if (sample.Missing) point.Missing++;
+            point.State ??= new(point.Definition, clock, origin);
+            var value = point.State.Evaluate(unit?.Condition, at);
+            // A latched time condition can still be True during a cursor gap.
+            var gap = unit?.Condition.Leaves.Values.Any(leaf => leaf?.Unavailable == EvaluationCode.Gap ||
+                leaf?.Targets.Any(target => target is { ValueJson: null, Unavailable: EvaluationCode.Gap }) == true) == true;
+            yield return new(i, unit, value, gap);
+        }
+    }
+
+    internal void Commit(Capture capture, Sample sample)
+    {
+        var point = points[sample.Index];
+        var evaluation = sample.Value.Condition;
+        var result = evaluation.Evaluation;
+        if (evaluation.NextEvaluationAt is { } next && (NextEvaluationAt is null || next < NextEvaluationAt))
+            NextEvaluationAt = next;
+        var unit = sample.Unit;
+        var gap = sample.Gap || unit is not null && point.GapGeneration is { } previous && unit.GapGeneration != previous;
+        if (unit is not null) point.GapGeneration = unit.GapGeneration;
+        point.Gap |= gap;
+        EvaluationCode? unknown = unit is not null && result.Truth == TruthValue.Unknown ? result.Code : null;
+        var lost = unit is null || gap || unknown.HasValue;
+        if (lost)
+        {
+            lastEvidence = capture.Confirmed;
+            if (remainingLosses == 0) point.OmittedLosses++;
             else
             {
-                point.Evaluated = true;
-                if (unknown.HasValue) { point.Unknown++; point.LastUnknown = unknown; }
-            }
-            if (point.Progress)
-            {
-                ProgressKnown &= !sample.Missing && !gap && !unknown.HasValue;
-                improved |= !initial && sample.Value.Improved;
-            }
-            if (!sample.Value.Arrived || unit is null) continue;
-            lastEvidence = confirmed;
-            var reach = new CheckpointReach(elapsed, conditionElapsed, useConfirmationTime, observations, actions == 0 ? null : actions,
-                unit.TraceObservationIds, unit.TraceReferencesIncomplete);
-            point.First ??= elapsed;
-            point.Last = elapsed;
-            if (initial) point.Initial = reach;
-            else
-            {
-                point.Count++;
-                if (remaining > 0) { point.History.Add(reach); remaining--; }
+                point.Losses.Add(new(capture.Elapsed, capture.ConditionElapsed, capture.UsesConfirmationTime,
+                    capture.Number, unit is null, gap, unknown));
+                remainingLosses--;
             }
         }
-        missing |= !initial && !ProgressKnown;
-        return error;
+        if (unit is null) point.Missing++;
+        else
+        {
+            point.Evaluated = true;
+            if (unknown.HasValue) { point.Unknown++; point.LastUnknown = unknown; }
+        }
+        if (point.Progress)
+        {
+            ProgressKnown &= !lost;
+            missing |= !capture.Initial && lost;
+            improved |= !capture.Initial && sample.Value.Improved;
+        }
+        if (!sample.Value.Arrived || unit is null) return;
+        lastEvidence = capture.Confirmed;
+        var reach = new CheckpointReach(capture.Elapsed, capture.ConditionElapsed, capture.UsesConfirmationTime,
+            capture.Number, capture.PreviousAction, unit.TraceObservationIds, unit.TraceReferencesIncomplete);
+        point.First ??= capture.Elapsed;
+        point.Last = capture.Elapsed;
+        if (capture.Initial) point.Initial = reach;
+        else
+        {
+            point.Count++;
+            if (remaining > 0) { point.History.Add(reach); remaining--; }
+        }
     }
 
     internal IReadOnlyList<CheckpointResult> Snapshot() => Array.AsReadOnly(points.Select(p => p.Result()).ToArray());
