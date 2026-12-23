@@ -64,21 +64,26 @@ public sealed partial class GuaRunArtifactsTests
         host.BeginFrame("title");
         host.RegisterNode(new("load", "button", "Load", new(0, 0, 10, 10)));
         host.EndFrame();
-        using var port = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        port.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        var number = ((IPEndPoint)port.LocalEndPoint!).Port;
+        // A bound, non-listening socket can leave connect pending on macOS.
+        // Refuse the initial connection on a fully closed loopback endpoint.
+        using var port = new TcpListener(IPAddress.Loopback, 0);
+        port.Start();
+        var number = ((IPEndPoint)port.LocalEndpoint).Port;
+        port.Stop();
         using var source = new BridgeObservations($"ws://127.0.0.1:{number}/", GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
         using var stop = new CancellationTokenSource();
         int diagnostics = 0, verified = 0, sends = 0;
         GuardedUiClick Acquire() => ScriptedUiExplore.AcquireClick(source, null, () => verified++, error =>
         {
-            Assert.IsType<System.Net.WebSockets.WebSocketException>(error);
+            var failure = Assert.IsType<System.Net.WebSockets.WebSocketException>(error);
+            var http = Assert.IsType<HttpRequestException>(failure.InnerException);
+            Assert.Equal(HttpRequestError.ConnectionError, http.HttpRequestError);
+            Assert.Equal(SocketError.ConnectionRefused, Assert.IsType<SocketException>(http.InnerException).SocketErrorCode);
             diagnostics++;
-            port.Dispose();
             Assert.True(host.StartInspectorBridge(number));
             if (cancel) stop.Cancel();
         }, stop.Token);
-        if (cancel) Assert.Throws<OperationCanceledException>(Acquire);
+        if (cancel) Assert.Equal(stop.Token, Assert.Throws<OperationCanceledException>(Acquire).CancellationToken);
         else
         {
             using var click = Acquire();
@@ -93,6 +98,31 @@ public sealed partial class GuaRunArtifactsTests
         Assert.Equal(cancel ? 0 : 1, verified);
         Assert.Equal(cancel ? 0 : 1, sends);
         Assert.False(host.TryConsumeAction(GuaActionType.Click, "load", out _));
+    }
+
+    [Fact]
+    public async Task A_stalled_websocket_handshake_cannot_open_a_second_connection()
+    {
+        using var port = new TcpListener(IPAddress.Loopback, 0);
+        port.Start();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var source = new BridgeObservations($"ws://{port.LocalEndpoint}/", GuaObservationProfile.Debug,
+            TimeSpan.FromSeconds(2), 100, 65536);
+        int retries = 0, verified = 0;
+        var pending = Task.Run(() => ScriptedUiExplore.AcquireClick(source, null, () => verified++, _ => retries++, stop.Token));
+        using var peer = await port.AcceptTcpClientAsync(stop.Token);
+        // TCP connected and the HTTP upgrade arrived. Do not answer it.
+        var prefix = new byte[4];
+        await peer.GetStream().ReadExactlyAsync(prefix, stop.Token);
+        Assert.Equal("GET "u8.ToArray(), prefix);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            using var unexpected = await pending.WaitAsync(stop.Token);
+        });
+        Assert.False(stop.IsCancellationRequested);
+        Assert.Equal(0, retries);
+        Assert.Equal(0, verified);
+        Assert.False(port.Pending());
     }
 
     [Fact]
