@@ -220,14 +220,14 @@ public sealed class StaticContractValidator
         long last = -1;
         foreach (var checkpoint in plan.Json["checkpoints"]!.AsArray())
         {
-            inputs.Diagnostics?.Focus(plan, checkpoint!["beforeStep"]);
             var step = checkpoint!["beforeStep"]!.GetValue<long>();
-            if (step > count || step < last) throw new ContractException("RecordingRangeInvalid");
-            last = step;
+            if (step > count || step < last)
+                DiagnosticCollector.Reject(inputs.Diagnostics, "RecordingRangeInvalid", checkpoint["beforeStep"]!);
+            else last = step;
         }
-        inputs.Diagnostics?.Focus(plan, plan.Json["timing"]);
         if (ContractSemantics.Text(plan.Json, "timing") == "recorded" && plan.Json["checkpoints"]!.AsArray().Count != 0)
-            throw new ContractException("RecordingWaitConflict");
+            DiagnosticCollector.Reject(inputs.Diagnostics, "RecordingWaitConflict", plan.Json["timing"]!);
+        inputs.Diagnostics?.ThrowIfInvalid();
     }
 
     private async Task ValidateRegistryAsync(ValidatedFile registry, Inputs inputs)
@@ -284,15 +284,16 @@ public sealed class StaticContractValidator
     private static void CheckScenarioIdentity(ValidatedFile owner, JsonNode identity, ValidatedFile scenario,
         Inputs inputs, bool checkHash = true)
     {
+        inputs.Diagnostics?.Focus(owner);
         Check("scenarioId", ContractSemantics.Text(scenario.Json, "scenarioId"));
         Check("definitionVersion", ContractSemantics.Text(scenario.Json, "definitionVersion"));
         if (checkHash) Check("scenarioSha256", scenario.Sha256);
+        inputs.Diagnostics?.ThrowIfInvalid();
 
         void Check(string field, string expected)
         {
-            if (ContractSemantics.Text(identity, field) == expected) return;
-            inputs.Diagnostics?.Focus(owner, identity[field]);
-            throw new ContractException("IdentityMismatch");
+            if (ContractSemantics.Text(identity, field) != expected)
+                DiagnosticCollector.Reject(inputs.Diagnostics, "IdentityMismatch", identity[field]!);
         }
     }
 

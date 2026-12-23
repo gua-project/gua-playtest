@@ -35,6 +35,15 @@ internal sealed class DiagnosticCollector
 
     internal string DocumentId(ValidatedFile file) => ids[file];
 
+    // Legacy validation stops at the first error. Detailed validation records
+    // independent siblings, then throws before moving on to another reference.
+    internal static void Reject(DiagnosticCollector? diagnostics, string code, JsonNode node)
+    {
+        var error = new ContractException(code);
+        if (diagnostics is null) throw error;
+        diagnostics.Capture(error, node);
+    }
+
     internal void Capture(ContractException error, JsonNode node, bool hideName = false)
     {
         Remember(error);
@@ -123,6 +132,7 @@ internal sealed class DiagnosticCollector
         {
             var code = result.Code;
             if (focus is not null) Add(code, focus);
+            else if (code == "SchemaInvalid" && Locations()?.Root.Value is not null) Add(code, "");
             else
             {
                 var span = code is "MalformedDocument" or "DuplicateKey" or "YamlFeatureForbidden" or "NonFiniteNumber"

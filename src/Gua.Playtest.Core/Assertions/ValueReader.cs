@@ -21,9 +21,9 @@ internal static class ValueReader
 {
     internal static bool IsValueException(Exception ex) => ex is ContractException or JsonException or InvalidOperationException or FormatException or OverflowException or ArgumentException;
 
-    public static AssertionValue Read(JsonObject node, EnumCatalogSnapshot? catalog) => Read(node, catalog, null);
+    public static AssertionValue Read(JsonObject node, EnumCatalogSnapshot? catalog) => Read(node, catalog, null)!;
 
-    private static AssertionValue Read(JsonObject node, EnumCatalogSnapshot? catalog, DiagnosticCollector? diagnostics)
+    private static AssertionValue? Read(JsonObject node, EnumCatalogSnapshot? catalog, DiagnosticCollector? diagnostics)
     {
         var type = ValueTypeIdentity.Read(node);
         if (type.Kind == "enum" || (type.IsCollection && type.ElementKind == "enum"))
@@ -33,13 +33,46 @@ internal static class ValueReader
             catalog.RequireType(type.EnumType); // including empty enum collections
         }
         if (node["value"] is null || (type.IsCollection && node["value"] is not JsonArray)) throw new ContractException("ValueShapeInvalid");
-        var items = type.IsCollection
-            ? node["value"]!.AsArray().Select(item => item is null ? throw new ContractException("ValueShapeInvalid") : Scalar(item, type.ElementKind, type.EnumType, catalog)).ToArray()
+        object[]? items = type.IsCollection
+            ? ReadCollection(node["value"]!.AsArray(), type, catalog, diagnostics)
             : [Scalar(node["value"]!, type.Kind, type.EnumType, catalog)];
+        if (items is null) return null; // Already reported by the collecting path.
         var value = new AssertionValue(type, items);
-        if (type.Kind == "set" && items.Distinct().Count() != items.Length) throw new ContractException("SetDuplicate");
         ContractSchemas.Validate("value-v1.schema.json", SchemaValue(node, value), diagnostics, node);
         return value;
+    }
+
+    private static object[]? ReadCollection(JsonArray array, ValueTypeIdentity type, EnumCatalogSnapshot? catalog,
+        DiagnosticCollector? diagnostics)
+    {
+        var items = new object[array.Count];
+        string? prefix = null;
+        void Invalid(ContractException error, int index)
+        {
+            if (diagnostics is null) throw error;
+            diagnostics.Remember(error);
+            // Null elements have no JsonNode. Use the index in the admitted
+            // array directly, avoiding a repeated linear search for each error.
+            prefix ??= DiagnosticCollector.Pointer(array) + "/";
+            diagnostics.Add(error.Code, prefix + index.ToString(CultureInfo.InvariantCulture));
+        }
+        for (var i = 0; i < array.Count; i++)
+        {
+            try
+            {
+                var item = array[i] ?? throw new ContractException("ValueShapeInvalid");
+                items[i] = Scalar(item, type.ElementKind, type.EnumType, catalog);
+            }
+            catch (ContractException error) when (diagnostics is not null) { Invalid(error, i); }
+        }
+        // Preserve the original precedence of element checks over uniqueness.
+        if (prefix is null && type.Kind == "set")
+        {
+            var distinct = new HashSet<object>();
+            for (var i = 0; i < items.Length; i++)
+                if (!distinct.Add(items[i])) Invalid(new("SetDuplicate"), i);
+        }
+        return prefix is null ? items : null;
     }
 
     internal static JsonObject SchemaValue(JsonObject wire, AssertionValue value)
@@ -130,7 +163,7 @@ internal static class ValueReader
                 try
                 {
                     var value = Read(map, null, diagnostics);
-                    map["value"] = SchemaValue(map, value)["value"]!.DeepClone();
+                    if (value is not null) map["value"] = SchemaValue(map, value)["value"]!.DeepClone();
                 }
                 catch (ContractException error) when (diagnostics is not null)
                 {

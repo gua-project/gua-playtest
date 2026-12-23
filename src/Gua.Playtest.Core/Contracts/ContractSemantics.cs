@@ -40,12 +40,7 @@ internal static class ContractSemantics
             catch (ContractException error) when (diagnostics is not null) { Report(error, read); return false; }
         }
 
-        void Reject(string code, JsonNode location)
-        {
-            var error = new ContractException(code);
-            if (diagnostics is null) throw error;
-            diagnostics.Capture(error, location);
-        }
+        void Reject(string code, JsonNode location) => DiagnosticCollector.Reject(diagnostics, code, location);
 
         foreach (var field in new[] { "setup", "initial" }) if (document[field] is { } condition) Walk(condition);
         if (document["goal"] is JsonObject goal)
@@ -76,7 +71,7 @@ internal static class ContractSemantics
                 var decision = document["decision"]!.AsObject();
                 if (decision["condition"] is { } condition) Walk(condition);
                 if (decision["reads"] is JsonArray requested) foreach (var read in requested) Read(read!);
-                try { CheckDecision(decision); }
+                try { CheckDecision(decision, diagnostics); }
                 catch (ContractException error) when (diagnostics is not null) { Report(error, decision); }
                 break;
             case "plannerInput":
@@ -213,7 +208,7 @@ internal static class ContractSemantics
         }
     }
 
-    private static void CheckDecision(JsonObject decision)
+    private static void CheckDecision(JsonObject decision, DiagnosticCollector? diagnostics)
     {
         if (Text(decision, "kind") != "execute") return;
         if (Text(decision, "mode") == "timed")
@@ -224,9 +219,14 @@ internal static class ContractSemantics
             foreach (var input in segment["inputs"]!.AsArray())
             {
                 var offset = input!["offsetMilliseconds"]!.GetValue<long>();
-                if (offset < last || offset > duration) throw new ContractException("SegmentTimingInvalid");
-                if (input["kind"]!.GetValue<int>() == 6 || (input["kind"]!.GetValue<int>() == 4 && input["operation"]!.GetValue<int>() == 9)) throw new ContractException("ActionForbidden");
-                last = offset;
+                if (offset < last || offset > duration)
+                    DiagnosticCollector.Reject(diagnostics, "SegmentTimingInvalid", input["offsetMilliseconds"]!);
+                else last = offset;
+                var inputKind = input["kind"]!.GetValue<int>();
+                if (inputKind == 6)
+                    DiagnosticCollector.Reject(diagnostics, "ActionForbidden", input["kind"]!);
+                if (inputKind == 4 && input["operation"]!.GetValue<int>() == 9)
+                    DiagnosticCollector.Reject(diagnostics, "ActionForbidden", input["operation"]!);
             }
         }
         else
@@ -235,8 +235,12 @@ internal static class ContractSemantics
             if (kind == "raw")
             {
                 var input = action["input"]!;
-                if (input["offsetMilliseconds"]!.GetValue<long>() != 0 || input["kind"]!.GetValue<int>() is 1 or 5 or 6
-                    || input["operation"]!.GetValue<int>() == 9) throw new ContractException("ActionForbidden");
+                if (input["offsetMilliseconds"]!.GetValue<long>() != 0)
+                    DiagnosticCollector.Reject(diagnostics, "ActionForbidden", input["offsetMilliseconds"]!);
+                if (input["kind"]!.GetValue<int>() is 1 or 5 or 6)
+                    DiagnosticCollector.Reject(diagnostics, "ActionForbidden", input["kind"]!);
+                if (input["operation"]!.GetValue<int>() == 9)
+                    DiagnosticCollector.Reject(diagnostics, "ActionForbidden", input["operation"]!);
             }
             else
             {

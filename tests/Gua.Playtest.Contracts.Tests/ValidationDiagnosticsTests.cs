@@ -122,6 +122,17 @@ public sealed class ValidationDiagnosticsTests : IDisposable
     }
 
     [Fact]
+    public async Task NonObjectRootsPointAtTheEntireValue()
+    {
+        foreach (var format in new[] { "json", "yaml" })
+        {
+            var rootError = Assert.Single((await Check("[]", format)).Diagnostics);
+            Assert.Equal("", rootError.Pointer);
+            AssertBounds(rootError, 1, "[]", "[]");
+        }
+    }
+
+    [Fact]
     public async Task UnknownLocationsAreExplicitAndUnsupportedKindsDoNotGuessASchema()
     {
         var path = Path.Combine(root.FullName, "PRIVATE.json");
@@ -330,6 +341,53 @@ public sealed class ValidationDiagnosticsTests : IDisposable
     }
 
     [Theory]
+    [InlineData("json", 2, false)]
+    [InlineData("yaml", 20, false)]
+    [InlineData("json", 21, true)]
+    public async Task InvalidCollectionMembersUseElementLocationsAndTheSameLimit(string format, int count, bool truncated)
+    {
+        var doc = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("scenario.json")))!;
+        var assertion = doc["goal"]!["success"]!;
+        var read = assertion["read"]!.AsObject();
+        read.Remove("field");
+        read["region"] = "observe";
+        read["name"] = "counts";
+        read["valueType"] = JsonNode.Parse("""{"type":"list","elementType":"integer"}""");
+        var expected = assertion["expected"] = JsonNode.Parse("""{"type":"list","elementType":"integer","value":[1,2,3]}""")!;
+        Assert.Empty((await Check(doc.ToJsonString(), format, "Valid")).Diagnostics);
+        var numbers = new JsonArray(1);
+        for (int i = 0; i < count; i++) numbers.Add(i + 2.5);
+        expected["value"] = numbers;
+        var text = doc.ToJsonString();
+        var details = await Check(text, format, "IntegerRange");
+        Assert.Equal(truncated, details.Truncated);
+        Assert.Equal(Math.Min(count, details.Limit), details.Diagnostics.Count);
+        for (int i = 0; i < details.Diagnostics.Count; i++)
+        {
+            var d = details.Diagnostics[i];
+            Assert.Equal("IntegerRange", d.Code);
+            Assert.Equal("/goal/success/expected/value/" + (i + 1), d.Pointer);
+            AssertBounds(d, 1, text, numbers[i + 1]!.ToJsonString());
+        }
+    }
+
+    [Theory]
+    [InlineData("[1,2,1,2]", "SetDuplicate", 2, 3)]
+    [InlineData("[null,2,1.2]", "ValueShapeInvalid", 0, 2)]
+    public async Task NumericSetsCheckEachMemberBeforeUniqueness(string members, string code, int first, int second)
+    {
+        var doc = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("scenario.json")))!;
+        var expected = JsonNode.Parse("""{"type":"set","elementType":"integer"}""")!;
+        expected["value"] = JsonNode.Parse(members);
+        doc["goal"]!["success"]!["expected"] = expected;
+        var report = await Check(doc.ToJsonString(), code: code);
+        const string path = "/goal/success/expected/value/";
+        Assert.Equal([path + first, path + second], report.Diagnostics.Select(d => d.Pointer));
+        Assert.All(report.Diagnostics, d => Assert.NotNull(d.Start));
+        Assert.Equal(code, report.Diagnostics[0].Code);
+    }
+
+    [Theory]
     [InlineData(ValidationDiagnostics.Maximum, false)]
     [InlineData(ValidationDiagnostics.Maximum + 1, true)]
     public async Task LimitAndOmissionFlagSelectTheFirstSourceLocations(int count, bool truncated)
@@ -341,6 +399,68 @@ public sealed class ValidationDiagnosticsTests : IDisposable
         Assert.Equal(ValidationDiagnostics.Maximum, details.Diagnostics.Count);
         Assert.Equal(Enumerable.Range(0, details.Limit).Select(i => "/constraints/allowedActionIds/" + i),
             details.Diagnostics.Select(d => d.Pointer));
+    }
+
+    [Fact]
+    public async Task AmbiguousDecisionsKeepIndependentEnvelopeErrors()
+    {
+        var doc = JsonNode.Parse("""
+            {"kind":"plannerDecision","schemaVersion":1,"runId":"","decisionRequestId":"id",
+             "basedOnObservationId":"base","decision":{"kind":"wait","durationMilliseconds":-1,"PRIVATE":true}}
+            """)!;
+        var report = await Check(doc.ToJsonString());
+        Assert.Equal(["/runId", "/decision/durationMilliseconds", "/decision"], report.Diagnostics.Select(d => d.Pointer));
+        Assert.Equal("UnknownProperty", report.Diagnostics[2].Code);
+        doc["decision"] = JsonNode.Parse("""{"kind":"PRIVATE"}""");
+        Assert.Equal(["/runId", "/decision/kind"], (await Check(doc.ToJsonString())).Diagnostics.Select(d => d.Pointer));
+        doc["decision"] = JsonNode.Parse("""{"kind":"execute"}""");
+        Assert.Equal(["/runId", "/decision/mode"], (await Check(doc.ToJsonString())).Diagnostics.Select(d => d.Pointer));
+    }
+
+    [Fact]
+    public async Task TimedInputErrorsAreIndependentWithinTheSameSegment()
+    {
+        var doc = JsonNode.Parse("""
+            {"kind":"plannerDecision","schemaVersion":1,"runId":"run","decisionRequestId":"id","basedOnObservationId":"base",
+             "decision":{"kind":"execute","mode":"timed","segment":{"schemaVersion":1,"durationMilliseconds":1,
+             "maxLatenessMilliseconds":0,"executionTimeoutMilliseconds":1000,"cleanupTimeoutMilliseconds":1000,
+             "inputs":[{"offsetMilliseconds":2,"kind":2,"operation":1,"target":"Space"},
+                       {"offsetMilliseconds":3,"kind":2,"operation":1,"target":"Space"}]}}}
+            """)!;
+        var inputs = doc["decision"]!["segment"]!["inputs"]!.AsArray();
+        const string prefix = "/decision/segment/inputs/";
+        var errors = await Check(doc.ToJsonString(), code: "SegmentTimingInvalid");
+        Assert.Equal([prefix + "0/offsetMilliseconds", prefix + "1/offsetMilliseconds"], errors.Diagnostics.Select(d => d.Pointer));
+        inputs[1]!["offsetMilliseconds"] = 1;
+        Assert.Single((await Check(doc.ToJsonString(), code: "SegmentTimingInvalid")).Diagnostics);
+        inputs[0]!["offsetMilliseconds"] = 0;
+        Assert.Empty((await Check(doc.ToJsonString(), code: "Valid")).Diagnostics);
+        foreach (var input in inputs)
+        {
+            input!["kind"] = 6;
+            input["operation"] = 10;
+            input["target"] = "";
+        }
+        var forbidden = await Check(doc.ToJsonString(), code: "ActionForbidden");
+        Assert.Equal([prefix + "0/kind", prefix + "1/kind"], forbidden.Diagnostics.Select(d => d.Pointer));
+    }
+
+    [Fact]
+    public async Task AllCheckpointBoundsUseTheAdmittedRecordingWithoutCascading()
+    {
+        var plan = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("plan.json")))!;
+        await CopyReference("scenario.json");
+        await CopyReference("recording.json");
+        var points = plan["checkpoints"]!.AsArray();
+        points.Add(points[0]!.DeepClone());
+        points[0]!["beforeStep"] = 2;
+        points[1]!["beforeStep"] = 3;
+        var invalid = await Check(plan.ToJsonString(), code: "RecordingRangeInvalid");
+        Assert.Equal(["/checkpoints/0/beforeStep", "/checkpoints/1/beforeStep"], invalid.Diagnostics.Select(d => d.Pointer));
+        points[1]!["beforeStep"] = 1;
+        Assert.Single((await Check(plan.ToJsonString(), code: "RecordingRangeInvalid")).Diagnostics);
+        points[0]!["beforeStep"] = 0;
+        Assert.Empty((await Check(plan.ToJsonString(), code: "Valid")).Diagnostics);
     }
 
     [Fact]
@@ -471,6 +591,10 @@ public sealed class ValidationDiagnosticsTests : IDisposable
             AssertBounds(d, 1, text, JsonSerializer.Serialize(replacement));
             declaration[field] = original;
         }
+        declaration["scenarioId"] = "other";
+        declaration["definitionVersion"] = "v2";
+        var both = await Check(entry.ToJsonString(), code: "IdentityMismatch");
+        Assert.Equal([pointer + "scenarioId", pointer + "definitionVersion"], both.Diagnostics.Select(d => d.Pointer));
     }
 
     [Fact]

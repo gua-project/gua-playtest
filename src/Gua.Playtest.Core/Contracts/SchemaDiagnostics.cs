@@ -14,7 +14,7 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
 
     internal void Visit(EvaluationResults result) => Visit(result, ContractSchemas.At(result.SchemaLocation));
 
-    private void Visit(EvaluationResults result, JsonNode? definition)
+    private void Visit(EvaluationResults result, JsonNode? definition, bool envelopeOnly = false)
     {
         if (result.IsValid) return;
         var at = Location(result);
@@ -74,6 +74,7 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
         foreach (var child in result.Details)
         {
             var step = child.EvaluationPath[result.EvaluationPath.Count..];
+            if (envelopeOnly && step is ["properties", "decision"]) continue;
             // Probe failures under if/not and rejected alternatives of a successful
             // oneOf/anyOf are not violations. In particular, a failed "required"
             // under "not" must never recommend adding a sensitive value.
@@ -132,6 +133,7 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
                 var options = domains.SelectMany(d => d).Distinct(StringComparer.Ordinal).ToArray();
                 if (!map.TryGetPropertyValue(name, out var field))
                 {
+                    if (nested) VisitSelected(0, envelopeOnly: true);
                     diagnostics.Add("RequiredProperty", at.Combine(name).ToString(), [name], at);
                     return;
                 }
@@ -144,6 +146,7 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
                 }).ToArray();
                 if (matches.Length == 0)
                 {
+                    if (nested) VisitSelected(0, envelopeOnly: true);
                     diagnostics.Add("InvalidChoice", at.Combine(name).ToString(), options);
                     return;
                 }
@@ -155,17 +158,20 @@ internal sealed class SchemaDiagnostics(JsonNode document, DiagnosticCollector d
             }
             if (nested)
             {
-                // The two wait forms have no mode. Distinguish them only if
-                // the supplied fields unambiguously select one of them.
-                var shapes = matches.Where(i => map.All(p => branches[i]!["properties"]!.AsObject().ContainsKey(p.Key))).ToArray();
+                // Only known wait fields can select a form. The chosen schema
+                // still reports any extra keys at their original positions.
+                var fields = matches.ToDictionary(i => i, i => branches[i]!["properties"]!.AsObject());
+                var known = map.Select(p => p.Key).Where(key => fields.Values.Any(f => f.ContainsKey(key))).ToArray();
+                var shapes = matches.Where(i => known.All(fields[i].ContainsKey)).ToArray();
                 if (shapes.Length == 1) { VisitSelected(shapes[0]); return; }
+                VisitSelected(0, envelopeOnly: true);
             }
 
-            void VisitSelected(int index)
+            void VisitSelected(int index, bool envelopeOnly = false)
             {
                 var selected = result.Details.FirstOrDefault(d => d.EvaluationPath is [.., "oneOf", var item]
                     && item == index.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                if (selected is { IsValid: false }) Visit(selected, alternatives[index]);
+                if (selected is { IsValid: false }) Visit(selected, alternatives[index], envelopeOnly);
                 else diagnostics.Add("SchemaInvalid", at.ToString());
             }
         }
