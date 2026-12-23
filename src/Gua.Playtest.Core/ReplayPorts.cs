@@ -69,14 +69,29 @@ public interface IReplayCalls
     ValueTask<T> SendAsync<T>(int actionIndex, Func<Action, ReplaySend<T>> callback, CancellationToken cancellationToken);
     /// <summary>Dedicated transport. Publish immediately after the one-shot
     /// guard, before blocking on the reply. No further owner access is allowed.</summary>
-    ValueTask<T> SendGuardedAsync<T>(int actionIndex, Task published, Func<Action, ReplaySend<T>> callback, CancellationToken cancellationToken)
-        => SendAsync(actionIndex, callback, cancellationToken);
+    async ValueTask<T> SendGuardedAsync<T>(int actionIndex, Task published, Func<Action, ReplaySend<T>> callback, CancellationToken cancellationToken)
+    {
+        Action? confirmRejection = null;
+        var result = await SendAsync(actionIndex, begin =>
+        {
+            var reply = callback(begin);
+            confirmRejection = reply.ConfirmRejection;
+            return reply;
+        }, cancellationToken).ConfigureAwait(false);
+        confirmRejection?.Invoke();
+        return result;
+    }
     /// <summary>Invoke Gua's schedule guard after admission and before consuming the attempt.
     /// A late input must never be enqueued, even when permission checks took time.</summary>
     ValueTask<T> SendTimedAsync<T>(int actionIndex, Func<Action<Action>, ReplaySend<T>> callback, CancellationToken cancellationToken)
         => SendAsync(actionIndex, begin => callback(guard => { guard(); begin(); }), cancellationToken);
 }
-public sealed record ReplaySend<T>(T Value, bool Enqueued);
+public sealed record ReplaySend<T>(T Value, bool Enqueued)
+{
+    /// <summary>A definitive host rejection after dispatch can settle this
+    /// delivery without advancing playback. Only the owner confirms it.</summary>
+    public Action? ConfirmRejection { get; init; }
+}
 
 /// <summary>The owner revoked unsent suffix work after its verified onGoal fact.
 /// The adapter must settle the actual prefix and neutralize owned inputs; this grants no result authority.</summary>

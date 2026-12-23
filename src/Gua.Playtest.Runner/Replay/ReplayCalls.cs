@@ -105,7 +105,16 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
                 operation.RecordUnconfirmedSend(index); dispatched();
                 throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
             }
-            if (receipt.Enqueued) operation.Actions!.ConfirmSent(index);
+            if (receipt.ConfirmRejection is { } confirm)
+            {
+                if (!began || receipt.Enqueued || published is null)
+                    throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
+                // The request reached the host but did not enqueue. It consumes
+                // the attempt and cannot advance ConfirmedCount or plan progress.
+                operation.Actions!.ConfirmSent(index);
+                if (operation.ConfirmReplayAction(index, false) is not null) confirm();
+            }
+            else if (receipt.Enqueued) operation.Actions!.ConfirmSent(index);
             return receipt.Value;
         }
         if (published is null) return InvokeAsync(() => Account(Submit()), token, exception => ReferenceEquals(exception, stopped));

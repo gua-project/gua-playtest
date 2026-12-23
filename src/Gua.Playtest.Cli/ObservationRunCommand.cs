@@ -157,7 +157,8 @@ internal static class ObservationRunCommand
                     artifacts.Dispatch.Input.Take();
                     inputReceipts[receipt.ActionExecutionId] = receipt;
                     if (capturesDisabled ||
-                        receipt.State == GuaRemoteDispatchState.Completed && receipt.Status == ActionAttemptStatus.Pending) return;
+                        receipt.State is GuaRemoteDispatchState.Completed or GuaRemoteDispatchState.Rejected &&
+                        receipt.Status == ActionAttemptStatus.Pending) return;
                     capturesDisabled = !CaptureWithoutPrimaryAuthority(() =>
                     {
                         var step = artifacts.Trace.BeginStep(GuaTraceStepKind.Mark, "Guarded game input");
@@ -168,14 +169,11 @@ internal static class ObservationRunCommand
                     }, artifacts.MarkCaptureFailure);
                 }
             }
-            void RecordClick(GuardedUiReceipt receipt)
+            void RecordClick(GuardedUiReceipt reply)
             {
                 lock (captureGate)
                 {
-                    if (capturesClosed) return;
-                    artifacts.TakeClickAttempt();
-                    lastClick = receipt = receipt with { RunId = store.RunId };
-                    if (receipt.State == GuaRemoteDispatchState.Completed && receipt.Status == nameof(ActionAttemptStatus.Pending)) return;
+                    if (capturesClosed || artifacts.RetainClick(reply, ref lastClick) is not { } receipt) return;
                     recording?.ObserveReceipt(receipt);
                     if (capturesDisabled) return;
                     capturesDisabled = !CaptureWithoutPrimaryAuthority(() =>

@@ -270,7 +270,7 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
         private GuardedUiReceipt? completed;
         internal void Receive(GuardedUiReceipt value)
         {
-            if (value.State == GuaRemoteDispatchState.Completed) completed = value;
+            if (value.HasTerminalReply) completed = value;
             record(value.AwaitConfirmation());
         }
         internal void Confirm()

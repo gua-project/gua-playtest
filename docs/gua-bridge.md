@@ -221,6 +221,10 @@ A correlated host reply can also arrive after the acceptance deadline. In
 that case the retained `HostCompleted` stage and original `succeeded` value
 describe what the host reported. Use the Runner's `status` for the outcome of
 the wait. A late positive or negative reply cannot replace a timeout.
+A rejection before dispatch is final and spends no action. A host rejection
+after dispatch spends the attempt. The owner must accept that reply within
+the deadline to report `Rejected`. Otherwise the wait ends as `TimedOut` or
+`Aborted`, retaining any available negative reply as evidence.
 
 `OwnedGameInput` is a **local trusted-host route**, not an external game client.
 It reuses GuaGameInputSession's guarded native enqueue and pure validation with

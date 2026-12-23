@@ -154,10 +154,16 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                         beforeSend();
                         gate.BeginSend();
                         pending = true;
-                    }, token, published);
+                    }, token, published, absolute);
                 }
                 catch { ObservationCallDiagnostics.Replay(35); throw; }
                 ObservationCallDiagnostics.Replay(31, result.RequestId ?? 0, (int)result.State);
+                if (result is { DispatchBegan: true, State: GuaRemoteDispatchState.Rejected })
+                {
+                    record(absolute, result.AwaitConfirmation());
+                    return new ReplaySend<GuardedUiReceipt>(result, false)
+                    { ConfirmRejection = () => record(absolute, result) };
+                }
                 record(absolute, result);
                 return new ReplaySend<GuardedUiReceipt>(result,
                     result.State is GuaRemoteDispatchState.Enqueued or GuaRemoteDispatchState.Completed);

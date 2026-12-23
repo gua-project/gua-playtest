@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Gua.Core;
 using Gua.Testing;
 
@@ -41,6 +42,11 @@ public sealed record GuardedUiReceipt(GuaRemoteDispatchState State, bool Dispatc
     public string? ActionExecutionId { get; init; }
     public string? ActionId { get; init; }
     public JsonElement? Selector { get; init; }
+    // The CLI writes the absolute step with the Replay input hashes in its
+    // trace envelope. Do not add Replay metadata to ordinary UI responses.
+    [JsonIgnore] public int? ReplayStep { get; internal init; }
+    [JsonIgnore] public bool HasTerminalReply => State == GuaRemoteDispatchState.Completed ||
+        State == GuaRemoteDispatchState.Rejected && DispatchBegan;
     private ActionAttemptStatus? EndedAs { get; init; }
     public string Status => (EndedAs ?? State switch
     {
@@ -50,7 +56,7 @@ public sealed record GuardedUiReceipt(GuaRemoteDispatchState State, bool Dispatc
         _ => ActionAttemptStatus.Pending
     }).ToString();
     // Keep the original host reply even if the Runner could not adopt it.
-    public GuardedUiReceipt AwaitConfirmation() => State == GuaRemoteDispatchState.Completed && EndedAs is null
+    public GuardedUiReceipt AwaitConfirmation() => HasTerminalReply && EndedAs is null
         ? this with { EndedAs = ActionAttemptStatus.Pending } : this;
     public GuardedUiReceipt EndWait(bool cancelled) => Status == nameof(ActionAttemptStatus.Pending)
         ? this with { EndedAs = cancelled ? ActionAttemptStatus.Aborted : ActionAttemptStatus.TimedOut } : this;
@@ -111,7 +117,7 @@ public sealed class GuardedUiClick : IDisposable
     // A replay attempt must resolve the same unique selector again, on the
     // revision submitted to the host. Never dispatch to a prior query result.
     internal GuardedUiReceipt Dispatch(JsonObject selector, GuaActionRequest request, Action beforeDispatch,
-        CancellationToken token, TaskCompletionSource? published = null)
+        CancellationToken token, TaskCompletionSource? published = null, int? replayStep = null)
     {
         lock (gate)
         {
@@ -119,6 +125,7 @@ public sealed class GuardedUiClick : IDisposable
             if (receipt is not null) return receipt;
             receipt = new(GuaRemoteDispatchState.Rejected, false, null, null, "preflight-rejected", SourceId, SessionEpoch, profile.ToString(), 0)
             {
+                ReplayStep = replayStep,
                 ActionExecutionId = Guid.NewGuid().ToString("N"),
                 ActionId = JsonNamingPolicy.CamelCase.ConvertName(request.Action.ToString()),
                 Selector = JsonSerializer.SerializeToElement(selector)

@@ -204,7 +204,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
                 {
                     if (sample is not null) Volatile.Write(ref sample.Gate, System.Diagnostics.Stopwatch.GetTimestamp());
                     return Capture(checkpoint);
-                });
+                }, capture: true);
                 if (sample is not null) { Volatile.Write(ref sample.Observation, result.Run); Volatile.Write(ref sample.Outcome, 1); }
                 return select(result);
             }
@@ -219,22 +219,32 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         if (sample is not null) Volatile.Write(ref sample.Task, task);
         return new(task);
     }
-    private T Cancellable<T>(CancellationToken token, Func<T> operation)
+    private T Cancellable<T>(CancellationToken token, Func<T> operation, bool capture = false)
     {
         lock (gate)
         {
             token.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(closed, this);
+            // Only the synchronized feed has a Run owner that joins a
+            // superseded read and arbitrates both samples. Standalone reads
+            // and preparation still propagate the caller's cancellation.
+            bool retainEvidence = capture && synchronized;
             // This optional lane admits standard UI snapshots only. Each scope
             // establishes a full boundary and claims no lost delta continuity.
             if (scopedSnapshots) currentObservations = createObservations();
-            try { var result = operation(); token.ThrowIfCancellationRequested(); return result; }
-            catch (InvalidDataException error) when (RuntimeRunConnector.FailureCode(error) is { } code && !token.IsCancellationRequested)
+            try
+            {
+                var result = operation();
+                if (!retainEvidence) token.ThrowIfCancellationRequested();
+                return result;
+            }
+            catch (InvalidDataException error) when (RuntimeRunConnector.FailureCode(error) is { } code &&
+                (retainEvidence || !token.IsCancellationRequested))
             {
                 connectionFailure = code;
                 throw;
             }
-            catch (Exception) when (token.IsCancellationRequested) { throw new OperationCanceledException(token); }
+            catch (Exception) when (!retainEvidence && token.IsCancellationRequested) { throw new OperationCanceledException(token); }
             finally
             {
                 if (scopedSnapshots) { currentObservations?.Dispose(); currentObservations = null; }

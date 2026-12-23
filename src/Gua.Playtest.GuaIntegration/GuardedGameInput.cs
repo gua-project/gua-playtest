@@ -18,10 +18,12 @@ public sealed record GuardedInputReceipt(string RunId, string ActionExecutionId,
 {
     public bool DispatchBegan => Stage != ConfirmedActionStage.NotSent;
     public JsonElement? Completion { get; init; }
-    public GuardedInputReceipt AwaitConfirmation() => Status is ActionAttemptStatus.Succeeded or ActionAttemptStatus.Failed
+    public GuardedInputReceipt AwaitConfirmation() => Status is ActionAttemptStatus.Succeeded or ActionAttemptStatus.Failed ||
+        DispatchBegan && Status == ActionAttemptStatus.Rejected
         ? this with { Status = ActionAttemptStatus.Pending } : this;
     public GuardedInputReceipt EndWait(bool cancelled) => Status == ActionAttemptStatus.Pending
-        ? this with { Status = cancelled ? ActionAttemptStatus.Aborted : ActionAttemptStatus.TimedOut, Reason = "completion-unconfirmed" }
+        ? this with { Status = cancelled ? ActionAttemptStatus.Aborted : ActionAttemptStatus.TimedOut,
+            Reason = State == GuaRemoteDispatchState.Rejected ? Reason : "completion-unconfirmed" }
         : this;
 }
 

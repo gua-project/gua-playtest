@@ -341,8 +341,7 @@ public sealed partial class GuaRunArtifactsTests
         var playback = new GuaGuardedUiReplay(new(["click"], [], 100, 65536), () => click,
             _ => throw new InvalidOperationException("UnexpectedSuffix"), () => { }, _ => { }, (_, receipt) =>
             {
-                capture.TakeClickAttempt();
-                latest = receipt;
+                capture.RetainClick(receipt, ref latest);
                 if (receipt.State != GuaRemoteDispatchState.Enqueued) return;
                 Assert.True(host.TryConsumeAction(GuaActionType.Click, "load", out var request));
                 consumed = request.RequestId;
@@ -534,9 +533,8 @@ public sealed partial class GuaRunArtifactsTests
             var observations = new Dictionary<string, (string TraceId, ulong Revision)>();
             GuardedClickRecording? recording = null;
             GuardedUiReceipt? latest = null;
-            bool closed = false;
             var explore = new ScriptedUiExplore(new(proxy.Endpoint), () => connection, clock, "start", 100, 65536,
-                timeout, () => { }, run.PostException, r => { if (!closed) latest = r; },
+                timeout, () => { }, run.PostException, r => capture.RetainClick(r, ref latest),
                 click => recording = new(click, "start", _ => true, data => data, 65536, 100, 1024, deadline.Token),
                 (id, snapshot) => observations.Add(id, (capture.Observe(id, ObservationBoundary.Before, capture.Trace.Mark("public"),
                     "planner-public", "Player UI point snapshot", "snapshot", new(snapshot.Identity.SourceId,
@@ -564,7 +562,6 @@ public sealed partial class GuaRunArtifactsTests
                 Assert.False(await driver.WaitAsync(TimeSpan.FromSeconds(3)));
                 var snapshot = run.CapturePrimary();
                 Assert.Contains(snapshot.Events, e => e.Reason == RunReason.ActionUnconfirmed);
-                closed = true;
                 capture.CloseActionWaits(snapshot, ref latest);
                 Assert.Equal("DispatchAttempted", latest!.Stage);
                 Assert.Equal("TimedOut", latest.Status);
@@ -573,6 +570,8 @@ public sealed partial class GuaRunArtifactsTests
                 release.TrySetResult();
                 await recording!.ReleaseAsync(deadline.Token);
                 await explore.ReleaseAsync(deadline.Token);
+                Assert.Equal("TimedOut", latest.Status);
+                Assert.Null(latest.RequestId);
                 await capture.CompleteAsync(Outcome(snapshot.Primary), DateTimeOffset.UtcNow);
                 var proposal = Assert.IsType<ScriptedUiExplore.ProposalReference>(explore.DecisionReference);
                 var basis = observations[proposal.BasedOnObservationId];

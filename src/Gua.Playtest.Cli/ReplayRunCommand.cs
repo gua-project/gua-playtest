@@ -126,24 +126,13 @@ internal static class ReplayRunCommand
             bool capturesDisabled = false;
             long captureSequence = 0;
             GuardedUiReceipt? lastClick = null;
-            void RecordClick(int beforeStep, GuardedUiReceipt receipt)
+            var replayTrace = new ReplayTraceSource(replay.PlanSha256, replay.RecordingSha256);
+            void RecordClick(int beforeStep, GuardedUiReceipt reply)
             {
                 lock (captureGate)
                 {
-                    if (capturesClosed) return;
-                    artifacts.TakeClickAttempt();
-                    lastClick = receipt = receipt with { RunId = store.RunId };
-                    if (capturesDisabled ||
-                        receipt.State == GuaRemoteDispatchState.Completed && receipt.Status == nameof(ActionAttemptStatus.Pending)) return;
-                    capturesDisabled = !ObservationRunCommand.CaptureWithoutPrimaryAuthority(() =>
-                    {
-                        var enqueued = receipt.State == GuaRemoteDispatchState.Enqueued;
-                        var step = artifacts.Trace.BeginStep(GuaTraceStepKind.Mark, enqueued ? "Guarded UI submission" : "Guarded UI completion");
-                        if (string.IsNullOrEmpty(step) || !artifacts.Trace.Record(step, "runner.ui-replay", JsonSerializer.SerializeToElement(new
-                            { beforeStep, planSha256 = replay.PlanSha256, recordingSha256 = replay.RecordingSha256, receipt })))
-                            throw new InvalidOperationException("TraceCapacityReached");
-                        artifacts.Trace.EndStep(step, enqueued || receipt.State == GuaRemoteDispatchState.Completed && receipt.Succeeded == true ? GuaTraceOutcome.Passed : GuaTraceOutcome.Failed);
-                    }, artifacts.MarkCaptureFailure);
+                    if (capturesClosed || artifacts.RetainClick(reply, ref lastClick) is not { } receipt || capturesDisabled) return;
+                    capturesDisabled = !replayTrace.Record(artifacts, beforeStep, receipt);
                 }
             }
             var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value);
@@ -200,7 +189,7 @@ internal static class ReplayRunCommand
                         lock (captureGate)
                         {
                             capturesClosed = true;
-                            artifacts.CloseActionWaits(snapshot, ref lastClick, acceptedSetup: preparation.AcceptedSetup);
+                            artifacts.CloseActionWaits(snapshot, ref lastClick, acceptedSetup: preparation.AcceptedSetup, replay: replayTrace);
                             return artifacts.ConfirmPrimaryAsync(snapshot, cancel);
                         }
                     }, trialStore: store);

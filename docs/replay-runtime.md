@@ -129,7 +129,11 @@ use the separate explicit [plan accept](plan-adoption.md) with both approval fla
 The source Recording remains an input. Recording capture for this Run is
 `NotExecuted`. `details.click` reports only the last dispatch receipt for
 compatibility. Inspect the Gua Trace for each dispatch's absolute step and
-retained Plan/Recording hashes. Gua owns Recording parsing, Trace and HTML
+retained Plan/Recording hashes. If enqueue is still blocked at the primary,
+Trace records the attempted dispatch with its original `beforeStep` and both
+hashes, without inventing a request ID. A timely host rejection spends the
+attempt, completes no step and stops the suffix.
+Gua owns Recording parsing, Trace and HTML
 rendering. Publish results, counts and hashes only. Keep inputs and the
 authority key private.
 
