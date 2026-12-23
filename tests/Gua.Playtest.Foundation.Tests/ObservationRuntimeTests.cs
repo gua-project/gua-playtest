@@ -186,11 +186,15 @@ public sealed class ObservationRuntimeTests : IDisposable
         goal["read"]!["target"]!["selector"]!["id"]!["value"] = "start";
         goal["expected"]!["value"] = true;
         scenario["constraints"]!["maxActions"] = 1;
-        scenario["constraints"]!["maxDurationMilliseconds"] = 5000;
+        // Use the same finite native window as the scripted single-click runs.
+        // A_final_input_keeps_both_original_deadlines exercises the 1000 ms
+        // result and 1500 ms observation boundaries with an explicit clock.
+        scenario["constraints"]!["maxDurationMilliseconds"] = 15000;
         environment["profile"] = input ? "Debug" : "Player";
         environment["permissions"]!["actionIds"] = new JsonArray(input ? "move" : "click");
         environment["permissions"]!["reads"] = new JsonArray(goal["read"]!.DeepClone());
-        environment["limits"]!["waitTimeoutMilliseconds"] = 1500;
+        environment["limits"]!["waitTimeoutMilliseconds"] = 5000;
+        environment["limits"]!["maxSegmentMilliseconds"] = 5000;
         File.WriteAllText(Path.Combine(root, "scenario.json"), scenario.ToJsonString());
         File.WriteAllText(Path.Combine(root, "environment.json"), environment.ToJsonString());
         var option = input ? "--press-action" : "--target-id";
@@ -205,6 +209,9 @@ public sealed class ObservationRuntimeTests : IDisposable
         Assert.Equal(1, details["actions"]!.GetValue<int>());
         var receipt = input ? Assert.Single(details["inputs"]!.AsArray()) : details["click"];
         Assert.Equal("Succeeded", receipt!["status"]!.GetValue<string>());
+        Assert.Equal("HostCompleted", receipt["stage"]!.GetValue<string>());
+        Assert.True(receipt["succeeded"]!.GetValue<bool>());
+        Assert.True(receipt["requestId"]!.GetValue<ulong>() > 0);
         Assert.Equal(delayedGoal ? "GoalSatisfied" : "ActionsExhausted", result["code"]!.GetValue<string>());
         Assert.Equal(delayedGoal ? 0 : 1, exit);
         Assert.Equal(delayedGoal, File.Exists(args[^1] + ".goal"));

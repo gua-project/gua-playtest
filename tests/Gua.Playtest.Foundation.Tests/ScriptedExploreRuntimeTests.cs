@@ -64,8 +64,7 @@ public sealed class ScriptedExploreRuntimeTests
         environment["limits"]!["cleanupTimeoutMilliseconds"] = 3000;
         environment["limits"]!["waitTimeoutMilliseconds"] = 1000;
         environment["limits"]!["maxDecisions"] = 4;
-        var nativeProgress = mode is "ui-click-host" or "ui-click-host-no-goal" or "roundtrip" or "condition-roundtrip"
-            or "ui-click-host-no-result" or "cancel-consumed" or "ui-click-host-private-event";
+        var nativeProgress = expectedClicks == 1;
         if (nativeProgress)
         {
             // Native composition checks real clicks and independent Goal outcomes,
@@ -204,7 +203,13 @@ public sealed class ScriptedExploreRuntimeTests
         if (mode == "ui-click-host-fail")
         {
             Assert.Equal("ActionFailed", result.RootElement.GetProperty("code").GetString());
+            Assert.Equal(1, details.GetProperty("plannerRequests").GetInt32());
+            Assert.Equal(1, details.GetProperty("decisions").GetInt32());
             var click = details.GetProperty("click");
+            var rows = hostEvidence.GetProperty("journal").GetProperty("rows").EnumerateArray().ToArray();
+            var consumed = Assert.Single(rows, row => row.GetProperty("phase").GetInt32() == 50);
+            Assert.Equal(click.GetProperty("requestId").GetInt64(), consumed.GetProperty("operation").GetInt64());
+            Assert.Single(rows, row => row.GetProperty("phase").GetInt32() == 53);
             Assert.Equal("Failed", click.GetProperty("status").GetString());
             Assert.Equal("HostCompleted", click.GetProperty("stage").GetString());
             Assert.False(click.GetProperty("succeeded").GetBoolean());

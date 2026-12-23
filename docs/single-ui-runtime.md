@@ -56,6 +56,14 @@ satisfy the Goal within that window. Expiry records WaitExpired and does not
 extend to MaxDuration.
 Other eligible causes, including exhausted actions, retain normal result priority.
 
+The Windows list tests give the native host five seconds to confirm and
+observe the last affordable request within a 15-second Run. They require
+one real completion and no suffix dispatch, both with a delayed Goal and
+with no Goal. A separate guarded input test uses a controlled clock to
+preserve the original boundaries. A host success at 999 ms leaves the
+observation deadline at 1500 ms, so a Goal at 1499 ms succeeds and one at
+1500 ms is too late. A host success at 1000 ms is already unconfirmed.
+
 An uncertain receipt/completion is terminal and has no retry/resend. A rejected
 preflight remains unsent; a dispatch already attempted consumes its action even
 when execution is unconfirmed. The command emits actual guarded receipt facts

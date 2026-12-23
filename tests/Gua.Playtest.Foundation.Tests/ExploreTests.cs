@@ -543,14 +543,17 @@ public sealed class ExploreTests
         Assert.Single(planner.Inputs);
     }
 
-    [Fact]
-    public async Task An_on_time_failed_receipt_is_confirmed_once_and_still_fails_the_run()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(999)]
+    public async Task An_on_time_failed_receipt_is_confirmed_once_and_still_fails_the_run(int receiptAt)
     {
         var s = new Setup();
         var planner = new Planner(_ => Action());
         var work = new Work(async (_, calls, token) =>
         {
             await calls.SendAsync(0, before => { before(); return new ExploreSend<bool>(true, true); }, token);
+            s.Clock.At(receiptAt);
             return new(ExploreWorkStatus.Failed, true);
         });
         Assert.False(await s.Execute(planner, work));

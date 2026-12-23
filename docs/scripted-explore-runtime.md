@@ -151,7 +151,15 @@ observation, including on the original e11ac4d baseline. The test requires one
 click and decision, GoalSatisfied, CaptureFailed with zero recorded actions,
 incomplete post-processing and exit 11. It checks that no Recording was saved
 and the private completion marker is absent from output and saved artifacts.
-Other fixture rows, contract examples and product timeouts are unchanged. A response
+All rows expecting a native click share this window, including the negative
+host response and objective-only finish. The negative case also matches
+the host consumption journal to the request ID and checks one completion
+emission attempt, the original error and the Runner's failed result.
+In Windows CI the earlier one-second limit expired before this click
+was dispatched. This test reported no action and could not verify the
+negative response. Controlled tests check that a failure at 999 ms is
+confirmed once and one at 1000 ms remains unconfirmed.
+Zero-click fixture rows, contract examples and product timeouts are unchanged. A response
 can still correctly expire before send if it exceeds the fixture's finite limit.
 These are explicit integration-test inputs, not changed product defaults.
 

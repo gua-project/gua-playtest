@@ -18,6 +18,78 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed partial class GuaRunArtifactsTests
 {
+    // Hold the result until the monitor is watching the enqueued request.
+    // Only a confirmed response can arm the final observation opportunity.
+    private sealed class InputWindow(ActionClock clock, int goalAt, ManualResetEventSlim polling) : IRunObservationFeed
+    {
+        internal GuardedInputReceipt? Latest;
+        private bool goal;
+        public ValueTask<RunObservation> CaptureAsync(CancellationToken token)
+            => ValueTask.FromResult(new RunObservation(clock.Elapsed, RunTests.Unit(goal ? "true" : "false"), new([])));
+        public ValueTask WaitForChangeAsync(CancellationToken token)
+        {
+            if (Latest?.Stage == ConfirmedActionStage.Enqueued) polling.Set();
+            if (Latest?.Status != ActionAttemptStatus.Succeeded || goal) return clock.WaitForChangeAsync(token);
+            goal = true;
+            clock.Reach(TimeSpan.FromMilliseconds(goalAt));
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Theory]
+    [InlineData(999, 1499, RunReason.GoalSatisfied)]
+    [InlineData(999, 1500, RunReason.ActionsExhausted)]
+    [InlineData(1000, 1499, RunReason.ActionUnconfirmed)]
+    public async Task A_final_input_keeps_both_original_deadlines(int resultAt, int goalAt, RunReason expected)
+    {
+        using var host = new GuaRuntime();
+        using var source = new BridgeObservations(Serve(host), GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        await using var capture = new GuaRunArtifacts(Store(), Metadata, Limits, Options(), Redactor);
+        using var input = source.CreateGuardedGameInput(capture.RunId, 2, ["move"]);
+        var clock = new ActionClock();
+        var limit = TimeSpan.FromSeconds(5);
+        var run = new RunSession(new(limit, limit, limit, limit, TimeSpan.FromMilliseconds(1500),
+            TimeSpan.FromMilliseconds(1000), 1, 2, 1, 100), clock, clock, RunTests.Condition());
+        run.BeginPreparation();
+        run.BeginRunning();
+        using var polling = new ManualResetEventSlim();
+        var feed = new InputWindow(clock, goalAt, polling);
+        var receipts = new Dictionary<string, GuardedInputReceipt>();
+        ulong? requestId = null;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await GuardedActionDriver.ExecuteAsync(run, clock, feed, capture.Dispatch.Input, before =>
+        {
+            var sent = input.Send("first", GameInputVerb.Press, "move", before, progress: capture.Dispatch.Input);
+            Assert.True(host.TryConsumeGameInput(out var request));
+            requestId = request.RequestId;
+            host.CompleteGameInput(request, true);
+            return sent;
+        }, () =>
+        {
+            polling.Wait(deadline.Token);
+            var result = input.Poll("first");
+            clock.Reach(TimeSpan.FromMilliseconds(resultAt));
+            return result;
+        }, receipt =>
+        {
+            capture.Dispatch.Input.Take();
+            receipts[receipt.ActionExecutionId] = feed.Latest = receipt;
+        }, () => { }, deadline.Token, waitForGoal: false);
+        var snapshot = run.CapturePrimary();
+        GuardedUiReceipt? click = null;
+        capture.CloseActionWaits(snapshot, ref click, receipts);
+        var receipt = Assert.Single(receipts.Values);
+        Assert.Equal(1, run.Budget.Snapshot.Actions);
+        Assert.Equal(requestId, receipt.RequestId);
+        Assert.Equal(ConfirmedActionStage.HostCompleted, receipt.Stage);
+        Assert.True(receipt.Succeeded);
+        Assert.Equal(resultAt == 1000 ? ActionAttemptStatus.TimedOut : ActionAttemptStatus.Succeeded, receipt.Status);
+        Assert.Equal(expected, snapshot.Primary.Cause.Reason);
+        Assert.Equal(expected != RunReason.GoalSatisfied, snapshot.Events.Any(e => e.Reason == RunReason.WaitExpired));
+        Assert.Equal(resultAt == 1000 ? resultAt : goalAt, clock.Elapsed.TotalMilliseconds);
+        Assert.False(host.TryConsumeGameInput(out _));
+    }
+
     // An enqueue reply supersedes the first observation. Keep the actual
     // synchronous read in flight until the monitor cancels just its waiter.
     private sealed class OverlapFeed(GuaObservationConnection connection, Task sent, Action<bool> publish,
