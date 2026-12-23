@@ -8,8 +8,34 @@ public sealed record ObservedState(string Source, string RuntimeId, string Name,
     string? ElementType, string? EnumType);
 public sealed record ObservedUi(string Id, string[] Actions);
 public sealed record PublicRange(double Minimum, double Maximum);
+public sealed record SchemaBounds(double? Minimum, double? Maximum);
 public sealed record DeclaredAction(string Id, string ArgumentType, PublicRange? Range, bool Holdable,
-    string Risk, bool RequiresConfirmation);
+    string Risk, bool RequiresConfirmation)
+{
+    public SchemaBounds? Number { get; init; }
+    public SchemaBounds? X { get; init; }
+    public SchemaBounds? Y { get; init; }
+    public int? MinLength { get; init; }
+    public int? MaxLength { get; init; }
+
+    internal bool ValidConstraints(bool metadata)
+    {
+        if (Range is { } r && (ArgumentType is "button" or "text" || !double.IsFinite(r.Minimum) ||
+            !double.IsFinite(r.Maximum) || r.Minimum > r.Maximum)) return false;
+        if (Number is null && X is null && Y is null && MinLength is null && MaxLength is null) return true;
+        if (!metadata || Number is not null && ArgumentType != "axis1d" ||
+            (X is not null || Y is not null) && ArgumentType != "vector2" ||
+            (MinLength.HasValue || MaxLength.HasValue) && ArgumentType != "text") return false;
+        return MinLength is not (< 0 or > 40) && MaxLength is not (< 0 or > 40) && !(MinLength > MaxLength) &&
+            Valid(Number) && Valid(X) && Valid(Y);
+
+        bool Valid(SchemaBounds? bounds) => bounds is null ||
+            (bounds.Minimum is not null || bounds.Maximum is not null) &&
+            !(bounds.Minimum > bounds.Maximum || bounds.Minimum < Range?.Minimum || bounds.Maximum > Range?.Maximum ||
+                bounds.Minimum > Range?.Maximum || bounds.Maximum < Range?.Minimum) &&
+            double.IsFinite(bounds.Minimum ?? 0) && double.IsFinite(bounds.Maximum ?? 0);
+    }
+}
 
 public sealed record PublicCatalog(int SchemaVersion, string BuildId, string Profile, string Scope,
     string Completeness, string StateSource, string UiSource, string ActionSource,
@@ -25,7 +51,7 @@ public sealed record PublicCatalog(int SchemaVersion, string BuildId, string Pro
         if (SchemaVersion != 1 || !Regex.IsMatch(BuildId, @"\A[A-Za-z0-9_-]{1,80}\z") ||
             Profile != "player" || Scope != "currentSession" || Completeness != "partial" ||
             StateSource != "observe-v1" || UiSource != "ui-tree-v2" ||
-            ActionSource != (DeclaredActions is null ? "unsupported" : "game-input-actions-v1") ||
+            (DeclaredActions is null ? ActionSource != "unsupported" : ActionSource is not ("game-input-actions-v1" or "game-input-actions-v2")) ||
             ObservedStates.Length > MaxEntries || ObservedUi.Length > MaxEntries || DeclaredActions?.Length > MaxEntries)
             throw new InvalidDataException();
 
@@ -52,8 +78,7 @@ public sealed record PublicCatalog(int SchemaVersion, string BuildId, string Pro
             if (a is null || !Regex.IsMatch(a.Id, @"\A[a-z][a-z0-9_.-]{0,126}\z") || !ids.Add(a.Id) ||
                 a.ArgumentType is not ("button" or "text" or "axis1d" or "vector2") ||
                 a.Risk is not ("safe" or "caution" or "dangerous") ||
-                a.Range is { } range && (a.ArgumentType is "button" or "text" || !double.IsFinite(range.Minimum) ||
-                    !double.IsFinite(range.Maximum) || range.Minimum > range.Maximum))
+                !a.ValidConstraints(ActionSource == "game-input-actions-v2"))
                 throw new InvalidDataException();
         }
     }

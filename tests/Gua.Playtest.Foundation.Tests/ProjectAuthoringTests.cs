@@ -99,6 +99,8 @@ public sealed class ProjectAuthoringTests : IDisposable
         await Check(2, "InvalidProject", check);
         File.WriteAllText(config, """{"schemaVersion":1,"files":[],"files":["scenario.json"]}""");
         await Check(2, "InvalidProject", check);
+        File.WriteAllText(config, """{"schemaVersion":1,"files":["scenario.json","./scenario.json"]}""");
+        await Check(2, "InvalidProject", check);
 
         var fixtures = Path.Combine(FixtureCase.Repository, "fixtures/contracts");
         File.Copy(Path.Combine(fixtures, "scenario.json"), PathIn("PRIVATE.json"));

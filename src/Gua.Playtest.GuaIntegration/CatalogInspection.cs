@@ -1,37 +1,39 @@
+using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using Gua.Core;
 using Gua.Testing;
 
 namespace Gua.Playtest.GuaIntegration;
 
 public static class CatalogInspection
 {
-    // Gua.Testing 1.4.1 exposes the profile-projected v1 Action Map on a
-    // dedicated session. No dispatch, subscription, reset or setup is required.
-    public static PublicCatalog Capture(RuntimeNetworkProfile profile, ReadOnlySpan<byte> key, CancellationToken token)
+    // The guarded SDK session opens a second socket and checks only sourceId.
+    // Bracket UI and Action Map reads on one authenticated connection.
+    public static async Task<PublicCatalog> CaptureAsync(RuntimeNetworkProfile profile, ReadOnlyMemory<byte> key, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!RuntimeNetworkObservation.ValidKey(key)) throw new InvalidDataException();
-        var secret = Encoding.ASCII.GetString(key);
+        if (!RuntimeNetworkObservation.ValidKey(key.Span)) throw new InvalidDataException();
+        var secret = Encoding.ASCII.GetString(key.Span);
         var endpoint = new GuaNetworkBridgeEndpoint(profile.Endpoint.AbsoluteUri, secret);
-        using var context = new GuaWebSocketContext(endpoint, TimeSpan.FromSeconds(5));
-        using var interrupt = token.Register(context.Dispose);
-        var version = context.GetVersion();
+        using var socket = new ClientWebSocket();
+        await endpoint.ConnectAsync(socket, token);
+        var version = GuaVersion.Parse(await QueryAsync(socket, 1, "get_version", token));
         version.EnsureCompatible("2", 1, ["observe_v1", "semantic_ui_tree_v2"]);
-        var before = Snapshot(context.GetObserveSnapshotJson()).GetProperty("document");
+        var before = Snapshot(await QueryAsync(socket, 2, "get_observe_snapshot", token)).GetProperty("document");
         var source = before.GetProperty("sourceId").GetString()!;
         var epoch = before.GetProperty("sessionEpoch").GetUInt64();
-        var tree = Read(context.GetUiTreeJson(), "ui-tree.schema.json");
+        var tree = Read(await QueryAsync(socket, 3, "get_ui_tree", token), "ui-tree.schema.json");
+        if (tree.GetProperty("nodes").GetArrayLength() > PublicCatalog.MaxEntries) throw new InvalidDataException();
         RuntimeNetworkObservation.ConfirmBuild(tree, profile, token);
         DeclaredAction[]? actions = null;
+        bool metadata = version.Capabilities.Contains("semantic_game_input_metadata_v1");
         if (version.Capabilities.Contains("semantic_game_input_v1"))
         {
-            using var session = context.CreateGuardedDispatchSession(source);
-            token.ThrowIfCancellationRequested();
-            actions = Actions(session.GetGameInputActionsJson(), epoch);
+            var command = metadata ? "get_game_input_actions_v2" : "get_game_input_actions";
+            actions = Actions(await QueryAsync(socket, 4, command, token), epoch, metadata);
         }
-        token.ThrowIfCancellationRequested();
-        var snapshot = Snapshot(context.GetObserveSnapshotJson());
+        var snapshot = Snapshot(await QueryAsync(socket, 5, "get_observe_snapshot", token));
         var after = snapshot.GetProperty("document");
         var frame = tree.GetProperty("frameSequence").GetUInt64();
         if (after.GetProperty("sourceId").GetString() != source || after.GetProperty("sessionEpoch").GetUInt64() != epoch ||
@@ -40,10 +42,37 @@ public static class CatalogInspection
             tree.GetProperty("revision").GetUInt64() != after.GetProperty("uiRevision").GetUInt64())
             throw new InvalidDataException();
 
-        var result = Project(profile.Build, snapshot, tree, actions);
+        var result = Project(profile.Build, snapshot, tree, actions, metadata);
         RejectCredentialEcho(result, secret);
         token.ThrowIfCancellationRequested();
         return result;
+    }
+
+    private static async Task<string> QueryAsync(ClientWebSocket socket, int id, string type, CancellationToken token)
+    {
+        await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { id, type }).AsMemory(),
+            WebSocketMessageType.Text, true, token);
+        // The bridge also pushes unsolicited snapshots. Only consume a matching
+        // successful reply, with finite byte, notification and overall time limits.
+        var buffer = new byte[PublicCatalog.MaxBytes];
+        for (int i = 0; i < 64; i++)
+        {
+            int count = 0;
+            ValueWebSocketReceiveResult frame;
+            do
+            {
+                if (count == buffer.Length) throw new InvalidDataException();
+                frame = await socket.ReceiveAsync(buffer.AsMemory(count), token);
+                if (frame.MessageType != WebSocketMessageType.Text) throw new InvalidDataException();
+                count += frame.Count;
+            } while (!frame.EndOfMessage);
+            using var reply = JsonDocument.Parse(buffer.AsMemory(0, count), new() { AllowDuplicateProperties = false, MaxDepth = 32 });
+            var root = reply.RootElement;
+            if (!root.TryGetProperty("id", out var correlation) && root.GetProperty("type").ValueEquals("snapshot")) continue;
+            if (correlation.GetInt32() != id || !root.GetProperty("ok").GetBoolean()) throw new InvalidDataException();
+            return root.GetProperty("result").GetRawText();
+        }
+        throw new InvalidDataException();
     }
 
     // Test variable-length identifiers before building either output buffer.
@@ -68,29 +97,62 @@ public static class CatalogInspection
     {
         var snapshot = Read(json, "observe-transport-v1.schema.json");
         var document = snapshot.GetProperty("document");
+        BridgeObservations.ValidateCounters(document);
         if (document.GetProperty("kind").GetString() != "snapshot" || document.GetProperty("profile").GetString() != "player" ||
             document.GetProperty("entries").GetArrayLength() > PublicCatalog.MaxEntries ||
             document.GetProperty("entries").GetArrayLength() != snapshot.GetProperty("catalogs").GetArrayLength())
             throw new InvalidDataException();
+        foreach (var entry in document.GetProperty("entries").EnumerateArray()) BridgeObservations.ValidateCounters(entry);
         return snapshot;
     }
 
-    internal static DeclaredAction[] Actions(string json, ulong epoch)
+    internal static DeclaredAction[] Actions(string json, ulong epoch, bool metadata = false)
     {
-        var map = Read(json, "game-input-actions.schema.json");
+        var map = Read(json, metadata ? "game-input-actions-v2.schema.json" : "game-input-actions.schema.json");
+        BridgeObservations.ValidateCounters(map);
         if (map.GetProperty("sessionEpoch").GetUInt64() != epoch ||
             map.GetProperty("actions").GetArrayLength() > PublicCatalog.MaxEntries)
             throw new InvalidDataException();
         return map.GetProperty("actions").EnumerateArray()
             .Where(a => !a.TryGetProperty("agentExposure", out var exposure) || exposure.GetString() != "private")
-            .Select(a => new DeclaredAction(a.GetProperty("id").GetString()!, a.GetProperty("valueType").GetString()!,
-                a.TryGetProperty("range", out var range)
-                    ? new PublicRange(range.GetProperty("minimum").GetDouble(), range.GetProperty("maximum").GetDouble()) : null,
-                a.GetProperty("holdable").GetBoolean(), a.GetProperty("risk").GetString()!,
-                a.GetProperty("requiresConfirmation").GetBoolean())).ToArray();
+            .Select(Definition).ToArray();
     }
 
-    internal static PublicCatalog Project(string build, JsonElement snapshot, JsonElement tree, DeclaredAction[]? actions)
+    private static DeclaredAction Definition(JsonElement a)
+    {
+        var action = new DeclaredAction(a.GetProperty("id").GetString()!, a.GetProperty("valueType").GetString()!,
+            a.TryGetProperty("range", out var range)
+                ? new PublicRange(range.GetProperty("minimum").GetDouble(), range.GetProperty("maximum").GetDouble()) : null,
+            a.GetProperty("holdable").GetBoolean(), a.GetProperty("risk").GetString()!,
+            a.GetProperty("requiresConfirmation").GetBoolean());
+        if (!a.TryGetProperty("valueSchema", out var schema)) return action;
+        // The SDK schema binds valueType to the shape. Exclude all free text,
+        // including nested descriptions and examples.
+        return action.ArgumentType switch
+        {
+            "axis1d" => action with { Number = Bounds(schema) },
+            "vector2" => action with
+            {
+                X = Bounds(schema.GetProperty("properties").GetProperty("x")),
+                Y = Bounds(schema.GetProperty("properties").GetProperty("y"))
+            },
+            "text" => action with
+            {
+                MinLength = schema.TryGetProperty("minLength", out var min) ? min.GetInt32() : null,
+                MaxLength = schema.TryGetProperty("maxLength", out var max) ? max.GetInt32() : null
+            },
+            _ => action
+        };
+
+        static SchemaBounds? Bounds(JsonElement schema)
+        {
+            double? min = schema.TryGetProperty("minimum", out var lower) ? lower.GetDouble() : null;
+            double? max = schema.TryGetProperty("maximum", out var upper) ? upper.GetDouble() : null;
+            return min is null && max is null ? null : new(min, max);
+        }
+    }
+
+    internal static PublicCatalog Project(string build, JsonElement snapshot, JsonElement tree, DeclaredAction[]? actions, bool metadata = false)
     {
         var catalogs = snapshot.GetProperty("catalogs");
         var states = new List<ObservedState>();
@@ -115,7 +177,7 @@ public static class CatalogInspection
             .Select(n => new ObservedUi(n.GetProperty("id").GetString()!,
                 n.GetProperty("actions").EnumerateArray().Select(a => a.GetString()!).ToArray())).ToArray();
         var result = new PublicCatalog(1, build, "player", "currentSession", "partial", "observe-v1", "ui-tree-v2",
-            actions is null ? "unsupported" : "game-input-actions-v1", states.ToArray(), ui, actions);
+            actions is null ? "unsupported" : metadata ? "game-input-actions-v2" : "game-input-actions-v1", states.ToArray(), ui, actions);
         result.Validate();
         return result;
     }

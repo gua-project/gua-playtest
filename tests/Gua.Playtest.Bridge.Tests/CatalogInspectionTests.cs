@@ -71,11 +71,57 @@ public sealed class CatalogInspectionTests
     }
 
     [Fact]
+    public void MetadataPublishesOnlyCompatibleBoundsAndNeverExamples()
+    {
+        var action = JsonNode.Parse(Action)!;
+        action["valueSchema"] = JsonNode.Parse("""
+            {"type":"object","properties":{"x":{"type":"number","minimum":-0.5,"description":"PRIVATE"},
+             "y":{"type":"number","maximum":0.75}},"required":["x","y"],"additionalProperties":false}
+            """);
+        action["examples"] = JsonNode.Parse("""[{"x":0.25,"y":0.125}]""");
+        PublicCatalog Capture()
+        {
+            var map = $$"""{"schemaVersion":2,"sessionEpoch":7,"revision":2,"context":"shop","actions":[{{action}}]}""";
+            return CatalogInspection.Project("test", Transport(Entry), JsonSerializer.SerializeToElement(new { nodes = Array.Empty<object>() }),
+                CatalogInspection.Actions(map, 7, true), true);
+        }
+        var catalog = Capture();
+        var move = Assert.Single(catalog.DeclaredActions!);
+        Assert.Equal(new SchemaBounds(-0.5, null), move.X);
+        Assert.Equal(new SchemaBounds(null, 0.75), move.Y);
+        Assert.DoesNotContain("PRIVATE", JsonSerializer.Serialize(catalog));
+        Assert.DoesNotContain("0.125", JsonSerializer.Serialize(catalog));
+        action["valueSchema"]!["properties"]!["x"]!["minimum"] = -2;
+        Assert.Throws<InvalidDataException>(() => Capture());
+        action.AsObject().Remove("range");
+        action.AsObject().Remove("examples");
+        action["valueType"] = "text";
+        action["valueSchema"] = JsonNode.Parse("""{"type":"string","minLength":2,"maxLength":8}""");
+        var text = Assert.Single(Capture().DeclaredActions!);
+        Assert.Equal(2, text.MinLength);
+        Assert.Equal(8, text.MaxLength);
+        action["valueSchema"]!["minLength"] = 9;
+        Assert.Throws<InvalidDataException>(() => Capture());
+    }
+
+    [Fact]
     public void CredentialEchoInAnOtherwiseValidIdentifierIsRejected()
     {
         var key = new string('a', 64);
         var result = Project(Transport(Entry.Replace("items", "prefix-" + key.ToUpperInvariant())));
         Assert.Throws<InvalidDataException>(() => CatalogInspection.RejectCredentialEcho(result, key));
+    }
+
+    [Fact]
+    public void RejectsOversizedObserveAndActionCounters()
+    {
+        const string overflow = "18446744073709551616";
+        Assert.Throws<FormatException>(() => Transport(Entry.Replace("\"ownerId\":1", "\"ownerId\":" + overflow)));
+        Assert.Throws<FormatException>(() => Transport(Entry.Replace("\"registrationId\":2", "\"registrationId\":" + overflow)));
+        var transport = Transport(Entry).GetRawText().Replace("\"revision\":2", "\"revision\":" + overflow);
+        Assert.Throws<FormatException>(() => CatalogInspection.Snapshot(transport));
+        Assert.Throws<FormatException>(() => CatalogInspection.Actions(
+            $$$"""{"schemaVersion":1,"sessionEpoch":7,"revision":{{{overflow}}},"context":"map","actions":[]}""", 7));
     }
 
     [Fact]

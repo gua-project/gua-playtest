@@ -38,7 +38,7 @@ internal static class InspectCommand
             using var lease = DeviceReservation.Acquire(profile.Device);
             var key = await (readKey ?? ReadKeyAsync)(profile, ct);
             PublicCatalog catalog;
-            try { catalog = await Task.Run(() => CatalogInspection.Capture(profile, key, ct), ct); }
+            try { catalog = await CatalogInspection.CaptureAsync(profile, key, ct); }
             finally { CryptographicOperations.ZeroMemory(key); }
             var bytes = JsonSerializer.SerializeToUtf8Bytes(catalog, AuthoringFiles.StrictJson);
             if (bytes.Length > PublicCatalog.MaxBytes) return await Failure("CatalogTooLarge");

@@ -495,7 +495,7 @@ public sealed class BridgeObservations : IDisposable
         }
         return root;
     }
-    private static void ValidateCounters(JsonElement metadata)
+    internal static void ValidateCounters(JsonElement metadata)
     {
         foreach (string counter in new[] { "sequence", "sessionEpoch", "revision", "uiFrame", "uiRevision", "worldFrame", "worldRevision", "ownerId", "registrationId" })
             if (metadata.TryGetProperty(counter, out var value)) _ = value.GetUInt64();

@@ -117,15 +117,16 @@ internal static class ValidationCommand
             var path = StaticPathAuthority.File(project, [root], "InvalidAllowedRoots");
             var config = await AuthoringFiles.ReadAsync<PlaytestProject>(path, 65536, token);
             if (config.SchemaVersion != 1 || config.Files.Length > 256 ||
-                config.Files.Any(f => string.IsNullOrWhiteSpace(f) || Path.IsPathRooted(f) || f.Contains(':')) ||
-                config.Files.Distinct(StringComparer.Ordinal).Count() != config.Files.Length)
+                config.Files.Any(f => string.IsNullOrWhiteSpace(f) || Path.IsPathRooted(f) || f.Contains(':')))
                 return await Invalid("InvalidProject");
             if (config.Files.Length == 0) return await Invalid("NoValidationTargets");
+            var directory = Path.GetDirectoryName(path)!;
+            var targets = config.Files.Select(f => Path.GetFullPath(f, directory)).ToArray();
+            if (targets.Distinct(StringComparer.Ordinal).Count() != targets.Length) return await Invalid("InvalidProject");
             var results = new List<object>();
             int failed = 0;
-            foreach (var name in config.Files)
+            foreach (var target in targets)
             {
-                var target = Path.Combine(Path.GetDirectoryName(path)!, name);
                 var (result, report) = await ValidateFileAsync(target, root, detailed || !json, token);
                 token.ThrowIfCancellationRequested();
                 if (result.Status == ValidationStatus.Interrupted) throw new OperationCanceledException();

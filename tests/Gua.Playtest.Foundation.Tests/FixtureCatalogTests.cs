@@ -87,6 +87,7 @@ public sealed partial class FixtureIntegrationTests
             Assert.Equal(build, catalog["buildId"]!.ToString());
             Assert.Equal("partial", catalog["completeness"]!.ToString());
             Assert.Equal("player", catalog["profile"]!.ToString());
+            Assert.Equal("game-input-actions-v2", catalog["actionSource"]!.ToString());
             Assert.Contains(catalog["observedStates"]!.AsArray(), s => s!["name"]!.ToString() == "phase" &&
                 s["type"]!.ToString() == "string" && s["runtimeId"]!.ToString() == "enemy-a");
             var actions = catalog["declaredActions"]!.AsArray();

@@ -30,7 +30,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 { "schemaVersion": 1, "files": ["scenario.json", "environment.json"] }
 ```
 
-`playtest.json` は UTF-8 JSON（64 KiB 以内）です。`files` はこのファイルを基準にした相対パスを 1〜256 件、重複なしで列挙します。対象を増やしたら一覧にも追加します。自動探索やワイルドカード展開はありません。設定・各対象・固定参照はすべてコマンドで指定した `--allow-root` の下に限ります。設定から許可範囲を追加できません。
+`playtest.json` は UTF-8 JSON（64 KiB 以内）です。`files` はこのファイルを基準にした相対パスを 1〜256 件列挙します。`.` や `..` を正規化したパス文字列の重複は拒否します。対象を増やしたら一覧にも追加します。自動探索やワイルドカード展開はありません。設定・各対象・固定参照はすべてコマンドで指定した `--allow-root` の下に限ります。設定から許可範囲を追加できません。
 
 成功は `ProjectValid`、対象ゼロは `NoValidationTargets`、設定不正は `InvalidProject`、対象が一つでも不正なら `ProjectInvalid` です。失敗は終了 2、中断は 4 です。`details.count` と `failed` は対象数と失敗数、`results[].index` は一覧の添字（0 始まり）です。`--json --diagnostics` では各結果の `details` に単一文書と同じ診断が入ります。一括検証は各文書の静的検証で、カタログとの照合や実行時の権限判定は行いません。
 
@@ -55,11 +55,11 @@ UTF-8 JSON、1 MiB 以内です。`schemaVersion` は 1、`buildId` は認証済
 | --- | --- |
 | `observedStates` / `stateSource: observe-v1` | 今回観測した `source`、`runtimeId`（world は空文字列）、`name` の組と `type`、`elementType`、`enumType`。取得不能な getter の型は null です。Runtime ID は次回の安定したセレクターを保証しません。 |
 | `observedUi` / `uiSource: ui-tree-v2` | 表示中の UI の ID と操作名。ビルド識別用ノードは除きます。 |
-| `declaredActions` / `actionSource: game-input-actions-v1` | 現在の Action Map の公開定義。ID、引数型（`valueType` を `argumentType` に記録）、数値範囲（不明なら null）、保持可否、危険度、確認要否を保存します。非対応なら取得元は `unsupported`、配列は null です。対応していて定義ゼロなら空配列です。 |
+| `declaredActions` / `actionSource: game-input-actions-v1` または `game-input-actions-v2` | 現在の Action Map の公開定義。ID、引数型（`valueType` を `argumentType` に記録）、数値範囲（不明なら null）、保持可否、危険度、確認要否を保存します。非対応なら取得元は `unsupported`、配列は null です。対応していて定義ゼロなら空配列です。 |
 
 ボタンの値は真偽値、axis1d は数値、vector2 は数値の x と y、text は文字列です。これは記述の参考情報です。実行時には現在の定義、操作許可、確認の要否を改めて照合します。
 
-[GuaIntegration](../src/Gua.Playtest.GuaIntegration/CatalogInspection.cs) は Gua.Testing 1.4.1 の公開 `GetGameInputActionsJson` を使います。別画面の未登録項目、全 Game State の宣言と制約、v2 の軸別・文字数制約の取得には追加の公開 API が必要です。現時点で見えない項目の不存在は断定できません。値、選択中の列挙値、ラベル、説明、例、バインド、接続先、共有キーを保存しません。公開 ID 自体に秘密や非公開の答えを入れず、共有前に内容を確認してください。
+[GuaIntegration](../src/Gua.Playtest.GuaIntegration/CatalogInspection.cs) は Gua.Testing 1.4.1 の `GuaNetworkBridgeEndpoint` で認証します。同じ接続で前後の Player 観測、UI のビルド、セッションと応答 ID を照合します。`semantic_game_input_metadata_v1` がある場合は `get_game_input_actions_v2`、従来の semantic game input の場合は `get_game_input_actions` を使います。v2 で公開された数値制約は `number` または `x`、`y` の `minimum` と `maximum`、文字数制限は `minLength` と `maxLength` に記録します。未指定は null です。別画面の未登録項目や全 Game State の宣言と制約の取得には追加の公開 API が必要です。現時点で見えない項目の不存在は断定できません。値、選択中の列挙値、ラベル、説明、例、バインド、接続先、共有キーを保存しません。公開 ID 自体に秘密や非公開の答えを入れず、共有前に内容を確認してください。
 
 [ショップ試験](../tests/Gua.Playtest.Foundation.Tests/FixtureCatalogTests.cs)では Windows の実 Gua 接続と Godot 4.7 .NET のゲームで、入店前の `load` が入店後に `purchase` へ変わり、world に整数型の `purchaseCount` が加わります。`enemy-a` の `phase` は string、`hp` は integer で、`right`、`forward`、`guard`、`attack` は button です。入店は別のドライバーが行い、取得中の入力・購入の有無をゲーム側の記録で調べます。[再現手順](fixture-evidence.md)を参照してください。
 
