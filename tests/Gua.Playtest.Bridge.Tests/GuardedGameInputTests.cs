@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json.Nodes;
 using Gua.Core;
 using Gua.Playtest.GuaIntegration;
 using Gua.Runtime;
@@ -18,7 +19,8 @@ public sealed class GuardedGameInputTests
             new("attack", "Attack", GuaGameInputValueType.Button),
             new("save", "Save", GuaGameInputValueType.Button, RequiresConfirmation: true),
             new("pause", "Pause", GuaGameInputValueType.Button, Active: false),
-            new("text", "Text", GuaGameInputValueType.Text)
+            new("text", "Text", GuaGameInputValueType.Text),
+            new("aim", "Aim in the current direction", GuaGameInputValueType.Vector2)
         ]);
         using var port = new TcpListener(IPAddress.Loopback, 0);
         port.Start();
@@ -30,6 +32,26 @@ public sealed class GuardedGameInputTests
 
     private static BridgeObservations Observe(string endpoint) =>
         new(endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(2), 100, 65536);
+
+    [Fact]
+    public void Discovery_preserves_the_original_action_map_including_non_button_definitions()
+    {
+        using var host = new GuaRuntime();
+        using var source = Observe(Start(host));
+        using var metadata = source.CreateGuardedUiClick();
+        var map = JsonNode.Parse(metadata.GetGameInputActionsJson())!;
+        var original = map["schemaVersion"]!.GetValue<int>() switch
+        {
+            1 => host.GetGameInputActionsJson(),
+            2 => host.GetGameInputActionsJsonV2(),
+            _ => throw new InvalidDataException("UnexpectedActionMap")
+        };
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(original), map));
+        var aim = Assert.Single(map["actions"]!.AsArray(), item => item!["id"]!.GetValue<string>() == "aim")!;
+        Assert.Equal("Aim in the current direction", aim["description"]!.GetValue<string>());
+        Assert.Equal("vector2", aim["valueType"]!.GetValue<string>());
+        Assert.False(host.TryConsumeGameInput(out _));
+    }
 
     [Fact]
     public void A_version_match_does_not_supply_missing_game_input_capabilities()

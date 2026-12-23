@@ -156,6 +156,8 @@ releases the owned cursor/connection and never resets or kills the host.
 
 ゲームが公開したボタンを順番に押す例です。Windows の [起動引数と許可ルート](observation-runtime.md) を使い、Scenario に成功条件、必要なら失敗条件と開始条件を指定します。全ての読み取りを Environment で許可します。
 
+操作名と説明文はゲームが Gua に登録した Action Map の `id` と `description` をそのまま使います。[既存の形式と互換性の決定](03-open-decisions.md#open-01-wireabiの互換性とschema改版) に従い、公開された v1 または v2 のスキーマで検証します。操作一覧に含まれる Vector2 やテキストの定義も維持します。このコマンドで押せる Semantic Input はボタンに限ります。
+
 ```text
 gua-playtest input-run --scenario <scenario.json> --environment <environment.json>
   --allow-root <game-root> --allow-root <test-root> --output-root <private-directory>
