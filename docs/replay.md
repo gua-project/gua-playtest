@@ -48,6 +48,8 @@ immediately. The adapter receives `ReplayDispatchClosedException` on a later sen
 settles the actual prefix with required input neutralization. A partial successful receipt
 is accepted only for this explicit Goal closure and the exact dispatched count; failed or
 unconfirmed prefix results still fail. Impossible completion counts do not enter progress.
+Both UI adapters close pending waits and recheck queued selector reads
+on the owner. A failure in a sent action still produces a failed receipt.
 `DispatchClosed` also wakes Gua's timed scheduler if the simulation clock has
 stopped. Unsent work can be cancelled only after outstanding prefix results
 settle. The adapter still needs evidence for that prefix, including required
@@ -59,9 +61,13 @@ same owner turn. A fully covered Plan without pending checkpoints has no omitted
 marshals its reads and actual sends back to the serialized execution owner. Every send
 uses its batch index once, in order, and invokes `beforeSend` immediately before native
 enqueue after transport preflight. This boundary rechecks cancellation, deadlines,
-current admission, delivery state and authority. `PollAsync` records a correlated result on that owner
-before allowing the next UI request. The confirmed prefix survives a missing
-later result. An enqueue acknowledgement alone cannot confirm completion. Closed queues revoke late work. All synchronous callbacks must be
+current admission, delivery state and authority. `PollAsync` records each
+correlated result on that owner before the next UI operation. A timed
+result is associated with its original index even when it arrives
+out of order. Cancellation and expiry classify only deliveries without a
+correlated response as unconfirmed. A real failure still wins over cancellation.
+An enqueue acknowledgement alone cannot confirm completion.
+Closed queues revoke late work. All synchronous callbacks must be
 bounded by the concrete transport's request policy.
 Caller cancellation retains the supplied token through queued reads, sends and blocked
 queue writers. Queue revocation and unrelated provider cancellation do not impersonate
@@ -126,8 +132,10 @@ requirements need corresponding host capabilities and measured completion eviden
 Unsupported strict modes fail before playback instead of falling back to weaker timing.
 
 For timed playback, `SendTimedAsync` checks the schedule at the final owner
-admission boundary, including elapsed time during the host checks. Gua's
-`Late` outcome or a missed final send window records `ReplayTimingViolation`
+admission boundary after the last external real clock sample. The owner
+checks the time spent inside Gua's guard against the remaining real-time
+window without calling external clock providers after that guard. Gua's
+`Late` outcome, including a late final admission, records `ReplayTimingViolation`
 (Clock, priority 1). Missing confirmation for an earlier send still records
 `ActionUnconfirmed` and takes precedence. `GuaTimedReplay.LastResult` retains
 the original Gua result and input timings when returned, including on a

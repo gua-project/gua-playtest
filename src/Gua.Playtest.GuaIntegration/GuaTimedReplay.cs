@@ -144,6 +144,7 @@ public sealed class GuaTimedReplay : IReplayPlayback
         CancellationTokenSource schedule, int count) : IGuaTimedSegmentValueHost
     {
         private int next, outstanding;
+        private readonly Dictionary<ulong, int> sent = [];
         private bool cleaning;
         private bool dispatchingOnOwner;
         public Exception? OriginalException { get; private set; }
@@ -186,6 +187,7 @@ public sealed class GuaTimedReplay : IReplayPlayback
                     }));
                     if (id != 0)
                     {
+                        if (!sent.TryAdd(id, next)) throw new InvalidOperationException("ReplayDuplicateRequestId");
                         Interlocked.Increment(ref outstanding);
                         Interlocked.Increment(ref next);
                     }
@@ -199,7 +201,13 @@ public sealed class GuaTimedReplay : IReplayPlayback
         public GuaTimedCompletion? Poll(ulong requestId)
         {
             if (cleaning) return Retain(() => host.Poll(requestId));
-            var result = Read(() => host.Poll(requestId));
+            // Gua can poll several equal-offset inputs in any order. Bind
+            // each result to its actual send, independently of batch cleanup.
+            var result = Retain(() => calls.PollAsync(sent[requestId], () =>
+            {
+                var completion = Retain(() => host.Poll(requestId));
+                return (completion is not null, completion, completion?.Succeeded == true);
+            }, token).AsTask().GetAwaiter().GetResult().Result);
             if (result is not null && Interlocked.Decrement(ref outstanding) == 0 && calls.DispatchClosed.IsCancellationRequested)
                 StopUnsent();
             return result;

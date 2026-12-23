@@ -18,17 +18,18 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
     private int next;
     public ValueTask<T> ReadAsync<T>(Func<T> callback, CancellationToken token)
         => InvokeAsync(callback, token);
-    public int ConfirmedPrefix { get; private set; }
-    public ValueTask<(bool Found, T Result)> PollAsync<T>(int index, Func<(bool Found, T Result)> callback, CancellationToken token)
+    public int ConfirmedCount { get; private set; }
+    public ValueTask<(bool Found, T Result, bool Succeeded)> PollAsync<T>(int index,
+        Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken token)
         => InvokeAsync(() =>
         {
-            if (index != ConfirmedPrefix || index >= next || operation.Actions!.Deliveries[index] != DeliveryState.Sent)
+            if (index < 0 || index >= next || operation.HasReplayReceipt(index) || operation.Actions!.Deliveries[index] != DeliveryState.Sent)
                 throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
             var result = callback();
             if (result.Found)
             {
-                ConfirmedPrefix++;
-                progress?.Invoke(ConfirmedPrefix);
+                ConfirmedCount = operation.ConfirmReplayAction(index, result.Succeeded);
+                progress?.Invoke(ConfirmedCount);
             }
             return result;
         }, token);

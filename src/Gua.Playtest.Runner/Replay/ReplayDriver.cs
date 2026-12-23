@@ -135,7 +135,7 @@ public sealed class ReplayDriver
                     }
                     var pendingPoint = false;
                     using var calls = new ReplayCalls(owner, batchOperation, () => playback.Check(batch, starting: false),
-                        () => dispatched++, prefix => completed = batch.BeforeStep + prefix);
+                        () => dispatched++, count => completed = batch.BeforeStep + count);
                     var pump = new PumpFeed(feed!, calls, owner, () =>
                     {
                         if (!pendingPoint) return;
@@ -144,7 +144,7 @@ public sealed class ReplayDriver
                         RegisterPoint(owner, replay.Checkpoints.First(p => p.BeforeStep == end).Timeout);
                     });
                     var result = await RunMonitor.AwaitAsync(owner, realClock, conditionClock, pump,
-                        workToken => PlayAsync(playback, batch, calls, workToken, cancellationToken), receipt => ReceiptEvents(receipt, batch.Count, calls.ConfirmedPrefix,
+                        workToken => PlayAsync(playback, batch, calls, workToken, cancellationToken), receipt => ReceiptEvents(receipt, batch.Count, calls.ConfirmedCount,
                             batchOperation.Actions!.Deliveries.Count(x => x is DeliveryState.Sent or DeliveryState.Uncertain), batchOperation.DispatchClosedByGoal), token,
                         receipt =>
                         {
@@ -157,7 +157,7 @@ public sealed class ReplayDriver
                                     receipt.CompletedSteps == batch.Count && replay.Checkpoints.Any(p => p.BeforeStep == end);
                             }
                         }).ConfigureAwait(false);
-                    if (result.Value is { } received && received.CompletedSteps >= calls.ConfirmedPrefix && received.CompletedSteps <= batch.Count &&
+                    if (result.Value is { } received && received.CompletedSteps >= calls.ConfirmedCount && received.CompletedSteps <= batch.Count &&
                         received.CompletedSteps <= batchOperation.Actions!.Deliveries.Count(x => x is DeliveryState.Sent or DeliveryState.Uncertain))
                         completed = batch.BeforeStep + received.CompletedSteps;
                     if (result.Value is { Status: ReplayReceiptStatus.Succeeded, NeutralConfirmed: true } settled && batchOperation.ResultConfirmed)
@@ -198,9 +198,9 @@ public sealed class ReplayDriver
         { throw new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host), exception); }
     }
 
-    private static IReadOnlyList<RunEvent> ReceiptEvents(ReplayReceipt? receipt, int count, int confirmedPrefix, int actual, bool goalClosed)
+    private static IReadOnlyList<RunEvent> ReceiptEvents(ReplayReceipt? receipt, int count, int confirmedCount, int actual, bool goalClosed)
     {
-        if (receipt is null || !Enum.IsDefined(receipt.Status) || receipt.CompletedSteps < confirmedPrefix || receipt.CompletedSteps > count || receipt.CompletedSteps > actual ||
+        if (receipt is null || !Enum.IsDefined(receipt.Status) || receipt.CompletedSteps < confirmedCount || receipt.CompletedSteps > count || receipt.CompletedSteps > actual ||
             receipt.Status == ReplayReceiptStatus.Succeeded && (receipt.TimingViolation || receipt.CompletedSteps != (goalClosed ? actual : count)))
             return [new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract)];
         if (receipt.TimingViolation)

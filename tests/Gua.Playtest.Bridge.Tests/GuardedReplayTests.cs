@@ -18,14 +18,56 @@ public sealed class GuardedReplayTests
     private sealed class Calls(Action? before = null, Action? after = null, Action? boundary = null) : IReplayCalls
     {
         public int Sends;
+        public CancellationToken DispatchClosed { get; init; }
+        public Action? BeforeSuffixRead { get; init; }
+        private bool prefixConfirmed;
         public ValueTask<T> ReadAsync<T>(Func<T> callback, CancellationToken token)
-        { token.ThrowIfCancellationRequested(); return ValueTask.FromResult(callback()); }
+        {
+            token.ThrowIfCancellationRequested();
+            if (prefixConfirmed) BeforeSuffixRead?.Invoke();
+            return ValueTask.FromResult(callback());
+        }
+        public ValueTask<(bool Found, T Result, bool Succeeded)> PollAsync<T>(int index,
+            Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var result = callback();
+            prefixConfirmed = result.Found;
+            return ValueTask.FromResult(result);
+        }
         public ValueTask<T> SendAsync<T>(int index, Func<Action, ReplaySend<T>> callback, CancellationToken token)
         {
             Assert.Equal(0, index); before?.Invoke();
             var result = callback(() => { token.ThrowIfCancellationRequested(); Sends++; boundary?.Invoke(); });
             after?.Invoke(); return ValueTask.FromResult(result.Value);
         }
+    }
+    [Fact]
+    public async Task GoalClosureBeforeQueuedTargetReadOmitsMissingSuffix()
+    {
+        using var host = new GuaRuntime();
+        var endpoint = Start(host);
+        using var observation = new BridgeObservations(endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        using var click = observation.CreateGuardedUiClick();
+        using var closed = new CancellationTokenSource();
+        var batch = Batch(); var json = JsonNode.Parse(batch.RecordingJson)!;
+        var suffix = json["steps"]![0]!.DeepClone();
+        suffix["target"]!["id"] = "absent";
+        json["steps"]!.AsArray().Add(suffix);
+        batch = batch with { Count = 2, RecordingJson = json.ToJsonString(), Timeout = TimeSpan.FromSeconds(5) };
+        var calls = new Calls(after: () =>
+        {
+            Assert.True(host.TryConsumeAction(GuaActionType.Click, "start", out var request));
+            host.EmitActionResult(request, true);
+        }) { DispatchClosed = closed.Token, BeforeSuffixRead = closed.Cancel };
+        var replay = new GuaGuardedUiReplay(new(["click"], [], 100, 65536), () => click,
+            _ => throw new InvalidOperationException("OmittedStep"), () => { }, _ => { }, (_, _) => { }, TimeSpan.FromMilliseconds(5));
+        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        var result = await replay.PlayAsync(batch, calls, default);
+        Assert.True(closed.IsCancellationRequested);
+        Assert.Equal(ReplayReceiptStatus.Succeeded, result.Status);
+        Assert.Equal(1, result.CompletedSteps);
+        Assert.Equal(1, calls.Sends);
     }
     private static string Start(GuaRuntime host)
     {

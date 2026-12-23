@@ -36,26 +36,24 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
         {
             var recording = policy.Parse(batch);
             if (pollInterval <= TimeSpan.Zero || pollInterval > TimeSpan.FromSeconds(1)) throw new ArgumentOutOfRangeException(nameof(pollInterval));
-            using var scheduler = CancellationTokenSource.CreateLinkedTokenSource(token);
+            using var gate = new UiReplayGate(calls, token);
             var context = new Context(policy, owner, advance, verifyOwner, verifyDispatch, record, batch.BeforeStep,
-                recording, calls, scheduler, token);
-            using var goal = calls.DispatchClosed.Register(context.StopUnsent);
+                recording, calls, gate, token);
             try
             {
                 await GuaReplayer.ReplayAsync(context, recording, new GuaReplayOptions
                 {
                     TimingMode = GuaReplayTimingMode.PreferConditions, ActionTimeout = batch.Timeout,
                     PollInterval = pollInterval, FailOnCoordinateFallback = true
-                }, scheduler.Token).ConfigureAwait(false);
+                }, gate.Token).ConfigureAwait(false);
                 if (context.Completed == batch.Count) Volatile.Write(ref next, checked(batch.BeforeStep + batch.Count));
                 return new ReplayReceipt(ReplayReceiptStatus.Succeeded, context.Completed, true);
             }
             catch (ReplayDispatchClosedException)
             { return new ReplayReceipt(ReplayReceiptStatus.Succeeded, context.Completed, true); }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            catch (OperationCanceledException error) when (token.IsCancellationRequested && error.CancellationToken == gate.Token)
             { throw new OperationCanceledException(token); }
-            catch (Exception error) when (calls.DispatchClosed.IsCancellationRequested && !context.Pending &&
-                !token.IsCancellationRequested && error is OperationCanceledException or GuaActionException { Kind: GuaActionFailureKind.Cancelled })
+            catch (Exception error) when (gate.Omitted(error))
             { return new ReplayReceipt(ReplayReceiptStatus.Succeeded, context.Completed, true); }
             catch (GuaActionException error)
             {
@@ -72,22 +70,15 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
 
     private sealed class Context(GuardedUiReplayPolicy policy, Func<GuardedUiClick> owner, Action<CancellationToken> advance,
         Action verify, Action<GuardedUiClick> verifyDispatch, Action<int, GuardedUiReceipt> record, int start,
-        GuaRecording recording, IReplayCalls calls, CancellationTokenSource scheduler, CancellationToken token) : IGuaContext
+        GuaRecording recording, IReplayCalls calls, UiReplayGate gate, CancellationToken token) : IGuaContext
     {
         private GuardedUiClick? active;
-        private volatile bool pending;
-        public bool Pending => pending;
+        private bool pending;
         public int Completed { get; private set; }
         public bool Uncertain => active?.Receipt?.State == GuaRemoteDispatchState.Uncertain;
-        // Never cancel correlation for a sent action. The Gua scheduler may
-        // otherwise spend the whole remaining budget waiting for an omitted step.
-        public void StopUnsent()
-        {
-            if (!pending) scheduler.Cancel();
-        }
-
         private T Read<T>(Func<IGuaContext, T> read) => calls.ReadAsync(() =>
         {
+            gate.CheckRead();
             verify();
             return owner().ReadForRecording(read);
         }, token).AsTask().GetAwaiter().GetResult();
@@ -141,6 +132,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                     {
                         verifyDispatch(click);
                         beforeSend();
+                        gate.BeginSend();
                         pending = true;
                     }, token);
                 }
@@ -169,14 +161,14 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                 if (receipt.State != GuaRemoteDispatchState.Enqueued) record(start + Completed, receipt);
                 var found = click.TryRecordingEvent(requestId, out var completion);
                 ObservationCallDiagnostics.Replay(34, requestId, found ? 1 : 0);
-                return (found, completion);
+                return (found, completion, found && completion.Succeeded);
             }, token).AsTask().GetAwaiter().GetResult();
             result = value.Result;
             if (value.Found)
             {
                 Completed++;
                 pending = false;
-                if (result.Succeeded && calls.DispatchClosed.IsCancellationRequested) StopUnsent();
+                if (result.Succeeded) gate.Succeeded();
             }
             return value.Found;
         }

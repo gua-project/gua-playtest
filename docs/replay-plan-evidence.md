@@ -25,11 +25,12 @@
 
 | 受け入れ条件 | 違反例 | 試験と検査する結果 |
 | --- | --- | --- |
-| AT-RUN-004 | Goal 先行で解除失敗や残りの操作を無視する | `NativeTimedRecordingRequiresOrderedNormalReleaseBeforePassing` で通常解除失敗を Failed とする。UI 操作列の `goal-first` は省略位置 1、`failed-suffix` は送信 2 回で失敗。 |
+| AT-RUN-004 | Goal 先行で解除失敗や残りの操作を無視する | `NativeTimedRecordingRequiresOrderedNormalReleaseBeforePassing` で通常解除失敗を Failed とする。`GoalClosesOnlyUnsentUiWaitAndPreservesPendingResult` と `GoalClosureBeforeQueuedTargetReadOmitsMissingSuffix` は未送信の待機と検索だけを止める。UI 操作列の `goal-first` は省略位置 1、`failed-suffix` は送信 2 回で失敗。 |
 | AT-REPLAY-001 | 探索時の観測値で本来の Goal を置き換える | 購入試験の `Purchase_replays_the_explored_goal_and_never_retries_a_lost_response` で同じ Scenario と公式 Recording を使い、別 Run の実取引・Goal・Trace を照合。 |
-| AT-REPLAY-002 / AT-ACTION-004 | 対象不明で別の UI を選ぶ、購入を再送する | `wrong-target`、`batch-ambiguous` で次の送信を拒否。購入応答欠損では 1 回だけ送信し未確認のまま終了。[Explore](../tests/Gua.Playtest.Foundation.Tests/ExploreTests.cs) の未送信時の再判断と分ける。 |
+| AT-REPLAY-002 / AT-ACTION-004 | 対象不明で別の UI を選ぶ、購入を再送する | `invalid-suffix-selector` で不正な後続 Selector を起動前に拒否。`wrong-target`、`batch-ambiguous` で次の送信を拒否。購入応答欠損では 1 回だけ送信し未確認のまま終了。[Explore](../tests/Gua.Playtest.Foundation.Tests/ExploreTests.cs) の未送信時の再判断と分ける。 |
 | AT-REPLAY-003 / AT-TIME-003 | 初期所持済みでも操作する、途中で壊れた経路を通す | `initially-owned` は送信 0 回、`broken-route` は 1 回。`RepeatedReachedCheckpointsEachHaveFreshFiniteWindow` と `PrivateTemporalCheckpointRejectsEarlyFrozenClockWake` で各検証点の到達時からの期限を確認。 |
 | AT-REPLAY-004 | 操作成功だけで合格する、最終操作で監視を打ち切る | 単一操作の `no-goal` は終了 1、`late-goal` は遅延成立で終了 0。`batch-no-result` は送信 2、確認 1、採用証拠なし。 |
+| AT-RUN-003 / AT-ACTION-003 | 確認済みの1手目を、2手目の送信前に未確認へ戻す | `ConfirmedActionBeforeCancellationLeavesOnlyLaterSendsUnconfirmed` と `batch-wait-expired` で取消・待機期限と未応答を区別。`batch-wait-budget` では既存の優先順に従い操作予算枯渇と待機期限の両方を残す。 |
 | AT-CLOCK-001 / AT-CLOCK-007 | 遅延した操作をまとめて送る、未証明の適用時刻を信用する | `TimingGuardIncludesFinalAdmissionAndPreservesLateCause` は 100 ms 上限を 1 ms 超えて送信 0、`ReplayTimingViolation`、元の Late と解除を確認。`StrictTimingRejectsHostWithoutMeasuredCapability` は厳密指定を拒否。`OnGoalReleasesHeldPrefixWithoutWaitingForStoppedSimulation` は停止時計の下でも解除を確認。 |
 | AT-INPUT-003 | 古い確認済みフラグで許可を再利用する | `NativeHostRequiresNewConsentDespiteRecordedConfirmation` で現在の確認がない操作を拒否。`MissingInputDataOrSecretResolverCannotReachAdmission` と UI の `unapproved-wait` / `unapproved-suffix` で不足入力・権限を事前拒否。 |
 

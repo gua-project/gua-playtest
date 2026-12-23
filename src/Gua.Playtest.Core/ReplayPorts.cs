@@ -50,9 +50,11 @@ public interface IReplayCalls
     /// <summary>OnGoal closed the unsent suffix. Existing sends must still settle under their original token.</summary>
     CancellationToken DispatchClosed => CancellationToken.None;
     ValueTask<T> ReadAsync<T>(Func<T> callback, CancellationToken cancellationToken);
-    /// <summary>Poll a sequential, correlated UI receipt. A found result records prefix
-    /// progress only. The whole batch still needs a terminal receipt and neutral inputs.</summary>
-    ValueTask<(bool Found, T Result)> PollAsync<T>(int actionIndex, Func<(bool Found, T Result)> callback, CancellationToken cancellationToken)
+    /// <summary>Poll a correlated result. Timed replies may arrive out of order.
+    /// A found result settles only that delivery. The batch still requires a
+    /// terminal receipt and neutral inputs before successful completion.</summary>
+    ValueTask<(bool Found, T Result, bool Succeeded)> PollAsync<T>(int actionIndex,
+        Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken cancellationToken)
         => ReadAsync(callback, cancellationToken);
     ValueTask<T> SendAsync<T>(int actionIndex, Func<Action, ReplaySend<T>> callback, CancellationToken cancellationToken);
     /// <summary>Invoke Gua's schedule guard after admission and before consuming the attempt.

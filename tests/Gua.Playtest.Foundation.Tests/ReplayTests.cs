@@ -1204,6 +1204,52 @@ public sealed class ReplayTests
         Assert.Equal(boundary, playback.Sends); Assert.Equal(0, result.Progress.CompletedCheckpoints);
     }
     [Theory]
+    [InlineData(false, RunReason.Cancelled)]
+    [InlineData(true, RunReason.ActionUnconfirmed)]
+    public async Task ConfirmedActionBeforeCancellationLeavesOnlyLaterSendsUnconfirmed(bool sendSecond, RunReason expected)
+    {
+        var clock = new MonotonicClock();
+        var run = new RunSession(Limits(), clock, clock, policy: CompletionPolicy.AfterPlan);
+        run.BeginPreparation(); run.BeginRunning();
+        var batch = run.ApproveOperation(2, TimeSpan.FromSeconds(2))!;
+        using var calls = new ReplayCalls(run, batch, () => ReplayCheck.Approved, () => { });
+        async Task Send(int index)
+        {
+            var sent = calls.SendAsync(index, begin => { begin(); return new ReplaySend<bool>(true, true); }, default);
+            calls.Pump(default);
+            Assert.True(await sent);
+        }
+        await Send(0);
+        var poll = calls.PollAsync(0, () => (true, 1, true), default);
+        calls.Pump(default);
+        Assert.True((await poll).Found);
+        if (sendSecond) await Send(1);
+        Assert.False(batch.ResultConfirmed);
+        Assert.Equal(expected, run.Evaluate(cancelled: true)!.Cause.Reason);
+        Assert.Equal(sendSecond, run.Events.Any(e => e.Reason == RunReason.ActionUnconfirmed));
+        Assert.Equal(sendSecond ? 2 : 1, run.Budget.Snapshot.Actions);
+        Assert.Equal(0, run.Budget.Snapshot.ReservedActions);
+    }
+    [Fact]
+    public async Task FailedReceiptSurvivesCancellationBeforeBatchConfirmation()
+    {
+        var clock = new MonotonicClock();
+        var run = new RunSession(Limits(), clock, clock, policy: CompletionPolicy.AfterPlan);
+        run.BeginPreparation(); run.BeginRunning();
+        var batch = run.ApproveOperation(2, TimeSpan.FromSeconds(2))!;
+        using var calls = new ReplayCalls(run, batch, () => ReplayCheck.Approved, () => { });
+        var sent = calls.SendAsync(0, begin => { begin(); return new ReplaySend<bool>(true, true); }, default);
+        calls.Pump(default);
+        Assert.True(await sent);
+        var poll = calls.PollAsync(0, () => (true, 1, false), default);
+        calls.Pump(default);
+        Assert.False((await poll).Succeeded);
+        Assert.False(batch.ResultConfirmed);
+        Assert.Equal(RunReason.ActionFailed, run.Evaluate(cancelled: true)!.Cause.Reason);
+        Assert.Contains(run.Events, e => e.Reason == RunReason.Cancelled);
+        Assert.DoesNotContain(run.Events, e => e.Reason == RunReason.ActionUnconfirmed);
+    }
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task QueuedCallRetainsSuppliedCancellationToken(bool send)
@@ -1410,21 +1456,58 @@ public sealed class ReplayTests
         Assert.Equal(1, result.Progress.OmittedFromStep);
     }
 
+    private sealed class AdmissionClock : IClock
+    {
+        private readonly MonotonicClock clock = new();
+        public Action? OnSample { get; set; }
+        public TimeSpan Elapsed { get { OnSample?.Invoke(); return clock.Elapsed; } }
+        public ValueTask DelayAsync(TimeSpan duration, CancellationToken token) => clock.DelayAsync(duration, token);
+    }
     [Fact]
-    public async Task TimingGuardIncludesFinalAdmissionAndPreservesLateCause()
+    public void BlockingScheduleGuardCannotExtendRealDispatchDeadline()
+    {
+        var clock = new CheckpointBoundaryClock();
+        var run = new RunSession(Limits(), clock, clock);
+        run.BeginPreparation(); run.BeginRunning();
+        var operation = run.ApproveOperation(1, TimeSpan.FromMilliseconds(10))!;
+        // The external clock intentionally does not advance during Gua's
+        // callback. Only the elapsed lower bound can revoke this reservation.
+        var failure = Assert.Throws<RunFailureException>(() => operation.BeginDispatch(0, () => Thread.Sleep(30)));
+        Assert.Equal(RunReason.WaitExpired, failure.Cause.Reason);
+        Assert.Equal(DeliveryState.Reserved, operation.Actions!.Deliveries[0]);
+        operation.Complete();
+        Assert.Equal(0, run.Budget.Snapshot.Actions);
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimingGuardIncludesFinalAdmissionAndPreservesLateCause(bool lateDuringClockProbe)
     {
         using var files = new Fixture(gameInput: true); var replay = await files.Load();
-        var clock = new MonotonicClock(); var host = new SimulationHost();
+        var clock = new AdmissionClock(); var host = new SimulationHost();
         var atSend = false;
-        host.BeforeSend = () => atSend = true;
+        var dispatchReads = 0;
+        host.BeforeSend = () =>
+        {
+            atSend = true;
+            var ownerThread = Environment.CurrentManagedThreadId;
+            // The final real-time sample follows lifecycle probing. If it
+            // consumes the allowance, Gua must stop before the first enqueue.
+            if (lateDuringClockProbe) clock.OnSample = () =>
+            {
+                if (Environment.CurrentManagedThreadId == ownerThread && ++dispatchReads == 2)
+                    host.SimulationMilliseconds = 101;
+            };
+        };
         var playback = new GuaTimedReplay(host, (_, _) =>
         {
-            if (atSend) host.SimulationMilliseconds = 101;
+            if (atSend && !lateDuringClockProbe) host.SimulationMilliseconds = 101;
             return ReplayCheck.Approved;
         }, new(1000, 100, 100, GuaSegmentClock.Simulation, false, false));
         var outcome = await Run(replay, new(clock), playback, clock);
         Assert.Equal(1, host.Begins);
         Assert.True(atSend);
+        if (lateDuringClockProbe) Assert.True(dispatchReads >= 2);
         Assert.Equal(0, host.Sends);
         Assert.Equal(0, outcome.Progress.DispatchedSteps);
         Assert.False(outcome.Progress.PlanCompleted);
@@ -1446,6 +1529,31 @@ public sealed class ReplayTests
         var result = await Task.Run(async () => await Run(replay, new(clock), playback, clock)).WaitAsync(TimeSpan.FromSeconds(3));
         Assert.Equal(ResultStatus.Passed, result.Run.Primary.Status); Assert.DoesNotContain(result.Run.Events, e => e.Reason == RunReason.Cancelled);
         Assert.Equal(2, host.Sends); Assert.Equal(1, host.Ends); Assert.True(host.Releases > 0);
+    }
+    [Fact]
+    public async Task EqualOffsetTimedRepliesCorrelateOutOfOrder()
+    {
+        using var files = new Fixture(gameInput: true);
+        files.SetOffsets(0, 0);
+        var clock = new MonotonicClock();
+        var replies = new List<ulong>();
+        var host = new SimulationHost
+        {
+            Reply = id =>
+            {
+                if (id == 1 && replies.Count == 0) return null;
+                replies.Add(id);
+                return new(true);
+            }
+        };
+        var playback = new GuaTimedReplay(host, (_, _) => ReplayCheck.Approved,
+            new(1000, 100, 100, GuaSegmentClock.Simulation, false, false));
+        var outcome = await Run(await files.Load(), new(clock), playback, clock);
+        Assert.Equal(new ulong[] { 2, 1 }, replies);
+        Assert.Equal(ResultStatus.Passed, outcome.Run.Primary.Status);
+        Assert.Equal(2, outcome.Progress.CompletedSteps);
+        Assert.True(outcome.Progress.PlanCompleted);
+        Assert.True(playback.LastResult!.NeutralConfirmed);
     }
     [Theory]
     [InlineData(false)]
@@ -1577,6 +1685,7 @@ public sealed class ReplayTests
         private int capabilityReads;
         public Action? OnSend { get; set; }
         public bool MissingReceipts { get; set; }
+        public Func<ulong, GuaTimedCompletion?>? Reply { get; init; }
         public TaskCompletionSource Ended { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool OrderedApplication
         {
@@ -1601,6 +1710,7 @@ public sealed class ReplayTests
         {
             if (id == 100) { CleanupReceipts++; return new(true); }
             if (MissingReceipts) return null;
+            if (Reply is not null) return Reply(id);
             OrdinaryReceipts++; return new(true);
         }
         public ulong ReleaseAll() { Releases++; return 100; }

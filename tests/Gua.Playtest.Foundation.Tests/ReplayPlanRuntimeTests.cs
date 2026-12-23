@@ -23,6 +23,8 @@ public sealed class ReplayPlanRuntimeTests
     [InlineData("batch-goal", 0, 1, 1)]
     [InlineData("batch-goal-error", 1, 1, 1)]
     [InlineData("batch-no-result", 1, 2, 1)]
+    [InlineData("batch-wait-expired", 1, 1, 1)]
+    [InlineData("batch-wait-budget", 1, 1, 1)]
     [InlineData("batch-ambiguous", 1, 1, 1)]
     [InlineData("initially-owned", 1, 0, 0)]
     [InlineData("broken-route", 1, 1, 1)]
@@ -35,6 +37,7 @@ public sealed class ReplayPlanRuntimeTests
     [InlineData("unapproved-point", 2, 0, 0)]
     [InlineData("unapproved-wait", 2, 0, 0)]
     [InlineData("unapproved-suffix", 2, 0, 0)]
+    [InlineData("invalid-suffix-selector", 2, 0, 0)]
     public async Task ManagedReplayUsesWholePlanAndOnlyApprovedObservations(string mode, int exit, int actions, int points)
     {
         if (!OperatingSystem.IsWindows())
@@ -66,7 +69,7 @@ public sealed class ReplayPlanRuntimeTests
         };
         var empty = mode == "no-step";
         var constraints = scenario["constraints"]!;
-        constraints["maxActions"] = empty ? 0 : 2;
+        constraints["maxActions"] = empty ? 0 : mode == "batch-wait-expired" ? 3 : 2;
         constraints["allowedActionIds"] = mode == "role-focus" ? new JsonArray("click", "focus") : new JsonArray("click");
         scenario["setup"] = Condition("finish", false);
         scenario["goal"]!["success"] = Condition("start", true);
@@ -100,7 +103,9 @@ public sealed class ReplayPlanRuntimeTests
         if (mode is "unapproved-suffix" or "role-focus") steps[1]!["action"] = "focus";
         if (mode == "role-focus") steps[1]!["target"] = new JsonObject { ["role"] = "button", ["name"] = "Finish" };
         if (mode == "batch-ambiguous") steps[1]!["target"] = new JsonObject { ["role"] = "button" };
-        if (mode is "batch-goal" or "batch-goal-error") steps[1]!["waitCondition"] = "checked:finish";
+        if (mode == "invalid-suffix-selector") steps[1]!["target"] = new JsonObject { ["role"] = "button", ["name"] = "" };
+        if (mode is "batch-goal" or "batch-goal-error" or "batch-wait-expired" or "batch-wait-budget")
+            steps[1]!["waitCondition"] = "checked:finish";
         if (mode is "wrong-target" or "goal-first") steps[1]!["target"]!["id"] = "similar";
         File.WriteAllText(FileAt("scenario.json"), scenario.ToJsonString());
         File.WriteAllText(FileAt("environment.json"), environment.ToJsonString());
@@ -141,6 +146,8 @@ public sealed class ReplayPlanRuntimeTests
             Assert.True(exit == actual, $"{mode} expected exit {exit}, got {actual} ({result.GetProperty("code")}) in {root}");
             if (exit == 2)
             {
+                if (mode == "invalid-suffix-selector")
+                    Assert.Equal("ReplayLaneUnsupported", result.GetProperty("code").GetString());
                 Assert.False(File.Exists(pid));
                 Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(plan)!, "trial-*"));
                 return default;
@@ -156,14 +163,28 @@ public sealed class ReplayPlanRuntimeTests
             Assert.Equal(ResultReadState.Verified, saved.State);
             Assert.Equal(result.GetProperty("code").GetString(), saved.Result!.Reason);
             if (mode == "initially-owned") Assert.Equal("GoalImpossible", saved.Result.Reason);
-            if (mode == "broken-route") Assert.Equal("WaitExpired", saved.Result.Reason);
+            if (mode is "broken-route" or "batch-wait-expired") Assert.Equal("WaitExpired", saved.Result.Reason);
+            if (mode is "batch-wait-budget" or "batch-wait-expired")
+            {
+                // Reserving the last available batch closes new approvals.
+                // The existing tie order retains both causes ahead of Goal.
+                using var primary = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "primary.json")));
+                var events = primary.RootElement.GetProperty("events").EnumerateArray()
+                    .Select(e => e.GetProperty("reason").GetString()).ToArray();
+                Assert.Contains("WaitExpired", events);
+                Assert.DoesNotContain("ActionUnconfirmed", events);
+                Assert.Equal(mode == "batch-wait-budget", events.Contains("ActionsExhausted"));
+                if (mode == "batch-wait-budget") Assert.Equal("ActionsExhausted", saved.Result.Reason);
+            }
+            if (mode == "batch-no-result") Assert.Equal("ActionUnconfirmed", saved.Result.Reason);
             if (mode == "later-failure") Assert.Equal("FailureCondition", saved.Result.Reason);
             if (mode is "failed-suffix" or "batch-goal-error") Assert.Equal("ActionFailed", saved.Result.Reason);
             if (mode != "initially-owned") Assert.True(progress.GetProperty("goalVerified").GetBoolean());
             var complete = mode is "full" or "no-step" or "batch" or "role-focus";
             Assert.Equal(complete, progress.GetProperty("planCompleted").GetBoolean());
             if (mode is "goal-first" or "batch-goal") Assert.Equal(1, progress.GetProperty("omittedFromStep").GetInt32());
-            if (mode is "batch-no-result" or "batch-ambiguous") Assert.Equal(1, progress.GetProperty("completedSteps").GetInt32());
+            if (mode is "batch-no-result" or "batch-ambiguous" or "batch-wait-expired" or "batch-wait-budget")
+                Assert.Equal(1, progress.GetProperty("completedSteps").GetInt32());
             if (exit == 0) Assert.Equal(actions, progress.GetProperty("completedSteps").GetInt32());
             Assert.Equal(!candidate, details.GetProperty("acceptedAtStart").GetBoolean());
             Assert.Equal(complete ? "Saved" : "NotEligible", details.GetProperty("trialState").GetString());

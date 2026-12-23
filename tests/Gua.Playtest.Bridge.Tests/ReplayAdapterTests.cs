@@ -24,6 +24,7 @@ public sealed class ReplayAdapterTests
     private sealed class Calls(Action? afterSend = null, int? goalStopAt = null) : IReplayCalls
     {
         public int Sends;
+        public CancellationToken DispatchClosed { get; init; }
         public ValueTask<T> ReadAsync<T>(Func<T> callback, CancellationToken token)
         { token.ThrowIfCancellationRequested(); return ValueTask.FromResult(callback()); }
         public ValueTask<T> SendAsync<T>(int index, Func<Action, ReplaySend<T>> callback, CancellationToken token)
@@ -55,6 +56,18 @@ public sealed class ReplayAdapterTests
     }
     private GuaUiReplay Playback(IGuaContext context) => new(context, () => new Lease(lifecycle),
         (_, _) => ReplayCheck.Approved, TimeSpan.FromMilliseconds(5));
+
+    [Fact]
+    public void BothUiAdaptersValidateDerivedSelectorsBeforeAdmission()
+    {
+        using var runtime = new GuaRuntime(); Ui(runtime, "buy");
+        using var context = new GuaWebSocketContext(Start(runtime));
+        var batch = Batch(target: "\"role\":\"button\",\"name\":\"\"");
+        var policy = new GuardedUiReplayPolicy(["click"], [], 100, 65536);
+        Assert.True(GuaDistribution.ValidateJson("recording.schema.json", batch.RecordingJson));
+        Assert.False(policy.Supports(batch));
+        Assert.Equal(ReplayCheck.Unsupported, Playback(context).Check(batch));
+    }
 
     [Theory]
     [InlineData(false)]
@@ -350,6 +363,39 @@ public sealed class ReplayAdapterTests
         var receipt = await Playback(context).PlayAsync(batch, calls, default);
         Assert.Equal(ReplayReceiptStatus.Succeeded, receipt.Status); Assert.Equal(1, receipt.CompletedSteps);
         Assert.Equal(1, calls.Sends); Assert.False(runtime.TryConsumeAction(GuaActionType.Click, "buy", out _));
+    }
+    [Theory]
+    [InlineData("success", ReplayReceiptStatus.Succeeded, 1)]
+    [InlineData("failure", ReplayReceiptStatus.Failed, 1)]
+    [InlineData("missing", ReplayReceiptStatus.Unconfirmed, 0)]
+    public async Task GoalClosesOnlyUnsentUiWaitAndPreservesPendingResult(string mode, ReplayReceiptStatus status, int completed)
+    {
+        using var runtime = new GuaRuntime(); Ui(runtime, "buy");
+        using var context = new GuaWebSocketContext(Start(runtime));
+        using var closed = new CancellationTokenSource();
+        var batch = Batch();
+        var json = System.Text.Json.Nodes.JsonNode.Parse(batch.RecordingJson)!;
+        var suffix = json["steps"]![0]!.DeepClone();
+        suffix["waitCondition"] = "visible:never";
+        json["steps"]!.AsArray().Add(suffix);
+        batch = batch with { Count = 2, RecordingJson = json.ToJsonString() };
+        var calls = new Calls(() =>
+        {
+            lock (lifecycle)
+            {
+                Assert.True(runtime.TryConsumeAction(GuaActionType.Click, "buy", out var request));
+                closed.Cancel();
+                if (mode != "missing")
+                    runtime.EmitActionResult(request, mode == "success", mode == "success" ? GuaActionError.None : GuaActionError.InvalidArgument);
+            }
+        }, goalStopAt: 1) { DispatchClosed = closed.Token };
+        var playback = Playback(context);
+        Assert.Equal(ReplayCheck.Approved, playback.Check(batch));
+        var result = await playback.PlayAsync(batch, calls, default);
+        Assert.Equal(status, result.Status);
+        Assert.Equal(completed, result.CompletedSteps);
+        Assert.Equal(1, calls.Sends);
+        Assert.False(runtime.TryConsumeAction(GuaActionType.Click, "buy", out _));
     }
     [Fact]
     public void StrictTimingRejectsHostWithoutMeasuredCapability()
