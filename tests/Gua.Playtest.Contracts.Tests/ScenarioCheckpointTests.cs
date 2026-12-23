@@ -123,9 +123,12 @@ public sealed class ScenarioCheckpointTests : IDisposable
     [Theory]
     [InlineData("name", "")]
     [InlineData("name", " \u3000")]
+    [InlineData("name", "\uFEFF")]
+    [InlineData("name", " \uFEFF\u3000")]
     [InlineData("name", "改\n行")]
     [InlineData("name", "改\u2028行")]
     [InlineData("description", " \n  ")]
+    [InlineData("description", "\uFEFF\n ")]
     [InlineData("description", "\t説明")]
     [InlineData("description", "a\rb")]
     [InlineData("description", "a\u0000b")]
@@ -173,6 +176,11 @@ public sealed class ScenarioCheckpointTests : IDisposable
         var legacy = Assert.IsType<ScenarioDocument>((await Validate(old)).Document);
         Assert.Equal("legacy\nname", legacy.Name);
         Assert.Equal("シナリオ", legacy.GetReview().ScenarioName);
+        old["name"] = "\uFEFF";
+        old["goal"]!["name"] = "\uFEFF宝箱";
+        var review = Assert.IsType<ScenarioDocument>((await Validate(old)).Document).GetReview();
+        Assert.Equal("シナリオ", review.ScenarioName);
+        Assert.Equal("\uFEFF宝箱", review.GoalName);
     }
 
     [Theory]
@@ -219,6 +227,40 @@ public sealed class ScenarioCheckpointTests : IDisposable
         points.Add(Point("p100"));
         var report = await Validate(scenario);
         Assert.Equal(("CheckpointLimitExceeded", "/checkpoints"), (report.Code, report.Pointer));
+    }
+
+    [Theory]
+    [InlineData("-1e-100", "1", "SelectorDistanceInvalid")]
+    [InlineData("-1e-500", "1", "SelectorDistanceInvalid")]
+    [InlineData("-0.0", "1", "Valid")]
+    [InlineData("1e308", "1e0", "Valid")]
+    [InlineData("12", "1e308", "IntegerRange")]
+    public async Task SelectorNumbersAreCheckedBeforeSchemaRounding(string distance, string limit, string code)
+    {
+        var scenario = Scenario();
+        var point = Point();
+        scenario["checkpoints"] = new JsonArray(point);
+        var target = JsonNode.Parse("""{"source":"object","selector":{"near":{"relativeToObjectId":"origin"}}}""")!;
+        target["selector"]!["near"]!["maxDistance"] = JsonNode.Parse(distance);
+        target["selector"]!["limit"] = JsonNode.Parse(limit);
+        var assertion = scenario["goal"]!["success"]!.DeepClone();
+        assertion["read"]!["field"] = "active";
+        assertion["read"]!["target"] = target.DeepClone();
+        point["condition"]!["target"] = target;
+        foreach (var condition in new[] { point["condition"]!.DeepClone(), assertion })
+        {
+            point["condition"] = condition;
+            var report = await Validate(scenario);
+            Assert.Equal(code, report.Code);
+            if (!report.IsValid) Assert.Equal("/checkpoints/0/condition", report.Pointer);
+            else
+            {
+                var copy = Assert.Single(Assert.IsType<ScenarioDocument>(report.Document).Checkpoints!).Condition;
+                var selector = (copy["read"] ?? copy)["target"]!["selector"]!;
+                Assert.Equal(distance, selector["near"]!["maxDistance"]!.ToJsonString());
+                Assert.Equal(limit, selector["limit"]!.ToJsonString());
+            }
+        }
     }
 
     [Theory]

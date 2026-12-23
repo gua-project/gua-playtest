@@ -113,6 +113,29 @@ public sealed class ExploreTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ScenarioCheckpointMilestonesPreserveValidatedSelectorDistances(bool assertion)
+    {
+        var condition = JsonNode.Parse(assertion
+            ? """{"kind":"assertion","read":{"region":"standard","field":"active","valueType":{"type":"bool"}},"quantifier":"one","operator":"equals","expected":{"type":"bool","value":true}}"""
+            : """{"kind":"targets","operator":"exists"}""")!.AsObject();
+        var target = JsonNode.Parse("""{"source":"object","selector":{"near":{"relativeToObjectId":"origin","maxDistance":-1e-100},"limit":1}}""")!;
+        (condition["read"] ?? condition)["target"] = target;
+        var scenario = new ScenarioDocument("test", "v1", "Test", new("Explore", null, null), new(5000, 10, null), null)
+        {
+            Checkpoints = [new("first", "First", condition, UseForStagnation: true)]
+        };
+        ProgressDefinitions Prepare() => ProgressDefinitions.FromScenarioCheckpoints(scenario, new(100, 1024));
+        Assert.Equal("SelectorDistanceInvalid", Assert.Throws<AssertionConfigurationException>(Prepare).Code);
+        target["selector"]!["near"]!["maxDistance"] = JsonNode.Parse("1e308");
+        var prepared = Assert.Single(Prepare().Milestones).Condition;
+        Assert.Contains("1e308", Assert.Single(prepared.Leaves).DefinitionJson);
+        target["selector"]!["limit"] = JsonNode.Parse("1e308");
+        Assert.Equal("IntegerRange", Assert.Throws<AssertionConfigurationException>(Prepare).Code);
+    }
+
+    [Theory]
     [InlineData("ABC")]
     [InlineData("CAB")]
     [InlineData("BCA")]

@@ -66,6 +66,10 @@ length bounds must be exact integers. Navigation readiness also checks the
 provider's space epoch, query count and hit count limits before use.
 An Environment's optional navigation profile applies the same exact conversion
 to the version, space epoch, axis polarities, stopping time and budget fields.
+For object targets in conditions, allowed reads and Planner exchanges,
+`selector.near.maxDistance` must be finite and nonnegative. The structural
+schema copy checks the sign before rounding and keeps finite distances such
+as `1e308` out of decimal conversion. The actual read retains its original value.
 An invalid decision is consumed
 once and cannot authorize dispatch. Gua Recording step offsets are checked in
 standalone files, pinned references and the timed adapter. The decoded model

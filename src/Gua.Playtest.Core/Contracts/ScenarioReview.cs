@@ -1,3 +1,5 @@
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Gua.Playtest.Core.Contracts;
@@ -7,23 +9,27 @@ public sealed record ScenarioReview(string ScenarioName, string? ScenarioDescrip
 {
     public static ScenarioReview Create(string? name, string? description, string? goalName, string? goalDescription)
         => new(ScenarioNameOrDefault(name), ValidDescription(description) ? description : null,
-            ValidName(goalName) ? goalName! : "最終目標", ValidDescription(goalDescription) ? goalDescription : null);
+            IsValidLabel(goalName) ? goalName! : "最終目標", ValidDescription(goalDescription) ? goalDescription : null);
 
     // Legacy v1 Scenario names keep their original wire constraints and source hashes.
     public static string ScenarioNameOrDefault(string? name) => ValidText(name, 4096, false) ? name! : "シナリオ";
-    internal static bool ValidName(string? value) => ValidText(value, 128, false);
+    /// <summary>Single-line Goal and Checkpoint titles, including labels after transport redaction.</summary>
+    public static bool IsValidLabel(string? value) => ValidText(value, 128, false);
     internal static bool ValidDescription(string? value) => ValidText(value, 4096, true);
 
     private static bool ValidText(string? value, int limit, bool multiline)
     {
-        if (string.IsNullOrWhiteSpace(value) || value.Length > 2 * limit) return false;
+        if (string.IsNullOrEmpty(value) || value.Length > 2 * limit) return false;
+        bool hasText = false;
         foreach (var rune in value.EnumerateRunes())
         {
             if (--limit < 0) return false;
             if (multiline && rune.Value == '\n') continue;
             if (rune.Value is < 32 or >= 127 and <= 159 or 0x2028 or 0x2029) return false;
+            // ECMAScript includes the zero width no-break space in \s, .NET does not.
+            if (rune.Value != 0xfeff && !Rune.IsWhiteSpace(rune)) hasText = true;
         }
-        return true;
+        return hasText;
     }
 }
 
@@ -59,7 +65,7 @@ internal static class ScenarioFields
             if (plannerInput) continue; // The closed Planner schema permits only id and name.
             Description(point, path);
             foreach (var flag in new[] { "exposeToPlanner", "useForStagnation" })
-                if (point.ContainsKey(flag) && point[flag]?.GetValueKind() is not (System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False))
+                if (point.ContainsKey(flag) && point[flag]?.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False))
                     throw new ContractException("CheckpointBooleanRequired", path + "/" + flag);
             if (point["condition"] is not JsonObject) throw new ContractException("CheckpointConditionInvalid", path + "/condition");
             if (point.Any(pair => pair.Key is not ("id" or "name" or "description" or "condition" or "exposeToPlanner" or "useForStagnation")))
@@ -81,7 +87,7 @@ internal static class ScenarioFields
 
     private static void Name(JsonObject map, string path)
     {
-        if (!ScenarioReview.ValidName(Text(map, "name", path)))
+        if (!ScenarioReview.IsValidLabel(Text(map, "name", path)))
             throw new ContractException("DisplayNameInvalid", path + "/name");
     }
 

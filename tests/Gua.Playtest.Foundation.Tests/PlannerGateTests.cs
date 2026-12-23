@@ -50,15 +50,14 @@ public sealed class PlannerGateTests
         public RunSession Run;
         public PlannerGate Gate;
         public Setup(long actions = 5, long decisions = 5, IClock? gateClock = null,
-            ScenarioDocument? scenario = null)
+            string publicObjective = "Buy through the exposed control", PlannerCheckpoint[]? publicCheckpoints = null)
         {
             var limits = new RunLimits(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1),
                 TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1), actions, decisions, 2, 1024);
             Run = new(limits, Clock, Clock); Run.BeginPreparation(); Run.BeginRunning();
             var projection = new ResourceLimits(5000, actions, decisions, 1000, 1000, 1000, 2000, 1000, 0,
                 1000, 100000, 100, 1024, 12, 4, 2, 100000, 1024, 1024, 100000);
-            Gate = new(Run, gateClock ?? Clock, Authority, "run-1", scenario?.Goal.Objective ?? "Buy through the exposed control",
-                projection, scenario?.GetPlannerCheckpoints());
+            Gate = new(Run, gateClock ?? Clock, Authority, "run-1", publicObjective, projection, publicCheckpoints);
         }
         public PlannerRequest Begin() => Gate.Begin(State())!;
     }
@@ -87,6 +86,17 @@ public sealed class PlannerGateTests
     private static byte[] Response(PlannerRequest request, JsonObject decision, string runId = "run-1", string observationId = "observation-1")
         => Encoding.UTF8.GetBytes(ContractJson.Serialize(new PlannerDecisionDocument(runId, request.DecisionRequestId, observationId, decision)));
 
+    internal static PlannerInputDocument ProjectLabels(params PlannerCheckpoint[] labels)
+        => new Setup(publicCheckpoints: labels).Begin().CopyInput();
+
+    [Fact]
+    public void ScenarioCheckpointEmptyProjectionOmitsTheOptionalWireField()
+    {
+        var input = ProjectLabels();
+        Assert.Null(input.Checkpoints);
+        Assert.DoesNotContain("checkpoints", ContractJson.Serialize(input));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -107,7 +117,9 @@ public sealed class PlannerGateTests
                 new("a", "Chest A", condition, "PRIVATE_A", ExposeToPlanner: share, UseForStagnation: true)
             ]
         };
-        var setup = new Setup(scenario: scenario);
+        var labels = scenario.GetPlannerCheckpoints();
+        var setup = new Setup(publicObjective: scenario.Goal.Objective, publicCheckpoints: labels);
+        if (share) labels![0] = new("PRIVATE_REPLACEMENT", "PRIVATE_REPLACEMENT");
         scenario.Checkpoints[0] = scenario.Checkpoints[1];
         var first = setup.Begin();
         var copy = first.CopyInput();

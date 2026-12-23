@@ -25,6 +25,35 @@ public sealed class CliEntryTests
     private static DirectoryInfo PrivateRoot() => Directory.CreateDirectory(Path.Combine(Repository, "TestResults", "cli-private-" + Guid.NewGuid().ToString("N")));
 
     [Theory]
+    [InlineData("1e308")]
+    [InlineData("\"\\ud800\"")]
+    public async Task ScenarioCheckpointInvalidTypedValueKeepsItsLocation(string badValue)
+    {
+        var root = PrivateRoot();
+        try
+        {
+            var path = Path.Combine(root.FullName, "PRIVATE_PATH.json");
+            var text = (await File.ReadAllTextAsync(Fixture("treasure.json")))
+                .Replace("\"value\": \"C\"", "\"value\": " + badValue, StringComparison.Ordinal)
+                .Replace("chest-C", "PRIVATE_ID", StringComparison.Ordinal);
+            await File.WriteAllTextAsync(path, text);
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            Assert.Equal(2, await CliApplication.ExecuteAsync(
+                ["validate", "--json", "--allow-root", root.FullName, path], stdout, stderr));
+            using var response = JsonDocument.Parse(stdout.ToString());
+            Assert.Equal("Invalid", response.RootElement.GetProperty("status").GetString());
+            Assert.Equal("CheckpointConditionInvalid", response.RootElement.GetProperty("code").GetString());
+            var details = response.RootElement.GetProperty("details");
+            Assert.Equal("/checkpoints/2/condition", details.GetProperty("pointer").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(details.GetProperty("message").GetString()));
+            Assert.DoesNotContain("PRIVATE", stdout.ToString() + stderr);
+            Assert.DoesNotContain(badValue, stdout.ToString() + stderr);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ScenarioCheckpointValidateReportsTheItemAndReasonWithoutEchoingInput(bool json)

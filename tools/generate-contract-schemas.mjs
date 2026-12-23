@@ -41,9 +41,9 @@ const action={oneOf:[
 const identity=obj({scenarioId:id,definitionVersion:id,scenarioSha256:fixedFile.properties.sha256,buildId:id,environmentSha256:fixedFile.properties.sha256});
 save('common',{$defs:{id,read,target,valueType,condition,fixedFile,limits,secret,action,identity}});
 // V1 additions. Keep the existing Scenario name, Goal objective and Replay checkpoint contracts.
-const reviewName = {type:'string', minLength:1, maxLength:128, pattern:'\\S',
+const reviewName = {type:'string', minLength:1, maxLength:128, pattern:'[^\\s\\uFEFF]',
   not:{pattern:'[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]'}};
-const description = {type:'string', minLength:1, maxLength:4096, pattern:'\\S',
+const description = {type:'string', minLength:1, maxLength:4096, pattern:'[^\\s\\uFEFF]',
   not:{pattern:'[\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f\\u2028\\u2029]'},
   description:'Local review text only. Use LF for line breaks. No HTML interpretation.'};
 const checkpointId = {...id, not:{pattern:'[^A-Za-z0-9._-]'},

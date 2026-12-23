@@ -217,6 +217,7 @@ public static class CliApplication
                 "UnicodeInvalid" => "Use valid Unicode text.",
                 "TypeMismatch" => "Match the checkpoint operator and expected value to the declared read type.",
                 "IntegerRange" => "Use an exact integer in the allowed range.",
+                "SelectorDistanceInvalid" => "Use a finite, nonnegative maximum distance in the object selector.",
                 "RegexInvalid" => "Use a valid regular expression.",
                 _ => "Use a valid checkpoint condition with the same syntax as goal.success."
             };

@@ -39,11 +39,12 @@ public static class ContractSchemas
         if (kind is "scenario" or "plannerInput") ScenarioFields.Validate(document, kind == "plannerInput");
         var structural = Assertions.ValueReader.SchemaDocument(document);
         try { Validate(name + ".schema.json", structural); }
-        catch (ContractException error) when (kind == "scenario" && error.Code == "SchemaInvalid")
+        catch (Exception error) when (error is ContractException { Code: "SchemaInvalid" } or
+            FormatException or InvalidOperationException or OverflowException or System.Text.Json.JsonException)
         {
-            // Only pay for individual schema evaluations on malformed documents.
-            ScenarioFields.VisitConditions(structural, ValidateCondition);
-            throw;
+            // JsonSchema.Net can throw on a malformed value before it reports the schema failure.
+            if (kind == "scenario") ScenarioFields.VisitConditions(structural, ValidateCondition);
+            throw new ContractException("SchemaInvalid");
         }
     }
 

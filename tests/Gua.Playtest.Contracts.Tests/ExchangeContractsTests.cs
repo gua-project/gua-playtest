@@ -170,6 +170,33 @@ public sealed class ExchangeContractsTests
         Assert.Null(exchange.Document);
     }
 
+    [Theory]
+    [InlineData("1e308", "Valid")]
+    [InlineData("-1e-100", "SelectorDistanceInvalid")]
+    public async Task ObjectReadDistanceAgreesAcrossPermissionsObservationsAndRequests(string distance, string code)
+    {
+        using var scope = new Scope();
+        var environment = JsonNode.Parse(await File.ReadAllTextAsync(
+            Path.Combine(AppContext.BaseDirectory, "fixtures", "environment.json")))!.AsObject();
+        var read = environment["permissions"]!["reads"]![0]!;
+        read["field"] = "active";
+        read["target"] = JsonNode.Parse("""{"source":"object","selector":{"near":{"relativeToObjectId":"origin"},"limit":1}}""");
+        read["target"]!["selector"]!["near"]!["maxDistance"] = JsonNode.Parse(distance);
+        Assert.Equal(code, (await scope.Validate(environment)).Code);
+
+        var input = await PlannerInput();
+        input["observation"]!["sources"]![0]!["source"] = "object";
+        input["observation"]!["reads"]![0]!["read"] = read.DeepClone();
+        var request = Envelope(new() { ["kind"] = "observe", ["reads"] = new JsonArray(read.DeepClone()) });
+        foreach (var document in new[] { input, request })
+        {
+            var wire = System.Text.Encoding.UTF8.GetBytes(document.ToJsonString());
+            var result = PlannerExchange.Validate(wire, document["kind"]!.GetValue<string>());
+            Assert.Equal(code, result.Code);
+            if (result.IsValid) Assert.Contains(distance, ContractJson.Serialize(result.Document!));
+        }
+    }
+
     [Fact]
     public async Task PlannerCheckpointWireAllowsOnlyUniquePublicIdsAndLabels()
     {
@@ -180,6 +207,9 @@ public sealed class ExchangeContractsTests
         input["checkpoints"] = checkpoints;
         var parsed = Assert.IsType<PlannerInputDocument>(Exchange().Document);
         Assert.Equal(new PlannerCheckpoint("chest-C", "宝箱Cを回収"), Assert.Single(parsed.Checkpoints!));
+        label["name"] = " \uFEFF ";
+        Assert.Equal("DisplayNameInvalid", Exchange().Code);
+        label["name"] = "宝箱Cを回収";
         foreach (string extra in new[] { "description", "condition", "useForStagnation", "exposeToPlanner", "beforeStep" })
         {
             label[extra] = "PRIVATE";

@@ -213,7 +213,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128,
-            "pattern": "\\S",
+            "pattern": "[^\\s\\uFEFF]",
             "not": {
               "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
             },

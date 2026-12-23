@@ -36,7 +36,7 @@ public sealed class PlannerGate
     {
         this.run = run; clock = run.AuthoritativeRealClock; this.authority = authority; this.runId = runId;
         objective = publicObjective; limits = effectiveLimits;
-        checkpoints = publicCheckpoints?.ToArray();
+        checkpoints = publicCheckpoints is { Length: > 0 } ? publicCheckpoints.ToArray() : null;
         // Do not advertise ceilings greater or different from the execution owner's actual limits.
         if (limits.MaxActions != run.Limits.MaxActions || limits.MaxDecisions != run.Limits.MaxDecisions ||
             limits.MaxDurationMilliseconds != run.Limits.MaxDuration.TotalMilliseconds ||
