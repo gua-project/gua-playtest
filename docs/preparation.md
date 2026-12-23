@@ -40,7 +40,7 @@ the owner's token normalization; unrelated provider cancellation remains a failu
 - `click-run`、`input-run`、`replay-run` で起動と認証付き接続を選べます。`fixed-click-run`、`scripted-explore-run` は起動時のみです。`observe-run` は現在の状態の検査専用です。
 - 名前付き fixture は `Scenario.setup`、正の操作上限、Environment と Scenario での `click` 許可を必要とします。プレイの `--target-id` にロード用 ID を重ねられません。対応の不足や取り違えは `RuntimeFixtureNotApproved` です。
 - 準備中に通常の Gua 操作で最大1回ロードします。準備の残り時間と `waitTimeoutMilliseconds` の短い方が上限です。応答が不明でも再送しません。ロード用の接続を閉じ、同じ source で build と epoch を再確認してから購読を開始します。確認済みのロード以外で epoch が変わると古い Run の判定・操作には使えません。
-- ロード要求は `details.setupClick` と Trace の `runner.setup-click` に残ります。プレイの操作数、Planner の提案、Recording、Replay のステップには含めません。ロード成功後も開始条件が不成立なら `PreconditionsUnsatisfied` で止まり、判断やプレイに進みません。
+- ロード要求は `details.setupClick` と Trace の `runner.setup-click` に残ります。プレイの操作数、Planner の提案、Recording、Replay のステップには含めません。Replay の操作で同じ ID を指定すると起動前に拒否し、役割や名前から同じ ID に解決されると送信前に停止します。ロード成功後も開始条件が不成立なら `PreconditionsUnsatisfied` で止まり、判断やプレイに進みません。
 - `details.preparation.stage` と `code` で起動、接続、識別、ロード、観測同期、前提条件のどこで止まったかを確認できます。準備期限を超えると `Failed / PreparationTimeout` です。ゲームは元の状態に戻るとは限りません。再開時は新しい Run で状態を確認してください。
 - `effective-runtime` に起動・接続の別、ロードの対応と上限、Strict 開始、手動入力や状態共有の制約を記録します。`currentRestorable` はこの経路では常に false です。既存プロセスの終了や Gua reset は行いません。
 

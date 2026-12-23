@@ -258,15 +258,16 @@ internal static class ReplayRunCommand
             throw new InvalidDataException("ObservationOnlyCapabilityUnavailable");
         var effective = EffectiveExecution.Resolve(scenario, environment);
         var limits = effective.Limits;
+        var setup = ApprovedUiSetup.Resolve(scenario, environment, options);
         var policy = new GuardedUiReplayPolicy(effective.ActionIds, environment.Permissions.Reads,
-            checked((int)limits.MaxObservationNodes), checked((int)limits.MaxObservationBytes));
+            checked((int)limits.MaxObservationNodes), checked((int)limits.MaxObservationBytes))
+            { SetupTargetId = setup?.TargetId };
         var window = TimeSpan.FromMilliseconds(Math.Min(limits.MaxDurationMilliseconds,
             Math.Min(limits.MaxSegmentMilliseconds, limits.WaitTimeoutMilliseconds)));
         if (replay.Timing != "conditionSynchronized" || replay.Batches(window).Any(batch => !policy.Supports(batch)))
             throw new InvalidDataException("ReplayLaneUnsupported");
         return new(planFile, scenarioFile, recordingFile, replay, policy, limits,
-            scenario.Setup is null ? null : PreparedCondition.Create(scenario.Setup, assertion),
-            ApprovedUiSetup.Resolve(scenario, environment, options));
+            scenario.Setup is null ? null : PreparedCondition.Create(scenario.Setup, assertion), setup);
     }
 
     internal static async Task<(PlanManager Manager, bool Accepted)> CheckAdoptionAsync(string managedRoot,

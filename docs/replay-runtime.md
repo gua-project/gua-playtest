@@ -55,7 +55,9 @@ plan accept --managed-root <private-plans> --plan <managed-plan.json>
   with its original name and parent scope when specified. Each send requires
   a unique resolution of the same selector. Missing, changed or ambiguous
   targets stop playback. Current focus, coordinate fallback, sensitive input,
-  secret references, raw input, Fixture and Navigation are unsupported.
+  secret references, raw input and Navigation are unsupported. The approved
+  fixture load control is reserved for preparation. A recorded step naming
+  its ID fails before launch. A role/name resolving to that ID stops before send.
 - Existing Gua waits remain in place. A wait needs the exact standard UI read
   permission for its ID and field. Supported checks cover visibility, enabled,
   focused, checked and their opposites, text and value. A `value` wait requires

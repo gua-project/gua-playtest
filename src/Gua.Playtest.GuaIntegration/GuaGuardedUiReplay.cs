@@ -128,6 +128,13 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             var index = Completed;
             if (pending || index >= recording.Steps.Count || string.IsNullOrEmpty(request.NodeId) || request.Sensitive)
                 throw new InvalidOperationException("ReplayDuplicateOrChangedSend");
+            // A role/name selector can resolve to the preparation-only load
+            // control even when the Recording never mentioned its ID.
+            if (request.NodeId == policy.SetupTargetId)
+            {
+                requestId = 0;
+                return GuaActionError.Unsupported;
+            }
             var selector = GuardedUiReplayPolicy.Selector(recording.Steps[index].Target!);
             var absolute = start + index;
             var receipt = calls.SendAsync(index, beforeSend =>
