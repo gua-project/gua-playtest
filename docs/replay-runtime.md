@@ -58,7 +58,10 @@ plan accept --managed-root <private-plans> --plan <managed-plan.json>
   secret references, raw input, Fixture and Navigation are unsupported.
 - Existing Gua waits remain in place. A wait needs the exact standard UI read
   permission for its ID and field. Supported checks cover visibility, enabled,
-  focused, checked and their opposites, text and value. Gua uses a wait in
+  focused, checked and their opposites, text and value. A `value` wait requires
+  a string. Missing or null values leave the wait pending. A number or boolean
+  on the requested node causes `ObservationContractViolation` before sending,
+  even if its printed form matches the expected text. Gua uses a wait in
   place of that step's delay. Otherwise it uses the difference from the prior
   offset, including across checkpoint boundaries. The remaining delays in a
   batch must fit strictly inside the minimum of the effective Run, segment and

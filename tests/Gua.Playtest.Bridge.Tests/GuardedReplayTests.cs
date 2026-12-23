@@ -69,6 +69,76 @@ public sealed class GuardedReplayTests
         Assert.Equal(1, result.CompletedSteps);
         Assert.Equal(1, calls.Sends);
     }
+    [Theory]
+    [InlineData("42", "42", true)]
+    [InlineData("true", "true", true)]
+    [InlineData("false", "false", true)]
+    [InlineData("second-snapshot", "42", true)]
+    [InlineData("\"42\"", "42", false)]
+    [InlineData("\"true\"", "true", false)]
+    [InlineData("null", "null", false)]
+    [InlineData("missing", "", false)]
+    [InlineData("failed-prefix", "42", false)]
+    public async Task GuardedWaitRequiresOriginalStringValue(string raw, string expected, bool reject)
+    {
+        using var host = new GuaRuntime();
+        var endpoint = Start(host);
+        host.BeginFrame("title");
+        host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10)));
+        host.RegisterNode(new("price", "text", "Price", new(20, 0, 10, 10), Value: expected));
+        host.EndFrame();
+        var failedPrefix = raw == "failed-prefix";
+        var delayed = raw is "null" or "missing";
+        var reads = 0;
+        await using var proxy = new GuardedReplyProxy(endpoint, _ => false, (type, reply) =>
+        {
+            if (type != "get_ui_tree") return reply;
+            var root = JsonNode.Parse(reply)!;
+            var nodes = root["result"]!["nodes"]!.AsArray();
+            var price = nodes.Single(n => n!["id"]!.GetValue<string>() == "price")!.AsObject();
+            nodes.Single(n => n!["id"]!.GetValue<string>() == "start")!["value"] = 23;
+            // Gua takes a diagnostic snapshot followed by the first wait sample.
+            if (++reads > 2 && delayed) price["value"] = expected;
+            else if (raw == "second-snapshot") price["value"] = reads == 1 ? JsonValue.Create("pending") : JsonValue.Create(42);
+            else if (raw == "missing") price.Remove("value");
+            else price["value"] = JsonNode.Parse(failedPrefix ? "42" : raw);
+            Assert.True(GuaDistribution.ValidateJson("ui-tree.schema.json", root["result"]!.ToJsonString()));
+            return System.Text.Encoding.UTF8.GetBytes(root.ToJsonString());
+        });
+        using var observation = new BridgeObservations(proxy.Endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        using var click = observation.CreateGuardedUiClick();
+        var recording = JsonNode.Parse(Batch().RecordingJson)!;
+        var steps = recording["steps"]!.AsArray();
+        if (failedPrefix) steps.Add(steps[0]!.DeepClone());
+        steps[^1]!["waitCondition"] = "value:%70rice:" + expected;
+        var batch = Batch() with { RecordingJson = recording.ToJsonString(), Count = steps.Count, Timeout = TimeSpan.FromSeconds(5) };
+        var read = JsonNode.Parse("""
+            {"target":{"source":"ui","selector":{"id":{"value":"price"}}},"region":"standard","field":"value","valueType":{"type":"string"}}
+            """)!.AsObject();
+        var replay = new GuaGuardedUiReplay(new(["click"], [read], 100, 65536), () => click,
+            _ => throw new InvalidOperationException("UnexpectedSuffix"), () => { }, _ => { }, (_, _) => { }, TimeSpan.FromMilliseconds(5));
+        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        var calls = new Calls(before: () => { if (delayed) Assert.True(reads > 2); }, after: () =>
+        {
+            Assert.True(host.TryConsumeAction(GuaActionType.Click, "start", out var request));
+            host.EmitActionResult(request, !failedPrefix, failedPrefix ? GuaActionError.InvalidArgument : GuaActionError.None);
+        });
+        ReplayReceipt? result = null;
+        var error = await Record.ExceptionAsync(async () => { result = await replay.PlayAsync(batch, calls, default); });
+        Assert.True(reads > 0);
+        Assert.Equal(reject ? 0 : 1, calls.Sends);
+        Assert.False(host.TryConsumeAction(GuaActionType.Click, "start", out _));
+        if (reject)
+        {
+            Assert.IsType<ReplayObservationTypeMismatchException>(error);
+            if (raw == "second-snapshot") Assert.Equal(2, reads);
+            Assert.Null(click.Receipt);
+            return;
+        }
+        Assert.Null(error);
+        Assert.Equal(failedPrefix ? ReplayReceiptStatus.Failed : ReplayReceiptStatus.Succeeded, result!.Status);
+        Assert.Equal(1, result.CompletedSteps);
+    }
     private static string Start(GuaRuntime host)
     {
         host.BeginFrame("title"); host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10))); host.EndFrame();

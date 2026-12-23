@@ -29,6 +29,7 @@
 | AT-REPLAY-001 | 探索時の観測値で本来の Goal を置き換える | 購入試験の `Purchase_replays_the_explored_goal_and_never_retries_a_lost_response` で同じ Scenario と公式 Recording を使い、別 Run の実取引・Goal・Trace を照合。 |
 | AT-REPLAY-002 / AT-ACTION-004 | 対象不明で別の UI を選ぶ、購入を再送する | `invalid-suffix-selector` で不正な後続 Selector を起動前に拒否。`wrong-target`、`batch-ambiguous` で次の送信を拒否。購入応答欠損では 1 回だけ送信し未確認のまま終了。[Explore](../tests/Gua.Playtest.Foundation.Tests/ExploreTests.cs) の未送信時の再判断と分ける。 |
 | AT-REPLAY-003 / AT-TIME-003 | 初期所持済みでも操作する、途中で壊れた経路を通す | `initially-owned` は送信 0 回、`broken-route` は 1 回。`RepeatedReachedCheckpointsEachHaveFreshFiniteWindow` と `PrivateTemporalCheckpointRejectsEarlyFrozenClockWake` で各検証点の到達時からの期限を確認。 |
+| AT-REPLAY-003 | 文字列の待機条件に数値や真偽値が一致する | `GuardedWaitRequiresOriginalStringValue` で実際の Gua 接続に異なる型の UI 応答を注入し、送信 0 回を確認。同じ表記の文字列、欠損からの復帰、直前の操作失敗も区別。`WaitTypeMismatchStopsBeforeDispatchWithContractViolation` は Runner が Invalid と判定することを検査。 |
 | AT-REPLAY-004 | 操作成功だけで合格する、最終操作で監視を打ち切る | 単一操作の `no-goal` は終了 1、`late-goal` は遅延成立で終了 0。`batch-no-result` は送信 2、確認 1、採用証拠なし。 |
 | AT-RUN-003 / AT-ACTION-003 | 確認済みの1手目を、2手目の送信前に未確認へ戻す | `ConfirmedActionBeforeCancellationLeavesOnlyLaterSendsUnconfirmed` と `batch-wait-expired` で取消・待機期限と未応答を区別。`batch-wait-budget` では既存の優先順に従い操作予算枯渇と待機期限の両方を残す。 |
 | AT-RUN-003 / AT-ACTION-004 | 期限に到達した応答を確認済みにする、未確認の原因を重複させる | `CorrelatedPollMustReturnBeforeResultDeadline` と `BatchReceiptCannotAddUnconfirmedProgressAtDeadline` は 999 ms と期限の 1000 ms で完了数を比較。`EarlyUnconfirmedReceiptRecordsOneCauseAndKeepsTimingFailure` は未確認 1 件、期限前の待機切れ 0 件、遅延違反の保持を検査。 |

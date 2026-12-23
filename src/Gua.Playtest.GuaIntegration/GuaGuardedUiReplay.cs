@@ -74,6 +74,9 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
     {
         private GuardedUiClick? active;
         private bool pending;
+        private string? valueWaitId = ValueWaitId(recording.Steps[0]);
+        private static string? ValueWaitId(GuaRecordingStep step) =>
+            GuardedUiReplayPolicy.WaitRead(step.WaitCondition) is { Field: "value" } read ? read.Id : null;
         public int Completed { get; private set; }
         public bool Uncertain => active?.Receipt?.State == GuaRemoteDispatchState.Uncertain;
         private T Read<T>(Func<IGuaContext, T> read) => calls.ReadAsync(() =>
@@ -100,11 +103,19 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                 before.SessionEpoch != after.SessionEpoch || before.Revision != after.Revision ||
                 tree.GetProperty("revision").GetUInt64() != after.Revision || tree.GetProperty("sessionEpoch").GetUInt64() != after.SessionEpoch)
                 throw new InvalidDataException("ReplayTreeChanged");
+            // Of the wait fields, only value permits several scalar types in
+            // the UI schema. Gua 1.4.1 would stringify a number or boolean.
+            if (valueWaitId is { } id && nodes.EnumerateArray().Any(n => n.GetProperty("id").ValueEquals(id) &&
+                n.TryGetProperty("value", out var value) && value.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)))
+                throw new ReplayObservationTypeMismatchException();
             return json;
         });
 
         public GuaQueryResult Query(GuaSelector selector)
         {
+            // Target resolution follows the wait. Failure diagnostics can ask
+            // for a tree too, including after the last action.
+            valueWaitId = null;
             var target = recording.Steps[Completed].Target!;
             if (selector != BridgeSelectors.Ui(GuardedUiReplayPolicy.Selector(target)))
                 throw new InvalidOperationException("ReplaySelectorChanged");
@@ -168,7 +179,11 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             {
                 Completed++;
                 pending = false;
-                if (result.Succeeded) gate.Succeeded();
+                if (result.Succeeded)
+                {
+                    if (Completed < recording.Steps.Count) valueWaitId = ValueWaitId(recording.Steps[Completed]);
+                    gate.Succeeded();
+                }
             }
             return value.Found;
         }

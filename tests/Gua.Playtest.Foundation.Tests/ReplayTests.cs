@@ -266,6 +266,7 @@ public sealed class ReplayTests
         public int? RejectAfter;
         public ReplayReceiptStatus Status = ReplayReceiptStatus.Succeeded;
         public ReplayReceipt? ReceiptOverride;
+        public bool WrongWaitType;
         public bool Neutral = true, SkipSend, Duplicate, GuardTwice, OmitGuard;
         public Action? AfterPlayback;
         public Func<ReplayCheck>? PreflightOverride;
@@ -284,6 +285,8 @@ public sealed class ReplayTests
             {
             for (var i = 0; !SkipSend && i < batch.Count; i++)
             {
+                if (WrongWaitType)
+                    await calls.ReadAsync<bool>(() => throw new ReplayObservationTypeMismatchException(), token);
                 var index = Duplicate ? 0 : i;
                 await calls.SendAsync(index, beforeSend =>
                 {
@@ -1303,6 +1306,22 @@ public sealed class ReplayTests
         Assert.Equal(sendSecond, run.Events.Any(e => e.Reason == RunReason.ActionUnconfirmed));
         Assert.Equal(sendSecond ? 2 : 1, run.Budget.Snapshot.Actions);
         Assert.Equal(0, run.Budget.Snapshot.ReservedActions);
+    }
+    [Fact]
+    public async Task WaitTypeMismatchStopsBeforeDispatchWithContractViolation()
+    {
+        using var files = new Fixture(1);
+        var clock = new MonotonicClock();
+        var playback = new Playback { WrongWaitType = true };
+        var outcome = await Run(await files.Load(), new(clock), playback, clock);
+        Assert.Equal(ResultStatus.Invalid, outcome.Run.Primary.Status);
+        Assert.Equal(new RunEvent(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract),
+            outcome.Run.Primary.Cause);
+        Assert.Single(outcome.Run.Events, e => e.Reason == RunReason.ObservationContractViolation);
+        Assert.Equal(0, playback.Sends);
+        Assert.Equal(0, outcome.Progress.DispatchedSteps);
+        Assert.False(outcome.Progress.PlanCompleted);
+        Assert.DoesNotContain(outcome.Run.Events, e => e.Reason is RunReason.ActionUnconfirmed or RunReason.ExecutionError);
     }
     [Fact]
     public async Task FailedReceiptSurvivesCancellationBeforeBatchConfirmation()

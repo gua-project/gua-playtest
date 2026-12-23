@@ -71,24 +71,30 @@ public sealed class GuardedUiReplayPolicy
 
     // These are precisely the v1 GuaRecordingRuntime.WaitAsync reads. The
     // expected operand remains private to Gua's own wait implementation.
-    private bool PermittedWait(string wait)
+    internal static (string Id, string Field, string Type)? WaitRead(string? wait)
     {
+        if (wait is null) return null;
         var parts = wait.Split(':', 4);
-        if (parts.Length != (parts[0] is "text" or "value" ? 3 : 2)) return false;
+        if (parts.Length != (parts[0] is "text" or "value" ? 3 : 2)) return null;
         var id = Uri.UnescapeDataString(parts[1]);
-        if (!Identifier(id)) return false;
+        if (!Identifier(id)) return null;
         var field = parts[0] switch
         {
             "visible" or "hidden" => "visible", "enabled" or "disabled" => "enabled",
             "focused" or "unfocused" => "state.focused", "checked" or "unchecked" => "state.checked",
             "text" or "value" => parts[0], _ => null
         };
-        if (field is null) return false;
+        return field is null ? null : (id, field, parts.Length == 3 ? "string" : "bool");
+    }
+
+    private bool PermittedWait(string wait)
+    {
+        if (WaitRead(wait) is not { } required) return false;
         var read = new JsonObject
         {
-            ["target"] = new JsonObject { ["source"] = "ui", ["selector"] = IdSelector(id) },
-            ["region"] = "standard", ["field"] = field,
-            ["valueType"] = new JsonObject { ["type"] = parts.Length == 3 ? "string" : "bool" }
+            ["target"] = new JsonObject { ["source"] = "ui", ["selector"] = IdSelector(required.Id) },
+            ["region"] = "standard", ["field"] = required.Field,
+            ["valueType"] = new JsonObject { ["type"] = required.Type }
         };
         return reads.Any(allowed => JsonNode.DeepEquals(read, allowed));
     }

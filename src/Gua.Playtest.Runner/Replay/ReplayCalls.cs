@@ -17,7 +17,14 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
     public CancellationToken DispatchClosed => dispatchClosed.Token;
     private int next;
     public ValueTask<T> ReadAsync<T>(Func<T> callback, CancellationToken token)
-        => InvokeAsync(callback, token);
+        => InvokeAsync(() =>
+        {
+            try { return callback(); }
+            catch (ReplayObservationTypeMismatchException error)
+            {
+                throw new RunFailureException(new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract), error);
+            }
+        }, token);
     public int ConfirmedCount { get; private set; }
     public ValueTask<(bool Found, T Result, bool Succeeded)> PollAsync<T>(int index,
         Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken token)
