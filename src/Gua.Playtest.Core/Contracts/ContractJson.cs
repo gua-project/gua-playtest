@@ -6,6 +6,14 @@ namespace Gua.Playtest.Core.Contracts;
 /// <summary>Wire serialization uses the same names and omitted optional fields as the pinned schemas.</summary>
 public static class ContractJson
 {
+    /// <summary>Read a JSON integer in the Value v1 safe range without rounding decimal digits.</summary>
+    public static long ReadSafeInteger(JsonElement token)
+    {
+        if (token.ValueKind != JsonValueKind.Number) throw new InvalidDataException();
+        try { return WireIntegers.Read(token.GetRawText()); }
+        catch (ContractException) { throw new InvalidDataException(); }
+    }
+
     /// <summary>Bounded JSON/YAML decoding for read-only admission before reference validation.
     /// Decoded is not schema validity, filesystem authority or runtime acceptance.</summary>
     public static (string Code, System.Text.Json.Nodes.JsonObject? Document) Inspect(byte[] bytes, string extension)

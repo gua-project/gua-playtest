@@ -68,6 +68,8 @@ public sealed class CatalogInspectionTests
         Assert.Equal("unsupported", catalog.ActionSource);
         Assert.Null(catalog.DeclaredActions);
         Assert.Empty(Project(snapshot, Map("")).DeclaredActions!);
+        Assert.Throws<InvalidDataException>(() => Transport(unavailable.ToJsonString()
+            .Replace("\"error\":1", "\"error\":1.0000000000000000000000000000001")));
     }
 
     [Fact]
@@ -110,6 +112,58 @@ public sealed class CatalogInspectionTests
         var key = new string('a', 64);
         var result = Project(Transport(Entry.Replace("items", "prefix-" + key.ToUpperInvariant())));
         Assert.Throws<InvalidDataException>(() => CatalogInspection.RejectCredentialEcho(result, key));
+    }
+
+    [Fact]
+    public void ObserveVersionCannotRoundToTheSupportedVersion()
+    {
+        var snapshot = Transport(Entry).GetRawText();
+        CatalogInspection.Snapshot(snapshot.Replace("\"schemaVersion\":1", "\"schemaVersion\":10e-1"));
+        Assert.Throws<InvalidDataException>(() => CatalogInspection.Snapshot(
+            snapshot.Replace("\"schemaVersion\":1", "\"schemaVersion\":1.0000000000000000000000000000001")));
+    }
+
+    [Fact]
+    public void EnumCatalogVersionCannotRoundToTheSupportedVersion()
+    {
+        var entry = JsonNode.Parse(Entry)!;
+        entry["value"] = JsonNode.Parse("""{"type":"enum","enumType":"game.Phase","value":"Alive"}""");
+        const string catalog = """{"value":{"schemaVersion":1,"enums":[{"enumType":"game.Phase","members":["Alive"]}]}}""";
+        var result = Project(Transport(entry.ToJsonString(), catalog));
+        Assert.Equal("game.Phase", Assert.Single(result.ObservedStates).EnumType);
+        Assert.Throws<InvalidDataException>(() => Transport(entry.ToJsonString(),
+            catalog.Replace("\"schemaVersion\":1", "\"schemaVersion\":1.0000000000000000000000000000001")));
+    }
+
+    [Theory]
+    [InlineData("integer")]
+    [InlineData("list")]
+    [InlineData("set")]
+    public void ObservedIntegersMustBeExactAndInRange(string type)
+    {
+        string State(string number)
+        {
+            var entry = JsonNode.Parse(Entry)!;
+            entry["value"] = JsonNode.Parse(type == "integer"
+                ? $$"""{"type":"integer","value":{{number}}}"""
+                : $$"""{"type":"{{type}}","elementType":"integer","value":[0,{{number}}]}""");
+            return entry.ToJsonString();
+        }
+        var valid = Project(Transport(State("-90071992547409910e-1")));
+        Assert.Equal(type, Assert.Single(valid.ObservedStates).Type);
+        Assert.DoesNotContain("9007199254740991", JsonSerializer.Serialize(valid));
+        Assert.Throws<InvalidDataException>(() => Transport(State("1.0000000000000000000000000000001")));
+        Assert.Throws<InvalidDataException>(() => Transport(State("9007199254740991.0000000000000000000000000000001")));
+        Assert.Throws<InvalidDataException>(() => Transport(State("-9007199254740992")));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ActionMapVersionCannotRoundToTheSupportedVersion(int version)
+    {
+        var map = $$"""{"schemaVersion":{{version}}.0000000000000000000000000000001,"sessionEpoch":7,"revision":2,"context":"shop","actions":[{{Action}}]}""";
+        Assert.Throws<InvalidDataException>(() => CatalogInspection.Actions(map, 7, version == 2));
     }
 
     [Fact]

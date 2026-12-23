@@ -22,6 +22,7 @@ public sealed class RuntimeNetworkTests
     [InlineData("unsupported")]
     [InlineData("changed-profile")]
     [InlineData("wrong-reply")]
+    [InlineData("fractional-ui-version")]
     public async Task CatalogActionMapUsesTheSamePlayerConnectionAsTheSnapshot(string mode)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -60,7 +61,9 @@ public sealed class RuntimeNetworkTests
                         sourceId = "same", sessionEpoch = 7, profile = player && !(mode == "changed-profile" && id == 5) ? "player" : "debug", revision = 1,
                         sequence = 1, uiFrame = 1, uiRevision = 1, worldFrame = 1, worldRevision = 1, entries = Array.Empty<object>() },
                         catalogs = Array.Empty<object>() },
-                    "get_ui_tree" => new { schemaVersion = 2, frameSequence = 1, revision = 1, screen = "fixture",
+                    "get_ui_tree" => new { schemaVersion = JsonSerializer.Deserialize<JsonElement>(
+                            mode == "fractional-ui-version" ? "2.0000000000000000000000000000001" : "2"),
+                        frameSequence = 1, revision = 1, screen = "fixture",
                         nodes = new[] { new { id = "playtest-build.approved", role = "text", visible = true,
                             enabled = true, bounds = new { }, actions = Array.Empty<string>() } } },
                     "get_game_input_actions" => new { schemaVersion = 1, sessionEpoch = 7, revision = 1, context = "shop",
@@ -75,7 +78,7 @@ public sealed class RuntimeNetworkTests
         await server.StartAsync(deadline.Token);
         var profile = new RuntimeNetworkProfile(Guid.NewGuid(), server.Urls.Single().Replace("http", "ws"), true, "approved");
         Task<PublicCatalog> Capture() => CatalogInspection.CaptureAsync(profile, Encoding.ASCII.GetBytes(key), deadline.Token);
-        if (mode is "wrong-reply" or "changed-profile")
+        if (mode is "wrong-reply" or "changed-profile" or "fractional-ui-version")
         {
             await Assert.ThrowsAsync<InvalidDataException>(Capture);
             return;

@@ -2,6 +2,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using Gua.Core;
+using Gua.Playtest.Core.Contracts;
 using Gua.Testing;
 
 namespace Gua.Playtest.GuaIntegration;
@@ -24,7 +25,8 @@ public static class CatalogInspection
         var source = before.GetProperty("sourceId").GetString()!;
         var epoch = before.GetProperty("sessionEpoch").GetUInt64();
         var tree = Read(await QueryAsync(socket, 3, "get_ui_tree", token), "ui-tree.schema.json");
-        if (tree.GetProperty("nodes").GetArrayLength() > PublicCatalog.MaxEntries) throw new InvalidDataException();
+        if (ContractJson.ReadSafeInteger(tree.GetProperty("schemaVersion")) != 2 ||
+            tree.GetProperty("nodes").GetArrayLength() > PublicCatalog.MaxEntries) throw new InvalidDataException();
         RuntimeNetworkObservation.ConfirmBuild(tree, profile, token);
         DeclaredAction[]? actions = null;
         bool metadata = version.Capabilities.Contains("semantic_game_input_metadata_v1");
@@ -98,11 +100,27 @@ public static class CatalogInspection
         var snapshot = Read(json, "observe-transport-v1.schema.json");
         var document = snapshot.GetProperty("document");
         BridgeObservations.ValidateCounters(document);
-        if (document.GetProperty("kind").GetString() != "snapshot" || document.GetProperty("profile").GetString() != "player" ||
+        if (ContractJson.ReadSafeInteger(document.GetProperty("schemaVersion")) != 1 ||
+            document.GetProperty("kind").GetString() != "snapshot" || document.GetProperty("profile").GetString() != "player" ||
             document.GetProperty("entries").GetArrayLength() > PublicCatalog.MaxEntries ||
             document.GetProperty("entries").GetArrayLength() != snapshot.GetProperty("catalogs").GetArrayLength())
             throw new InvalidDataException();
-        foreach (var entry in document.GetProperty("entries").EnumerateArray()) BridgeObservations.ValidateCounters(entry);
+        // Schema validation can round a fractional token to an integer. Validate
+        // the original digits before exposing even the type of a state.
+        foreach (var entry in document.GetProperty("entries").EnumerateArray())
+        {
+            BridgeObservations.ValidateCounters(entry);
+            if (entry.TryGetProperty("error", out var error)) ContractJson.ReadSafeInteger(error);
+            if (!entry.TryGetProperty("value", out var value)) continue;
+            if (value.GetProperty("type").ValueEquals("integer"))
+                ContractJson.ReadSafeInteger(value.GetProperty("value"));
+            else if (value.TryGetProperty("elementType", out var element) && element.ValueEquals("integer"))
+                foreach (var item in value.GetProperty("value").EnumerateArray()) ContractJson.ReadSafeInteger(item);
+        }
+        foreach (var pair in snapshot.GetProperty("catalogs").EnumerateArray())
+            foreach (var catalog in pair.EnumerateObject())
+                if (ContractJson.ReadSafeInteger(catalog.Value.GetProperty("schemaVersion")) != 1)
+                    throw new InvalidDataException();
         return snapshot;
     }
 
@@ -110,7 +128,8 @@ public static class CatalogInspection
     {
         var map = Read(json, metadata ? "game-input-actions-v2.schema.json" : "game-input-actions.schema.json");
         BridgeObservations.ValidateCounters(map);
-        if (map.GetProperty("sessionEpoch").GetUInt64() != epoch ||
+        if (ContractJson.ReadSafeInteger(map.GetProperty("schemaVersion")) != (metadata ? 2 : 1) ||
+            map.GetProperty("sessionEpoch").GetUInt64() != epoch ||
             map.GetProperty("actions").GetArrayLength() > PublicCatalog.MaxEntries)
             throw new InvalidDataException();
         return map.GetProperty("actions").EnumerateArray()
