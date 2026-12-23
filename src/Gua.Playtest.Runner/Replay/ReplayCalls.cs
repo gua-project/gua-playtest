@@ -28,8 +28,10 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
             var result = callback();
             if (result.Found)
             {
-                ConfirmedCount = operation.ConfirmReplayAction(index, result.Succeeded);
-                progress?.Invoke(ConfirmedCount);
+                if (operation.ConfirmReplayAction(index, result.Succeeded) is not { } count)
+                    return (false, default(T)!, false);
+                ConfirmedCount = count;
+                progress?.Invoke(count);
             }
             return result;
         }, token);

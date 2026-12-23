@@ -265,6 +265,7 @@ public sealed class ReplayTests
         public int Sends, Plays, Checks;
         public int? RejectAfter;
         public ReplayReceiptStatus Status = ReplayReceiptStatus.Succeeded;
+        public ReplayReceipt? ReceiptOverride;
         public bool Neutral = true, SkipSend, Duplicate, GuardTwice, OmitGuard;
         public Action? AfterPlayback;
         public Func<ReplayCheck>? PreflightOverride;
@@ -296,7 +297,7 @@ public sealed class ReplayTests
             catch (ReplayDispatchClosedException) { return new(ReplayReceiptStatus.Succeeded, prefix, Neutral); }
             if (BeforeResult is { } wait) await wait(token);
             AfterPlayback?.Invoke();
-            return new(Status, batch.Count, Neutral);
+            return ReceiptOverride ?? new(Status, batch.Count, Neutral);
         }
     }
     private static RunLimits Limits(long actions = 10) => new(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1),
@@ -1188,6 +1189,79 @@ public sealed class ReplayTests
         public void MoveTo(TimeSpan boundary) => Elapsed = boundary;
         public ValueTask DelayAsync(TimeSpan duration, CancellationToken token)
             => new(Task.Delay(Timeout.InfiniteTimeSpan, token));
+    }
+    [Theory]
+    [InlineData(999, true, true, RunReason.Cancelled)]
+    [InlineData(999, false, true, RunReason.ActionFailed)]
+    [InlineData(999, true, false, RunReason.WaitExpired)]
+    [InlineData(999, false, false, RunReason.ActionFailed)]
+    [InlineData(1000, true, true, RunReason.ActionUnconfirmed)]
+    [InlineData(1000, false, true, RunReason.ActionUnconfirmed)]
+    [InlineData(1000, true, false, RunReason.ActionUnconfirmed)]
+    [InlineData(1000, false, false, RunReason.ActionUnconfirmed)]
+    public async Task CorrelatedPollMustReturnBeforeResultDeadline(int receivedAt, bool success, bool cancel, RunReason expected)
+    {
+        var clock = new CheckpointBoundaryClock();
+        var run = new RunSession(Limits(), clock, clock, policy: CompletionPolicy.AfterPlan);
+        run.BeginPreparation(); run.BeginRunning();
+        var operation = run.ApproveReplay(2, TimeSpan.FromSeconds(2), default)!;
+        Assert.Equal(TimeSpan.FromSeconds(1), operation.ResultDeadline);
+        var progress = 0;
+        using var calls = new ReplayCalls(run, operation, () => ReplayCheck.Approved, () => { }, count => progress = count);
+        var send = calls.SendAsync(0, begin => { begin(); return new ReplaySend<bool>(true, true); }, default);
+        calls.Pump(default);
+        Assert.True(await send);
+        var poll = calls.PollAsync(0, () =>
+        {
+            clock.MoveTo(TimeSpan.FromMilliseconds(receivedAt));
+            return (true, 88, success);
+        }, default);
+        calls.Pump(default);
+        var observed = await poll;
+        var onTime = receivedAt < 1000;
+        Assert.Equal(onTime ? 1 : 0, calls.ConfirmedCount);
+        Assert.Equal(calls.ConfirmedCount, progress);
+        Assert.Equal(onTime, observed.Found);
+        Assert.False(operation.ResultConfirmed);
+        if (!cancel) clock.MoveTo(operation.ResultDeadline);
+        Assert.Equal(expected, run.Evaluate(cancelled: cancel)!.Cause.Reason);
+        Assert.Equal(onTime ? 0 : 1, run.Events.Count(e => e.Reason == RunReason.ActionUnconfirmed));
+        Assert.Equal(!cancel || !onTime ? 1 : 0, run.Events.Count(e => e.Reason == RunReason.WaitExpired));
+        Assert.Equal(cancel, run.Events.Any(e => e.Reason == RunReason.Cancelled));
+        Assert.Equal(onTime && !success, run.Events.Any(e => e.Reason == RunReason.ActionFailed));
+        Assert.Equal(1, run.Budget.Snapshot.Actions);
+    }
+    [Theory]
+    [InlineData(999, true)]
+    [InlineData(1000, false)]
+    public async Task BatchReceiptCannotAddUnconfirmedProgressAtDeadline(int receivedAt, bool onTime)
+    {
+        using var files = new Fixture(1);
+        var clock = new CheckpointBoundaryClock();
+        var playback = new Playback { AfterPlayback = () => clock.MoveTo(TimeSpan.FromMilliseconds(receivedAt)) };
+        var outcome = await Run(await files.Load(), new(clock), playback, clock);
+        Assert.Equal(onTime ? RunReason.GoalSatisfied : RunReason.ActionUnconfirmed, outcome.Run.Primary.Cause.Reason);
+        Assert.Equal(onTime ? 0 : 1, outcome.Run.Events.Count(e => e.Reason == RunReason.WaitExpired));
+        Assert.Equal(1, outcome.Progress.DispatchedSteps);
+        Assert.Equal(onTime ? 1 : 0, outcome.Progress.CompletedSteps);
+        Assert.Equal(onTime, outcome.Progress.PlanCompleted);
+    }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EarlyUnconfirmedReceiptRecordsOneCauseAndKeepsTimingFailure(bool late)
+    {
+        using var files = new Fixture(1);
+        var clock = new MonotonicClock();
+        var playback = new Playback { ReceiptOverride = new(ReplayReceiptStatus.Unconfirmed, 0, true) { TimingViolation = late } };
+        var outcome = await Run(await files.Load(), new(clock), playback, clock);
+        Assert.Equal(RunReason.ActionUnconfirmed, outcome.Run.Primary.Cause.Reason);
+        Assert.Single(outcome.Run.Events, e => e.Reason == RunReason.ActionUnconfirmed);
+        Assert.Equal(late, outcome.Run.Events.Any(e => e.Reason == RunReason.ReplayTimingViolation));
+        Assert.DoesNotContain(outcome.Run.Events, e => e.Reason == RunReason.WaitExpired);
+        Assert.Equal(1, outcome.Progress.DispatchedSteps);
+        Assert.Equal(0, outcome.Progress.CompletedSteps);
+        Assert.False(outcome.Progress.PlanCompleted);
     }
     [Theory]
     [InlineData(0)]

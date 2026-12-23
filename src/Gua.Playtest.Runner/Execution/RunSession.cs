@@ -623,12 +623,15 @@ public sealed class RunSession
         // Correlation settles exactly one delivery. Keep AwaitsSettlement
         // for the whole operation until playback also confirms its cleanup.
         internal bool HasReplayReceipt(int index) => replayReceipts?.Contains(index) == true;
-        internal int ConfirmReplayAction(int index, bool succeeded)
+        internal int? ConfirmReplayAction(int index, bool succeeded)
         {
+            // The transport poll may itself cross the result deadline.
+            var now = owner.ReadReal();
             lock (owner.arbitrationGate)
             {
-                if (!IsOpen || ResultConfirmed || owner.State != ExecutionState.Running ||
-                    Actions?.Deliveries[index] != DeliveryState.Sent || !(replayReceipts ??= []).Add(index))
+                if (!IsOpen || owner.State != ExecutionState.Running || owner.AbandonedEvaluation ||
+                    now >= ResultDeadline || owner.lastReal >= ResultDeadline) return null;
+                if (ResultConfirmed || Actions?.Deliveries[index] != DeliveryState.Sent || !(replayReceipts ??= []).Add(index))
                     throw new InvalidOperationException("ReplayReceiptInvalid");
                 failedReplayAction |= !succeeded;
                 return replayReceipts.Count;
@@ -646,23 +649,23 @@ public sealed class RunSession
             {
                 if (IsOpen && owner.State == ExecutionState.Running)
                 {
-                    // The terminal Gua receipt normally reports the same
-                    // failure. Supply it once if interruption won that race.
-                    if (failedReplayAction)
+                    // An adapter receipt and operation closure can report the
+                    // same cause in one turn. Keep each distinct cause once.
+                    void Retain(RunEvent cause)
                     {
-                        var failed = new RunEvent(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Host);
-                        if (cycle?.Contains(failed) != true) owner.QueuePending(failed);
+                        if (cycle?.Contains(cause) != true) owner.QueuePending(cause);
                     }
+                    if (failedReplayAction) Retain(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Host));
                     var unconfirmed = !ResultConfirmed && Actions?.Deliveries
                         .Where((_, index) => !HasReplayReceipt(index))
                         .Any(x => x is DeliveryState.Sent or DeliveryState.Uncertain) == true;
                     if (unconfirmed || now >= NextDeadline)
-                        owner.QueuePending(new(IsPlanner && !ResultConfirmed ? RunReason.PlannerTimeout : unconfirmed ? RunReason.ActionUnconfirmed : RunReason.WaitExpired,
+                        Retain(new(IsPlanner && !ResultConfirmed ? RunReason.PlannerTimeout : unconfirmed ? RunReason.ActionUnconfirmed : RunReason.WaitExpired,
                             RunPhase.Execution, IsPlanner && !ResultConfirmed ? RunOrigin.Planner : RunOrigin.Host));
                     // An unconfirmed delivery can also close early (e.g. cancellation).
                     // Preserve actual deadline expiry independently of the higher-priority cause.
                     if (unconfirmed && now >= NextDeadline)
-                        owner.QueuePending(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
+                        Retain(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
                 }
                 IsOpen = false; Actions?.CancelUnsent();
             }

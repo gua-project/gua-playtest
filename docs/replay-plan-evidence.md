@@ -31,6 +31,7 @@
 | AT-REPLAY-003 / AT-TIME-003 | 初期所持済みでも操作する、途中で壊れた経路を通す | `initially-owned` は送信 0 回、`broken-route` は 1 回。`RepeatedReachedCheckpointsEachHaveFreshFiniteWindow` と `PrivateTemporalCheckpointRejectsEarlyFrozenClockWake` で各検証点の到達時からの期限を確認。 |
 | AT-REPLAY-004 | 操作成功だけで合格する、最終操作で監視を打ち切る | 単一操作の `no-goal` は終了 1、`late-goal` は遅延成立で終了 0。`batch-no-result` は送信 2、確認 1、採用証拠なし。 |
 | AT-RUN-003 / AT-ACTION-003 | 確認済みの1手目を、2手目の送信前に未確認へ戻す | `ConfirmedActionBeforeCancellationLeavesOnlyLaterSendsUnconfirmed` と `batch-wait-expired` で取消・待機期限と未応答を区別。`batch-wait-budget` では既存の優先順に従い操作予算枯渇と待機期限の両方を残す。 |
+| AT-RUN-003 / AT-ACTION-004 | 期限に到達した応答を確認済みにする、未確認の原因を重複させる | `CorrelatedPollMustReturnBeforeResultDeadline` と `BatchReceiptCannotAddUnconfirmedProgressAtDeadline` は 999 ms と期限の 1000 ms で完了数を比較。`EarlyUnconfirmedReceiptRecordsOneCauseAndKeepsTimingFailure` は未確認 1 件、期限前の待機切れ 0 件、遅延違反の保持を検査。 |
 | AT-CLOCK-001 / AT-CLOCK-007 | 遅延した操作をまとめて送る、未証明の適用時刻を信用する | `TimingGuardIncludesFinalAdmissionAndPreservesLateCause` は 100 ms 上限を 1 ms 超えて送信 0、`ReplayTimingViolation`、元の Late と解除を確認。`StrictTimingRejectsHostWithoutMeasuredCapability` は厳密指定を拒否。`OnGoalReleasesHeldPrefixWithoutWaitingForStoppedSimulation` は停止時計の下でも解除を確認。 |
 | AT-INPUT-003 | 古い確認済みフラグで許可を再利用する | `NativeHostRequiresNewConsentDespiteRecordedConfirmation` で現在の確認がない操作を拒否。`MissingInputDataOrSecretResolverCannotReachAdmission` と UI の `unapproved-wait` / `unapproved-suffix` で不足入力・権限を事前拒否。 |
 

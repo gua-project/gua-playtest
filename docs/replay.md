@@ -64,8 +64,13 @@ enqueue after transport preflight. This boundary rechecks cancellation, deadline
 current admission, delivery state and authority. `PollAsync` records each
 correlated result on that owner before the next UI operation. A timed
 result is associated with its original index even when it arrives
-out of order. Cancellation and expiry classify only deliveries without a
-correlated response as unconfirmed. A real failure still wins over cancellation.
+out of order. The owner must observe the result strictly before the
+operation's result deadline. A late poll or batch receipt cannot increase
+the completed count. An earlier correlated result survives cancellation
+or expiry during later work. An outstanding delivery contributes one
+`ActionUnconfirmed` cause, even when the adapter reports it in the same
+turn. A timing violation and actual deadline expiry remain separate causes.
+A confirmed failure still wins over cancellation.
 An enqueue acknowledgement alone cannot confirm completion.
 Closed queues revoke late work. All synchronous callbacks must be
 bounded by the concrete transport's request policy.

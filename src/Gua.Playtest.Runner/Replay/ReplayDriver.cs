@@ -157,7 +157,8 @@ public sealed class ReplayDriver
                                     receipt.CompletedSteps == batch.Count && replay.Checkpoints.Any(p => p.BeforeStep == end);
                             }
                         }).ConfigureAwait(false);
-                    if (result.Value is { } received && received.CompletedSteps >= calls.ConfirmedCount && received.CompletedSteps <= batch.Count &&
+                    if (batchOperation.ResultConfirmed && result.Value is { } received &&
+                        received.CompletedSteps >= calls.ConfirmedCount && received.CompletedSteps <= batch.Count &&
                         received.CompletedSteps <= batchOperation.Actions!.Deliveries.Count(x => x is DeliveryState.Sent or DeliveryState.Uncertain))
                         completed = batch.BeforeStep + received.CompletedSteps;
                     if (result.Value is { Status: ReplayReceiptStatus.Succeeded, NeutralConfirmed: true } settled && batchOperation.ResultConfirmed)
