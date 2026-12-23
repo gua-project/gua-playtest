@@ -77,6 +77,14 @@ These fields are persisted under the existing redaction and create-only policy;
 the owner must verify the actual connected build and effective Environment before
 recording them. Legacy envelopes do not acquire fabricated identity fields.
 Their embedded Scenario ID is used only to group historical records.
+
+Run details show the [Scenario and Goal titles and descriptions](scenario-checkpoints.md)
+as plain text alongside the stable ID. An identified storage Run supplies only
+its hash-checked, sanitized copy. A public Run supplies the validated pinned
+Scenario. The current registry, objective and conditions never supply missing
+review text. A Run without a verified binding has no review fields. This
+local detail is excluded from the summary reader used for Cloud delivery.
+
 An identified storage Run must include a fixed Scenario copy with a writer-verified
 `sourceSha256` equal to the identity's exact source-byte hash, separately from
 the sanitized copy's `sha256`. Missing or mismatched binding is `RunUnreadable`;

@@ -232,6 +232,9 @@ function Assert-OfflineCommands([string]$Command, [string]$Label) {
     Assert-Cli $Command @('replay-run') 2 $replayMissing
     Assert-Cli $Command @('scripted-explore-run') 2 $replayMissing
     Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'scenario.json')) 0 'Valid'
+    Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'treasure.yaml')) 0 'Valid'
+    $duplicate = Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'duplicate-checkpoint.json')) 2 'DuplicateCheckpointId' -PassThru
+    if ($duplicate.pointer -cne '/checkpoints/1/id' -or !$duplicate.message) { throw 'Missing checkpoint location or reason' }
     Assert-Cli $Command @('plan', 'create', '--managed-root', (Join-Path $stage ('reject-' + $Label)), '--allow-root', $contractRoot, '--scenario', (Join-Path $contractRoot 'multiple-goals.json'), '--recording', (Join-Path $contractRoot 'recording.json'), '--timing', 'recorded') 2 'ExecutionInputInvalid'
     $html = Join-Path $stage ('report-' + $Label + '.html')
     Assert-Cli $Command @('report', '--allow-root', $stage, '--trace', $trace, '--output', $html) 0 'SavedTraceRead'

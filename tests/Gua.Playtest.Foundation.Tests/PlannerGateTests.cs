@@ -49,14 +49,15 @@ public sealed class PlannerGateTests
         public Authority Authority = new();
         public RunSession Run;
         public PlannerGate Gate;
-        public Setup(long actions = 5, long decisions = 5, IClock? gateClock = null)
+        public Setup(long actions = 5, long decisions = 5, IClock? gateClock = null,
+            string publicObjective = "Buy through the exposed control", PlannerCheckpoint[]? publicCheckpoints = null)
         {
             var limits = new RunLimits(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1),
                 TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1), actions, decisions, 2, 1024);
             Run = new(limits, Clock, Clock); Run.BeginPreparation(); Run.BeginRunning();
             var projection = new ResourceLimits(5000, actions, decisions, 1000, 1000, 1000, 2000, 1000, 0,
                 1000, 100000, 100, 1024, 12, 4, 2, 100000, 1024, 1024, 100000);
-            Gate = new(Run, gateClock ?? Clock, Authority, "run-1", "Buy through the exposed control", projection);
+            Gate = new(Run, gateClock ?? Clock, Authority, "run-1", publicObjective, projection, publicCheckpoints);
         }
         public PlannerRequest Begin() => Gate.Begin(State())!;
     }
@@ -84,6 +85,68 @@ public sealed class PlannerGateTests
     }
     private static byte[] Response(PlannerRequest request, JsonObject decision, string runId = "run-1", string observationId = "observation-1")
         => Encoding.UTF8.GetBytes(ContractJson.Serialize(new PlannerDecisionDocument(runId, request.DecisionRequestId, observationId, decision)));
+
+    internal static PlannerInputDocument ProjectLabels(params PlannerCheckpoint[] labels)
+        => new Setup(publicCheckpoints: labels).Begin().CopyInput();
+
+    [Fact]
+    public void ScenarioCheckpointMalformedLabelIsNotReplacedDuringProjection()
+    {
+        var error = Assert.Throws<ArgumentException>(() => ProjectLabels(new PlannerCheckpoint("label", "\ud800")));
+        Assert.Equal("ProjectedPlannerInputInvalid", error.Message);
+        Assert.Equal("\uFFFD", Assert.Single(ProjectLabels(new PlannerCheckpoint("label", "\uFFFD")).Checkpoints!).Name);
+    }
+
+    [Fact]
+    public void ScenarioCheckpointEmptyProjectionOmitsTheOptionalWireField()
+    {
+        var input = ProjectLabels();
+        Assert.Null(input.Checkpoints);
+        Assert.DoesNotContain("checkpoints", ContractJson.Serialize(input));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScenarioCheckpointVisibilityDoesNotPublishReviewScoringOrFeedback(bool share)
+    {
+        var condition = JsonNode.Parse("""
+            {"kind":"assertion","read":{"target":{"source":"world"},"region":"property","name":"PRIVATE_READ",
+            "valueType":{"type":"string"}},"quantifier":"one","operator":"equals","expected":{"type":"string","value":"PRIVATE_EXPECTED"}}
+            """)!.AsObject();
+        var scenario = new ScenarioDocument("scenario", "v1", "PRIVATE_SCENARIO",
+            new("Explore", condition, null) { Name = "PRIVATE_GOAL", Description = "PRIVATE_EXPLANATION" },
+            new(5000, 5, null), null)
+        {
+            Description = "PRIVATE_DESCRIPTION",
+            Checkpoints = [
+                new("c", "Chest C", condition, "PRIVATE_C", ExposeToPlanner: share),
+                new("PRIVATE_ID", "PRIVATE_NAME", condition, UseForStagnation: true),
+                new("a", "Chest A", condition, "PRIVATE_A", ExposeToPlanner: share, UseForStagnation: true)
+            ]
+        };
+        var labels = scenario.GetPlannerCheckpoints();
+        var setup = new Setup(publicObjective: scenario.Goal.Objective, publicCheckpoints: labels);
+        if (share) labels![0] = new("PRIVATE_REPLACEMENT", "PRIVATE_REPLACEMENT");
+        scenario.Checkpoints[0] = scenario.Checkpoints[1];
+        var first = setup.Begin();
+        var copy = first.CopyInput();
+        Assert.Empty(copy.Feedback);
+        if (share) copy.Checkpoints![0] = new("PRIVATE_MUTATION", "PRIVATE_MUTATION");
+        var proposal = new JsonObject { ["kind"] = "wait", ["condition"] = condition.DeepClone(), ["timeoutMilliseconds"] = 100 };
+        Assert.Equal(PlannerFeedbackCode.PermissionDenied, setup.Gate.Adopt(first, Response(first, proposal)).Code);
+        var second = setup.Begin().CopyInput();
+        Assert.Equal("PermissionDenied", Assert.Single(second.Feedback)["code"]!.GetValue<string>());
+        foreach (var input in new[] { first.CopyInput(), second })
+        {
+            var wire = ContractJson.Serialize(input);
+            Assert.Equal("Explore", input.Objective);
+            Assert.DoesNotContain("PRIVATE", wire);
+            Assert.DoesNotContain("description", wire);
+            if (share) Assert.Equal([new PlannerCheckpoint("c", "Chest C"), new PlannerCheckpoint("a", "Chest A")], input.Checkpoints!);
+            else Assert.DoesNotContain("checkpoints", wire);
+        }
+    }
 
     [Theory]
     [InlineData("clock", "1.000000000000000000000000000001", false)]

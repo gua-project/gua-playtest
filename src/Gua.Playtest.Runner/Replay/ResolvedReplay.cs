@@ -78,6 +78,7 @@ public sealed class ResolvedReplay
     public ScenarioDocument CopyScenario() => scenario with
     {
         Goal = scenario.Goal with { Success = Clone(scenario.Goal.Success), Failure = Clone(scenario.Goal.Failure) },
+        Checkpoints = scenario.Checkpoints?.Select(point => point with { Condition = (JsonObject)point.Condition.DeepClone() }).ToArray(),
         Constraints = scenario.Constraints with { AllowedActionIds = scenario.Constraints.AllowedActionIds?.ToArray() }, Setup = Clone(scenario.Setup)
     };
     public JsonObject CopyRecording() => (JsonObject)recording.DeepClone();

@@ -41,9 +41,17 @@ public static partial class ContractSchemas
             throw new ContractException("SchemaInvalid");
         }
         WireIntegers.NormalizeControls(document, diagnostics);
+        if (kind is "scenario" or "plannerInput") ScenarioFields.Validate(document, kind == "plannerInput", diagnostics);
         var structural = Assertions.ValueReader.SchemaDocument(document, diagnostics);
         diagnostics?.ThrowIfInvalid();
-        Validate(name + ".schema.json", structural, diagnostics);
+        try { Validate(name + ".schema.json", structural, diagnostics); }
+        catch (Exception error) when (error is ContractException { Code: "SchemaInvalid" } or
+            FormatException or InvalidOperationException or OverflowException or System.Text.Json.JsonException)
+        {
+            // JsonSchema.Net can throw on a malformed value before it reports the schema failure.
+            if (kind == "scenario") ScenarioFields.VisitConditions(structural, ValidateCondition);
+            throw new ContractException("SchemaInvalid");
+        }
     }
 
     internal static void ValidateRecording(JsonObject recording, DiagnosticCollector? diagnostics = null)

@@ -214,13 +214,73 @@ public sealed class ValidationDiagnosticsTests : IDisposable
     }
 
     [Fact]
-    public async Task DecimalConversionFailureWithoutPriorDiagnosticsHasTheLegacyProviderOutcome()
+    public async Task DocumentDecimalConversionFailureMatchesTheSchemaVerdict()
     {
-        var path = Path.Combine(root.FullName, "PRIVATE.json");
-        await File.WriteAllTextAsync(path, """{"kind":"scenario","name":1e308}""");
-        var (result, details) = await Validator.DiagnoseFileAsync(path);
-        Assert.Equal(new ValidationResult(ValidationStatus.Unavailable, "validation-provider-failed"), result);
-        Assert.Equal(result.Code, Assert.Single(details.Diagnostics).Code);
+        // The document-level pass also localizes malformed checkpoint conditions.
+        // A schema library decimal overflow elsewhere remains a document error.
+        var details = await Check("""{"kind":"scenario","name":1e308}""");
+        var error = Assert.Single(details.Diagnostics);
+        Assert.Equal("SchemaInvalid", error.Code);
+        Assert.Equal("", error.Pointer);
+        Assert.Equal(new SourcePosition(1, 1), error.Start);
+    }
+
+    [Theory]
+    [InlineData("json")]
+    [InlineData("yaml")]
+    public async Task CheckpointMetadataKeepsSafeLocationsAndIndependentErrors(string format)
+    {
+        var doc = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("treasure.json")))!;
+        doc["goal"]!["name"] = " ";
+        var points = doc["checkpoints"]!;
+        points[0]!["PRIVATE/~"] = "PRIVATE";
+        points[1]!["id"] = "chest-A";
+        points[1]!["useForStagnation"] = "PRIVATE";
+        points[2]!.AsObject().Remove("condition");
+        var text = doc.ToJsonString();
+        var items = (await Check(text, format, "DisplayNameInvalid")).Diagnostics;
+        Assert.Equal(["/goal/name", "/checkpoints/0", "/checkpoints/1/id", "/checkpoints/1/useForStagnation",
+            "/checkpoints/2/condition"], items.Select(d => d.Pointer));
+        Assert.Equal(["DisplayNameInvalid", "CheckpointFieldUnknown", "DuplicateCheckpointId", "CheckpointBooleanRequired",
+            "CheckpointConditionInvalid"], items.Select(d => d.Code));
+        AssertBounds(items[1], 1, text, "\"PRIVATE/~\"");
+        Assert.All(items, d => Assert.NotNull(d.Start));
+    }
+
+    [Fact]
+    public async Task PinnedScenarioRetainsItsLegacyPointerAndLocatesEachCheckpointOperand()
+    {
+        var doc = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("treasure.json")))!;
+        var points = doc["checkpoints"]!;
+        points[0]!["condition"]!["expected"] = JsonNode.Parse("""{"type":"bool","value":false}""");
+        points[1]!["condition"]!["operator"] = "startsWith";
+        var plan = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("plan.json")))!;
+        var path = Path.Combine(root.FullName, "plan.json");
+        async Task<ValidationDiagnostics> Validate(string expected)
+        {
+            var bytes = Encoding.UTF8.GetBytes(doc.ToJsonString());
+            await File.WriteAllBytesAsync(Path.Combine(root.FullName, "scenario.json"), bytes);
+            plan["scenario"]!["sha256"] = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            await File.WriteAllTextAsync(path, plan.ToJsonString());
+            var legacy = await new ContractValidatorAdapter(Validator).ValidateAsync(path, default);
+            var (result, details) = await Validator.DiagnoseFileAsync(path);
+            Assert.Equal(expected, legacy.Code);
+            Assert.Equal("/checkpoints/0/condition", legacy.Pointer);
+            Assert.Equal(legacy, result);
+            Assert.All(details.Diagnostics, d => { Assert.Equal("entry/scenario", d.DocumentId); Assert.NotNull(d.Start); });
+            Assert.DoesNotContain("PRIVATE", JsonSerializer.Serialize(details));
+            return details;
+        }
+        var mismatch = await Validate("TypeMismatch");
+        Assert.Equal(["/checkpoints/0/condition/expected", "/checkpoints/1/condition/operator"],
+            mismatch.Diagnostics.Select(d => d.Pointer));
+        points[0]!["condition"]!["read"]!["target"] = JsonNode.Parse("""
+            {"source":"object","selector":{"limit":1e308,"near":{"relativeToObjectId":"PRIVATE","maxDistance":-1e-500}}}
+            """);
+        var numbers = await Validate("IntegerRange");
+        Assert.Equal(["IntegerRange", "SelectorDistanceInvalid"], numbers.Diagnostics.Select(d => d.Code));
+        Assert.Equal(["/checkpoints/0/condition/read/target/selector/limit", "/checkpoints/0/condition/read/target/selector/near/maxDistance"],
+            numbers.Diagnostics.Select(d => d.Pointer));
     }
 
     [Theory]

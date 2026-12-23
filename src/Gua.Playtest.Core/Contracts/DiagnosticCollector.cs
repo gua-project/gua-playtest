@@ -19,8 +19,12 @@ internal sealed class DiagnosticCollector
     private SourceMap? source;
     private bool truncated;
     private ContractException? first;
-    internal string? FirstCode => first?.Code;
-    internal void Remember(ContractException error) => first ??= error;
+    internal ContractException? FirstError => first;
+    // The existing validation port reports the enclosing checkpoint condition.
+    // Detailed diagnostics retain the location of each invalid operand.
+    internal string? CheckpointPointer { get; set; }
+    internal void Remember(ContractException error) => first ??= CheckpointPointer is { } pointer
+        ? ScenarioFields.ConditionError(error, pointer) : error;
 
     internal void Begin(byte[] data, string format, string documentId)
     {
@@ -131,7 +135,8 @@ internal sealed class DiagnosticCollector
         if (items.Count == 0)
         {
             var code = result.Code;
-            if (focus is not null) Add(code, focus);
+            if (result.Pointer is { } pointer) Add(code, pointer);
+            else if (focus is not null) Add(code, focus);
             else if (code == "SchemaInvalid" && Locations()?.Root.Value is not null) Add(code, "");
             else
             {

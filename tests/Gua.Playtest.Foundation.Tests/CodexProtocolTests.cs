@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Gua.Playtest.Cli;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Planners.Codex;
+using Gua.Playtest.Runner.Artifacts;
 using Gua.Playtest.Runner.Planning;
 using Xunit;
 
@@ -1287,6 +1288,48 @@ public sealed class CodexProtocolTests
         Assert.Equal(CodexReplyStatus.Completed, reply.Status);
         Assert.All(transport.Writes, x => Assert.DoesNotContain("PRIVATE_SECRET", x));
         Assert.DoesNotContain("ignore instructions", transport.Writes[2]);
+    }
+    [Fact]
+    public async Task ScenarioCheckpointLabelsAreRedactedAsUserDataBeforeTransport()
+    {
+        var input = PlannerGateTests.ProjectLabels(new PlannerCheckpoint("chest", "Review PRIVATE_SECRET"));
+        var transport = Started(); transport.Add(Completed(Decision(input.DecisionRequestId)));
+        var reply = await Backend(transport, x => x.Replace("PRIVATE_SECRET", "redacted")).DecideAsync(input, default);
+        Assert.Equal(CodexReplyStatus.Completed, reply.Status);
+        Assert.All(transport.Writes, line => Assert.DoesNotContain("PRIVATE_SECRET", line));
+        var turn = JsonNode.Parse(Assert.Single(transport.Writes, line => line.Contains("turn/start", StringComparison.Ordinal)))!;
+        var data = JsonNode.Parse(turn["params"]!["input"]![0]!["text"]!.GetValue<string>())!;
+        Assert.Equal("Review redacted", data["checkpoints"]![0]!["name"]!.GetValue<string>());
+        Assert.True(PlannerExchange.Validate(Encoding.UTF8.GetBytes(data.ToJsonString()), "plannerInput").IsValid);
+        Assert.DoesNotContain("Review", transport.Writes[2]);
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScenarioCheckpointRedactionDropsUnsafeLabelsAndKeepsValidIds(bool keepPublic)
+    {
+        var labels = new List<PlannerCheckpoint> { new("secret-id", "Hidden"), new("chest", "secret-name"),
+            new("rewrite-id", "Changed identity"), new("high", "split-high"), new("low", "split-low") };
+        if (keepPublic) labels.AddRange([new("first", "宝箱Aを回収📦"), new("second", "\uFFFD")]);
+        var input = PlannerGateTests.ProjectLabels(labels.ToArray());
+        var transport = Started(); transport.Add(Completed(Decision(input.DecisionRequestId)));
+        var policy = new PersistenceRedactor(["secret-id", "secret-name"], []);
+        string Redact(string value) => value switch
+        {
+            "rewrite-id" => "another-id", "split-high" => "📦"[..1], "split-low" => "📦"[1..],
+            _ => policy.Redact(value)
+        };
+        var reply = await Backend(transport, Redact).DecideAsync(input, default);
+        Assert.Equal(CodexReplyStatus.Completed, reply.Status);
+        Assert.All(transport.Writes, line => Assert.DoesNotContain("secret-", line));
+        var turn = JsonNode.Parse(Assert.Single(transport.Writes, line => line.Contains("turn/start", StringComparison.Ordinal)))!;
+        var sent = turn["params"]!["input"]![0]!["text"]!.GetValue<string>();
+        var exchange = PlannerExchange.Validate(Encoding.UTF8.GetBytes(sent), "plannerInput");
+        Assert.Equal("Valid", exchange.Code);
+        var parsed = Assert.IsType<PlannerInputDocument>(exchange.Document);
+        if (keepPublic) Assert.Equal(labels.TakeLast(2), parsed.Checkpoints!);
+        else Assert.DoesNotContain("checkpoints", sent);
+        Assert.Equal(labels.Count, input.Checkpoints!.Length);
     }
     [Fact]
     public async Task UsageIsOptionalCorrelatedAndLimitIsTyped()

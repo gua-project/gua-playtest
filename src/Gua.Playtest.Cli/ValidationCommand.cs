@@ -76,6 +76,23 @@ internal static class ValidationCommand
         else result = new(ValidationStatus.Unavailable, "explicit-validation-arguments-required");
 
         if (result.Status == ValidationStatus.Interrupted) details = null;
+        // Preserve the existing two-field JSON response for localized errors.
+        // Only the explicit diagnostics mode selects the versioned envelope.
+        if (json && !detailed && result.Pointer is { } pointer)
+        {
+            var message = result.Code switch
+            {
+                "TypeMismatch" => "Match the checkpoint operator and expected value to the declared read type.",
+                "IntegerRange" => "Use an exact integer in the allowed range.",
+                "RegexInvalid" => "Use a valid regular expression.",
+                "DisplayNameInvalid" or "DescriptionInvalid" or "CheckpointArrayRequired" or "CheckpointObjectRequired"
+                    or "CheckpointLimitExceeded" or "CheckpointIdInvalid" or "DuplicateCheckpointId" or "CheckpointBooleanRequired"
+                    or "CheckpointFieldUnknown" or "UnicodeInvalid" or "SelectorDistanceInvalid" => DiagnosticHelp.Explain(result.Code)!.Message,
+                _ => DiagnosticHelp.Explain("CheckpointConditionInvalid")!.Message
+            };
+            return await CommandOutput.WriteAsync(output, diagnostics, true, result.Status.ToString(), result.Code,
+                result.ExitCode, new { pointer, message });
+        }
         details ??= ValidationDiagnostics.FromResult(result);
         var exit = await CommandOutput.WriteAsync(output, diagnostics, json, result.Status.ToString(), result.Code,
             result.Status == ValidationStatus.Interrupted ? 4 : result.ExitCode, detailed ? details : null);

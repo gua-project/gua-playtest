@@ -22,5 +22,6 @@ public sealed class ContractValidatorAdapter : IStaticValidator
     }
 
     internal static ValidationResult ToResult(StaticValidationReport report) =>
-        new(report.IsValid ? ValidationStatus.Valid : report.Code == "Interrupted" ? ValidationStatus.Interrupted : ValidationStatus.Invalid, report.Code);
+        new(report.IsValid ? ValidationStatus.Valid : report.Code == "Interrupted" ? ValidationStatus.Interrupted : ValidationStatus.Invalid, report.Code)
+        { Pointer = report.Pointer };
 }

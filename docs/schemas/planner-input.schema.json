@@ -194,6 +194,40 @@
       },
       "minItems": 0,
       "maxItems": 1000
+    },
+    "checkpoints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "not": {
+              "pattern": "[^A-Za-z0-9._-]"
+            },
+            "description": "Stable, case-sensitive ID unique within this Scenario. Do not use a display name as the ID."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "[^\\s\\uFEFF]",
+            "not": {
+              "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]"
+            },
+            "description": "Single-line checkpoint label."
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 100,
+      "description": "Explicitly shared labels only, in display order. Omitted when none are public."
     }
   },
   "required": [

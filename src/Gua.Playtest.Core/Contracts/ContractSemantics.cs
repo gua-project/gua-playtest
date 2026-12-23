@@ -54,11 +54,15 @@ internal static class ContractSemantics
         foreach (var field in new[] { "setup", "initial" }) if (document[field] is { } condition) Walk(condition);
         if (document["goal"] is JsonObject goal)
             foreach (var field in new[] { "success", "failure" }) if (goal[field] is { } condition) Walk(condition);
-        if (document["checkpoints"] is JsonArray checkpoints)
-            foreach (var checkpoint in checkpoints) Walk(checkpoint!["condition"]!);
         if (document["permissions"]?["reads"] is JsonArray reads) foreach (var read in reads) Read(read!);
         switch (Text(document, "kind"))
         {
+            case "scenario":
+                ScenarioFields.VisitConditions(document, Walk, diagnostics);
+                break;
+            case "replayPlan":
+                foreach (var checkpoint in document["checkpoints"]!.AsArray()) Walk(checkpoint!["condition"]!);
+                break;
             case "environment":
                 if (!Uri.TryCreate(Text(document["connection"]!, "endpoint"), UriKind.Absolute, out var endpoint)
                     || endpoint.Scheme is not ("ws" or "wss") || string.IsNullOrEmpty(endpoint.Host)

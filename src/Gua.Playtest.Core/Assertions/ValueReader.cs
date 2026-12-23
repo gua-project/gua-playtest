@@ -88,6 +88,42 @@ internal static class ValueReader
         return result;
     }
 
+    // Call only on structural copies. Keep the actual selector and its numeric tokens for host reads.
+    internal static void NormalizeTarget(JsonNode? target, DiagnosticCollector? diagnostics = null)
+    {
+        if (target is not JsonObject map || ContractSemantics.Text(map, "source") != "object" ||
+            map["selector"] is not JsonObject selector) return;
+        // state.value admits several primitive types. A schema type check alone may leave a
+        // malformed escaped string unread until after a hash-pinned Scenario was accepted.
+        if (selector["state"] is JsonObject state && state["value"] is JsonValue value &&
+            value.GetValueKind() == JsonValueKind.String)
+        {
+            try { CheckUnicode(value.GetValue<string>()); }
+            catch (Exception e) when (e is InvalidOperationException or ContractException)
+            { DiagnosticCollector.Reject(diagnostics, "UnicodeInvalid", value); }
+        }
+        if (selector["limit"] is JsonValue limit && limit.GetValueKind() == JsonValueKind.Number)
+        {
+            try
+            {
+                var count = WireIntegers.Read(limit.ToJsonString(), uint.MaxValue);
+                if (count < 1) throw new ContractException("IntegerRange");
+                selector["limit"] = count;
+            }
+            catch (ContractException error) when (diagnostics is not null) { diagnostics.Capture(error, limit); }
+        }
+        if (selector["near"] is not JsonObject near || near["maxDistance"] is not JsonValue distance ||
+            distance.GetValueKind() != JsonValueKind.Number) return;
+        var token = distance.ToJsonString();
+        // Check the sign before decimal rounding or binary64 underflow can turn a negative into zero.
+        int exponent = token.AsSpan().IndexOfAny('e', 'E');
+        var mantissa = token.AsSpan(0, exponent < 0 ? token.Length : exponent);
+        if ((token[0] == '-' && mantissa.ContainsAnyInRange('1', '9')) ||
+            !double.IsFinite(double.Parse(token, CultureInfo.InvariantCulture)))
+            DiagnosticCollector.Reject(diagnostics, "SelectorDistanceInvalid", distance);
+        else near["maxDistance"] = 0;
+    }
+
     internal static JsonObject SchemaDocument(JsonObject document, DiagnosticCollector? diagnostics = null)
     {
         var result = document.DeepClone().AsObject();
@@ -102,20 +138,35 @@ internal static class ValueReader
                     Condition(goal["success"]);
                     Condition(goal["failure"]);
                 }
+                ScenarioFields.VisitConditions(result, Condition, diagnostics);
                 break;
             case "replayPlan":
                 Condition(result["initial"]);
                 if (result["checkpoints"] is JsonArray checkpoints)
                     foreach (var point in checkpoints.OfType<JsonObject>()) Condition(point["condition"]);
                 break;
+            case "environment" when result["permissions"] is JsonObject permissions:
+                NormalizeReads(permissions["reads"]);
+                break;
             case "plannerDecision" when result["decision"] is JsonObject decision:
                 Condition(decision["condition"]);
+                NormalizeReads(decision["reads"]);
                 break;
             case "plannerInput" when result["observation"] is JsonObject observation && observation["reads"] is JsonArray reads:
-                foreach (var read in reads.OfType<JsonObject>()) NormalizeValue(read["value"]);
+                foreach (var read in reads.OfType<JsonObject>())
+                {
+                    if (read["read"] is JsonObject definition) NormalizeTarget(definition["target"], diagnostics);
+                    NormalizeValue(read["value"]);
+                }
                 break;
         }
         return result;
+
+        void NormalizeReads(JsonNode? node)
+        {
+            if (node is JsonArray reads)
+                foreach (var read in reads.OfType<JsonObject>()) NormalizeTarget(read["target"], diagnostics);
+        }
 
         void Condition(JsonNode? node)
         {
@@ -133,9 +184,11 @@ internal static class ValueReader
                     Condition(map["condition"]);
                     break;
                 case "targets":
+                    NormalizeTarget(map["target"], diagnostics);
                     NormalizeInteger(map, "count");
                     break;
                 case "assertion":
+                    if (map["read"] is JsonObject read) NormalizeTarget(read["target"], diagnostics);
                     NormalizeValue(map["expected"]);
                     if (map["tolerance"] is { } tolerance)
                     {

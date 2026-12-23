@@ -59,6 +59,78 @@ public sealed class DashboardTests : IDisposable
         return store;
     }
     [Fact]
+    public async Task RunReviewUsesOnlyItsBoundDisplayFieldsAndCloudKeepsItsClosedSummary()
+    {
+        var legacy = Save();
+        var scenarioPath = Path.Combine(root, "s1.json");
+        var scenario = new ScenarioDocument("s1", "v1", "宝箱回収テスト", new("PRIVATE_OBJECTIVE", null, null)
+        {
+            Name = "全て回収して村に帰還", Description = "<script>REVIEW_GOAL</script>"
+        }, new(5000, 10, null), null)
+        {
+            Description = "REVIEW_SCENARIO\n説明",
+            Checkpoints = [new("PUBLIC_CHEST", "PUBLIC_LABEL",
+                System.Text.Json.Nodes.JsonNode.Parse("""{"kind":"targets","operator":"exists","target":{"source":"world"}}""")!.AsObject(),
+                "PRIVATE_CHECKPOINT", ExposeToPlanner: true)]
+        };
+        File.WriteAllText(scenarioPath, ContractJson.Serialize(scenario));
+        var identity = Identity();
+        var store = Save(day: 2);
+        Register("PRIVATE_REPLACEMENT");
+        var snapshot = await Index().ReadAsync();
+        var old = Assert.Single(snapshot.Runs, run => run.RunId == legacy.RunId);
+        Assert.Equal(new ScenarioReview("First <script>Scenario</script>", null, "最終目標", null), old.Review);
+        var current = Assert.Single(snapshot.Runs, run => run.RunId == store.RunId);
+        Assert.Equal(identity.ScenarioSha256, current.ScenarioSha256);
+        Assert.Equal(scenario.GetReview(), current.Review);
+        Assert.Equal("Unrun", DashboardIndex.Select(snapshot, identity.BuildId, EnvironmentHash)[0].State);
+        var local = JsonSerializer.Serialize(snapshot);
+        Assert.Contains("REVIEW_GOAL", local);
+        Assert.DoesNotContain("<script>", local);
+        Assert.DoesNotContain("PRIVATE", local);
+        Assert.DoesNotContain("PUBLIC_CHEST", local);
+        var policy = new CloudDeliveryPolicy(true, "https://cloud.example", "project", "runner", root, "lab", "Windows",
+            "manual", identity.BuildId, identity.ScenarioId, identity.DefinitionVersion);
+        var cli = JsonSerializer.SerializeToElement(new
+        {
+            status = "Passed", code = "GoalSatisfied",
+            details = new { runId = store.RunId, connection = "ready", artifactDirectory = store.DirectoryPath,
+                effectiveEnvironmentSha256 = EnvironmentHash, postProcessingComplete = true, review = current.Review }
+        });
+        var summary = await CloudDelivery.ProjectAsync(policy, new(store.RunId, identity, new string('b', 64)), cli, 0);
+        using var body = JsonDocument.Parse(summary);
+        CloudDelivery.CheckSummary(body.RootElement, policy, store.RunId);
+        Assert.Equal(identity.ScenarioSha256, body.RootElement.GetProperty("scenarioSha256").GetString());
+        foreach (var marker in new[] { "REVIEW_", "PRIVATE", "PUBLIC_", "checkpoints", "review" })
+            Assert.DoesNotContain(marker, Encoding.UTF8.GetString(summary));
+
+        var runPath = Path.Combine(store.DirectoryPath, "run.json");
+        File.WriteAllText(runPath, File.ReadAllText(runPath).Replace("REVIEW_GOAL", "FAKE_GOAL", StringComparison.Ordinal));
+        var damaged = Assert.Single((await Index().ReadAsync()).Runs, run => run.RunId == store.RunId);
+        Assert.Equal("RunUnreadable", damaged.State);
+        Assert.Null(damaged.Review);
+        Assert.Equal(ResultStatus.Passed, damaged.Result!.Status);
+    }
+
+    [Fact]
+    public async Task RunReviewDoesNotRecoverRedactedNamesOrDescriptionsFromTheRegistry()
+    {
+        var scenario = new ScenarioDocument("s1", "v1", "Original",
+            new("PRIVATE_OBJECTIVE", null, null) { Name = "REDACT_TITLE", Description = "REDACT_GOAL" },
+            new(1000, 1, null), null) { Description = "REDACT_SCENARIO" };
+        var source = Encoding.UTF8.GetBytes(ContractJson.Serialize(scenario));
+        using var document = JsonDocument.Parse(source);
+        var store = RunArtifactStore.Create(Artifacts, Limits, new(["REDACT"], []));
+        var identity = Identity() with { ScenarioSha256 = Convert.ToHexStringLower(SHA256.HashData(source)) };
+        Assert.True(store.BeginPreparation(new("player", [], new Dictionary<string, string>(),
+            [new("scenario", document.RootElement, source)], identity)).Saved);
+        var run = Assert.Single((await Index().ReadAsync()).Runs);
+        Assert.Equal(new ScenarioReview("Original", null, "最終目標", null), run.Review);
+        Assert.DoesNotContain("PRIVATE", JsonSerializer.Serialize(run));
+        Assert.DoesNotContain("REDACT", JsonSerializer.Serialize(run));
+    }
+
+    [Fact]
     public async Task Current_content_build_environment_and_latest_failure_are_independent()
     {
         Save(); var failed = Save(ResultStatus.Failed, 2); Save(day: 3, build: "buildB");
@@ -341,9 +413,13 @@ public sealed class DashboardTests : IDisposable
         var file = Path.Combine(store.DirectoryPath, "run.json"); File.WriteAllText(file, ContractJson.Serialize(run));
         Assert.Equal("Valid", (await new StaticContractValidator([root]).ValidateFileAsync(file)).Code);
         var snapshot = await Index().ReadAsync(); Assert.Equal("Passed", DashboardIndex.Select(snapshot, "buildA", EnvironmentHash)[0].State);
+        Assert.Equal(new ScenarioReview("First <script>Scenario</script>", null, "最終目標", null),
+            Assert.Single(snapshot.Runs).Review);
         var outside = run with { Scenario = new("../../../outside.json", run.Scenario.Sha256) };
         File.WriteAllText(file, ContractJson.Serialize(outside));
-        Assert.Equal("RunUnreadable", (await Index().ReadAsync()).Runs[0].State);
+        var unreadable = Assert.Single((await Index().ReadAsync()).Runs);
+        Assert.Equal("RunUnreadable", unreadable.State);
+        Assert.Null(unreadable.Review);
     }
     [Fact]
     public async Task Corrupt_null_receipts_and_bundle_entries_do_not_crash_snapshot()

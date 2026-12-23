@@ -129,6 +129,29 @@ public sealed class AuthoringCliTests : IDisposable
         Assert.DoesNotContain("1e308", detailed.Output + detailed.Error);
     }
 
+    [Fact]
+    public async Task CheckpointErrorsRetainTheLegacyJsonUnlessDetailsAreRequested()
+    {
+        var file = Path.Combine(root.FullName, "PRIVATE.yaml");
+        var scenario = await File.ReadAllTextAsync(Path.Combine(Fixtures, "treasure.yaml"));
+        await File.WriteAllTextAsync(file, scenario.Replace("chest-C", "PRIVATE").Replace("type: string, value: C", "type: bool, value: true"));
+        string[] args = ["validate", "--json", "--allow-root", root.FullName, file];
+        var legacy = await Invoke(args);
+        Assert.Equal(2, legacy.Exit);
+        Assert.Equal("TypeMismatch" + Environment.NewLine, legacy.Error);
+        Assert.Equal("""
+            {"status":"Invalid","code":"TypeMismatch","details":{"pointer":"/checkpoints/2/condition","message":"Match the checkpoint operator and expected value to the declared read type."}}
+            """ + Environment.NewLine, legacy.Output);
+        var detailed = await Invoke([.. args, "--diagnostics"]);
+        Assert.Equal((legacy.Exit, legacy.Error), (detailed.Exit, detailed.Error));
+        Assert.DoesNotContain("PRIVATE", detailed.Output);
+        var response = JsonNode.Parse(detailed.Output)!;
+        Assert.Equal("TypeMismatch", response["code"]!.GetValue<string>());
+        var d = Assert.Single(response["details"]!["diagnostics"]!.AsArray())!;
+        Assert.Equal("/checkpoints/2/condition/expected", d["pointer"]!.GetValue<string>());
+        Assert.NotNull(d["start"]);
+    }
+
     private async Task<JsonNode> Export()
     {
         var response = await Invoke(["schema", "export", "--json", "--output", root.FullName]);
@@ -220,6 +243,10 @@ public sealed class AuthoringCliTests : IDisposable
         var mismatch = Path.Combine(Fixtures, "type-mismatch.json");
         Assert.True(schemas["scenario.schema.json"].Evaluate(JsonNode.Parse(File.ReadAllBytes(mismatch)), options).IsValid);
         await Validate(mismatch, "TypeMismatch");
+        var duplicate = Path.Combine(Fixtures, "duplicate-checkpoint.json");
+        Assert.True(schemas["scenario.schema.json"].Evaluate(JsonNode.Parse(File.ReadAllBytes(duplicate)), options).IsValid);
+        var duplicateId = Assert.Single(await Validate(duplicate, "DuplicateCheckpointId"))!;
+        Assert.Equal("/checkpoints/1/id", duplicateId["pointer"]!.ToString());
         var hash = Path.Combine(examples, "plan.json");
         await File.AppendAllTextAsync(Path.Combine(examples, "scenario.json"), " ");
         Assert.True(schemas["replay-plan.schema.json"].Evaluate(JsonNode.Parse(File.ReadAllBytes(hash)), options).IsValid);

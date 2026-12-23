@@ -14,7 +14,7 @@ public sealed record ValidationDiagnostics(IReadOnlyList<ValidationDiagnostic> D
     public int Limit => Maximum;
 
     public static ValidationDiagnostics FromResult(ValidationResult result) =>
-        new(result.Status == ValidationStatus.Valid ? [] : [DiagnosticHelp.Create(result.Code, "entry")], false);
+        new(result.Status == ValidationStatus.Valid ? [] : [DiagnosticHelp.Create(result.Code, "entry", result.Pointer)], false);
 }
 
 /// <summary>Fixed offline explanations. Do not substitute caller-controlled data into them.</summary>
@@ -30,6 +30,18 @@ public sealed record DiagnosticHelp(string Message, string Example)
         "InvalidRange" => new("Use a number within the schema bounds.", "maxDurationMilliseconds: 30000"),
         "InvalidLength" => new("Check the length of the string or array.", "name: Purchase"),
         "InvalidPattern" => new("Check the format of the value.", "scenarioId: shop.purchase"),
+        "DisplayNameInvalid" => new("Use 1 to 128 characters on one line, with non-whitespace text and no control characters.", "name: Find the chest"),
+        "DescriptionInvalid" => new("Use 1 to 4096 characters with non-whitespace text. Only LF line breaks are allowed.", "description: Confirm that the chest opens."),
+        "CheckpointArrayRequired" => new("Provide an array of checkpoints or omit the field.", "checkpoints: []"),
+        "CheckpointObjectRequired" => new("Each checkpoint must be an object.", "Include id, name and a condition in each Scenario checkpoint."),
+        "CheckpointLimitExceeded" => new("Specify at most 100 checkpoints.", "Keep only the intermediate conditions needed for review."),
+        "CheckpointIdInvalid" => new("Use 1 to 128 ASCII letters, digits, dots, hyphens or underscores. Start with a letter or digit.", "id: chest-A"),
+        "DuplicateCheckpointId" => new("Use a unique checkpoint ID within the Scenario.", "Give separate checkpoints IDs such as chest-A and chest-B."),
+        "CheckpointBooleanRequired" => new("Use true or false, without quotes.", "exposeToPlanner: false"),
+        "CheckpointFieldUnknown" => new("Use only id, name, description, condition, exposeToPlanner and useForStagnation.", "Remove unsupported checkpoint fields."),
+        "CheckpointConditionInvalid" => new("Use a valid checkpoint condition with the same syntax as goal.success.", "condition: {kind: targets, target: {source: world}, operator: exists}"),
+        "UnicodeInvalid" => new("Use valid Unicode text.", "name: 宝箱"),
+        "SelectorDistanceInvalid" => new("Use a finite, nonnegative maximum distance in the object selector.", "maxDistance: 2.5"),
         "SchemaInvalid" or "gua-schema-invalid" => new("Check the required fields, types and allowed alternatives in the schema.", "schemaVersion: 1"),
         "DuplicateKey" => new("Keep just one definition of each key in a mapping.", "goal: {objective: Purchase}"),
         "MalformedDocument" or "invalid-json" => new("Check UTF-8, delimiters, quotes and indentation.", "{\"kind\":\"scenario\"}"),

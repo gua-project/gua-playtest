@@ -39,6 +39,11 @@ developer/system instruction. Host policy must identify the required secret
 values; the converter does not discover secrets or assume that arbitrary text or
 screenshots are safe. Trace persistence still requires its independent redaction.
 
+For [shared checkpoint labels](scenario-checkpoints.md), redaction can suppress
+an entire string. The converter drops entries whose ID changes or whose name
+no longer meets the label constraints. It preserves display order and omits
+`checkpoints` if no entries remain.
+
 Frames are strict UTF-8, bounded JSON objects with duplicate keys refused at all
 depths. Request IDs and thread/turn IDs correlate the exchange. Stream fragments,
 reasoning and intermediate messages are never adopted. Only one final assistant

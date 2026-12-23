@@ -29,6 +29,7 @@ public sealed record StaticValidationReport(string Code, ContractDocument? Docum
 {
     public bool IsValid => Code == "Valid";
     public bool RuntimeVerified => false;
+    public string? Pointer { get; init; }
 }
 
 /// <summary>Validates forms and explicit fixed local references. Never launches code, resolves secrets or grades a Goal.</summary>
@@ -102,8 +103,10 @@ public sealed class StaticContractValidator
         }
         // Secondary collection may stop on a malformed value. The non-collecting
         // validator would already have returned the first error.
-        if (result.Status != ValidationStatus.Interrupted && diagnostics.FirstCode is { } first)
-            result = new(ValidationStatus.Invalid, first);
+        // A schema failure localized by the checkpoint pass already carries
+        // its authoritative code and pointer.
+        if (result.Status != ValidationStatus.Interrupted && result.Pointer is null && diagnostics.FirstError is { } first)
+            result = new(ValidationStatus.Invalid, first.Code) { Pointer = first.Pointer };
         return (result, diagnostics.Complete(result));
     }
 
@@ -117,7 +120,7 @@ public sealed class StaticContractValidator
             return new("Valid", model, new ReadOnlyDictionary<string, ValidatedFile>(inputs.Files));
         }
         catch (OperationCanceledException) { return Failed("Interrupted"); }
-        catch (ContractException e) { return Failed(e.Code); }
+        catch (ContractException e) { return Failed(e.Code) with { Pointer = e.Pointer }; }
         catch (YamlException) { return Failed("MalformedDocument"); }
         catch (JsonException) { return Failed("MalformedDocument"); }
         catch (UnauthorizedAccessException) { return Failed("ReferenceUnreadable"); }

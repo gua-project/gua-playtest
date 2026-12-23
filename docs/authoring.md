@@ -42,7 +42,9 @@ gua-playtest explain --json RequiredProperty
 
 `--json` の標準出力は最終結果の JSON 1 件です。検証成功は終了 0、不正・取得不能は 2、中断は 4 です。失敗時は標準エラーに従来の代表コードを出します。通常のテキスト表示では、その後に位置・候補・説明を調べるコマンドも出ます。
 
-`--json` 単独の `status`、`code`、`details: null` は従来どおりです。`--diagnostics` を加えると、同じ判定の `details` に `version: 1`、`limit: 20`、`truncated`、`diagnostics` 配列が入ります。配列内のコードは代表コードより詳しいことがあります。例えば `SchemaInvalid` の内訳に `RequiredProperty`、`UnknownProperty`、`InvalidChoice` が入ります。
+`--json` 単独では従来どおり、[表示情報と Checkpoint](scenario-checkpoints.md) の位置が分かるエラーには `details.pointer` と `details.message` が付き、通常は `details: null` です。
+
+`--diagnostics` を加えると、`status` と `code` は同じまま、`details` に `version: 1`、`limit: 20`、`truncated`、`diagnostics` 配列が入ります。配列内のコードは代表コードより詳しいことがあります。例えば `SchemaInvalid` の内訳に `RequiredProperty`、`UnknownProperty`、`InvalidChoice` が入ります。Checkpoint の条件式では、`/checkpoints/2/condition/expected` のように、修正が必要な項目まで位置を絞れることがあります。
 
 | 診断のフィールド | 意味 |
 | --- | --- |

@@ -41,6 +41,7 @@ public sealed class PreparedAssertion
             if (options.RegexTimeoutMilliseconds is <= 0 or int.MaxValue || options.RegexMaxPatternLength <= 0) throw new ContractException("RegexLimitsInvalid");
             var expected = assertion["expected"] is JsonObject value ? ValueReader.Read(value, catalog) : null;
             var schemaAssertion = assertion.DeepClone().AsObject();
+            if (schemaAssertion["read"] is JsonObject read) ValueReader.NormalizeTarget(read["target"]);
             if (expected is not null) schemaAssertion["expected"] = ValueReader.SchemaValue(assertion["expected"]!.AsObject(), expected);
             double tolerance = 0;
             if (assertion["tolerance"] is { } t)
