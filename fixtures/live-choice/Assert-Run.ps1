@@ -7,7 +7,9 @@ $ErrorActionPreference = 'Stop'
 $command = Get-Content "$OutputDirectory/command.json" -Raw | ConvertFrom-Json
 $d = $command.details
 if ($command.status -cne 'Passed' -or $command.code -cne 'GoalSatisfied' -or
-    !$d.postProcessingComplete -or $d.driver -cne 'live-ui-explore' -or
+    $d.phase -cne 'Execution' -or $d.origin -cne 'Condition' -or $d.persistence -cne 'None' -or
+    $d.postProcessingComplete -isnot [bool] -or !$d.postProcessingComplete -or
+    $d.postProcessing -isnot [array] -or $d.postProcessing.Count -ne 0 -or $d.driver -cne 'live-ui-explore' -or
     $d.runId -cnotmatch '^[0-9a-f]{32}$' -or $d.actions -ne 3 -or $d.decisions -ne 3) {
     throw 'Expected a persisted GoalSatisfied Run with exactly three decisions and actions.'
 }
@@ -18,7 +20,7 @@ if (!$live.sessionClosed -or !$live.releaseConfirmed -or $live.failure -or
     throw 'The WebRTC session, proposals, feedback or shutdown were not confirmed.'
 }
 $root = Join-Path "$OutputDirectory/artifacts" $d.runId
-$primary = Get-Content "$root/primary.json" -Raw | ConvertFrom-Json
+$primary = & "$PSScriptRoot/Assert-Result.ps1" -Directory $root -RunId $d.runId
 $files = @(Get-ChildItem "$root/trace" -Filter events.jsonl -Recurse -File)
 if ($files.Count -ne 1) { throw 'Expected one local Gua Trace.' }
 $events = Get-Content -LiteralPath $files[0].FullName | ForEach-Object { $_ | ConvertFrom-Json }

@@ -19,7 +19,10 @@ public sealed class LivePlanner
     public static bool Supported => BrowserPeer.BrowserPath is not null;
     private readonly ILiveConnection connection;
     private readonly object gate = new();
-    private readonly CancellationTokenSource stop = new(), readerStop = new();
+    private readonly CancellationTokenSource stop = new(), readerStop = new(), releaseNow = new();
+    private readonly TimeSpan closeGrace;
+    private readonly object releaseGate = new();
+    private Task<bool>? releasing;
     private readonly TaskCompletionSource closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly HashSet<string> requests = new(StringComparer.Ordinal), responseIds = new(StringComparer.Ordinal),
         calls = new(StringComparer.Ordinal);
@@ -46,8 +49,14 @@ public sealed class LivePlanner
         public JsonElement? Call;
     }
 
-    public LivePlanner(string apiKey) : this(new LiveConnection(apiKey)) { }
-    internal LivePlanner(ILiveConnection connection) => this.connection = connection;
+    public LivePlanner(string apiKey, TimeSpan cleanupTimeout) : this(new LiveConnection(apiKey), cleanupTimeout) { }
+    internal LivePlanner(ILiveConnection connection, TimeSpan? cleanupTimeout = null)
+    {
+        this.connection = connection;
+        // Leave room for hangup, local teardown and the other cleanup owners.
+        // The actual per-owner deadline can end this grace period sooner.
+        closeGrace = TimeSpan.FromMilliseconds(Math.Clamp((cleanupTimeout?.TotalMilliseconds ?? 12000) / 10, 1, 1200));
+    }
 
     public LiveSummary Summary
     {
@@ -124,7 +133,7 @@ public sealed class LivePlanner
             {
                 await connection.OpenAsync(LiveProtocol.Session(turn.Input), token);
                 mediaLoss = connection.Disconnected.Register(() => Fail(LiveStatus.ConnectionFailure, "MediaDisconnected"));
-                reader = ReadAsync();
+                Volatile.Write(ref reader, ReadAsync());
             }
             else
             {
@@ -209,6 +218,9 @@ public sealed class LivePlanner
         if (closing is not null)
         {
             if (envelope.Text("type") == "error") failure ??= "ClosingError";
+            // Closing revokes proposal authority but cannot make further
+            // backend work free. Preserve the known count, not a partial bill.
+            if (envelope.Text("type") is "session.delegation.created" or "response.event") incomplete = true;
             return;
         }
         switch (envelope.Text("type"))
@@ -220,27 +232,14 @@ public sealed class LivePlanner
                 update.Ready.TrySetResult();
                 break;
             case "error":
-                var code = envelope.GetProperty("error").Text("code");
-                if (code is "insufficient_quota" or "rate_limit_exceeded") Fail(LiveStatus.UsageLimit, "Quota");
-                else Fail(LiveStatus.ConnectionFailure, code switch
-                {
-                    "responses_validation_failed" => "BackendConfiguration",
-                    "tool_outputs_required" or "function_call_outputs_required" => "MissingResult",
-                    "immutable_field_update" => "ImmutableSetting",
-                    "invalid_request_error" or "invalid_request" => "InvalidCommand",
-                    "invalid_event" or "invalid_event_type" => "RejectedEvent",
-                    "invalid_value" or "invalid_parameter" => "InvalidSetting",
-                    "missing_required_parameter" => "MissingSetting",
-                    _ when updating is not null => "UpdateRejected",
-                    _ => "ServiceError"
-                });
+                ServiceFailure(envelope.GetProperty("error").Text("code"));
                 break;
             case "session.delegation.created":
                 var delegation = envelope.GetProperty("delegation");
                 if (current is null || current.DelegationId is not null || delegation.Text("target") != "responses")
                     throw new InvalidDataException();
                 current.DelegationId = activeDelegation = delegation.Id("id");
-                if (delegation.TryGetProperty("response_id", out var announced) && announced.ValueKind != JsonValueKind.Null)
+                if (delegation.TryGetProperty("response_id", out _))
                     current.AnnouncedResponseId = delegation.Id("response_id");
                 break;
             case "response.event": ReceiveBackend(envelope); break;
@@ -252,17 +251,24 @@ public sealed class LivePlanner
         var inner = envelope.GetProperty("event");
         var type = inner.Text("type");
         if (type is not ("response.created" or "response.output_item.done" or "response.completed"
-            or "response.incomplete" or "response.failed" or "response.error")) return;
+            or "response.incomplete" or "response.failed" or "response.error" or "error")) return;
         var turn = current ?? throw new InvalidDataException();
         var delegation = envelope.Id("delegation_id");
         // A continuation can keep the last announced delegation. A new
         // response envelope cannot assign itself a different owner.
         turn.DelegationId ??= activeDelegation;
         if (turn.DelegationId != delegation) throw new InvalidDataException();
+        if (inner.TryGetProperty("response_id", out _) && inner.Id("response_id") != (turn.ResponseId ?? turn.AnnouncedResponseId))
+            throw new InvalidDataException();
+        if (type == "error")
+        {
+            // A streaming Responses error carries its code at the event root.
+            ServiceFailure(inner.Text("code"));
+            return;
+        }
         if (type == "response.output_item.done")
         {
-            if (turn.ResponseId is null || inner.Text("response_id") is { } owner && owner != turn.ResponseId)
-                throw new InvalidDataException();
+            if (turn.ResponseId is null) throw new InvalidDataException();
             var item = inner.GetProperty("item");
             if (item.Text("type") == "reasoning") return;
             if (turn.Call.HasValue || item.Text("type") != "function_call" || !calls.Add(item.Id("call_id")))
@@ -280,6 +286,11 @@ public sealed class LivePlanner
         }
         if (id != turn.ResponseId) throw new InvalidDataException();
         meter.Backend(response);
+        if (type is "response.failed" or "response.error")
+        {
+            ServiceFailure(response.TryGetProperty("error", out var error) ? error.Text("code") : null);
+            return;
+        }
         if (type != "response.completed" || response.Text("status") != "completed")
             throw new InvalidProposal(ProposalError.IncompleteResponse);
         if (turn.Call is not { } call) throw new InvalidProposal(ProposalError.MissingCall);
@@ -289,6 +300,23 @@ public sealed class LivePlanner
         pending = new(turn.Input.DecisionRequestId, call.Id("call_id"), LiveResult.NotSent);
         current = null;
         turn.Proposal.TrySetResult(decision);
+    }
+
+    private void ServiceFailure(string? code)
+    {
+        if (code is "insufficient_quota" or "rate_limit_exceeded") Fail(LiveStatus.UsageLimit, "Quota");
+        else Fail(LiveStatus.ConnectionFailure, code switch
+        {
+            "responses_validation_failed" => "BackendConfiguration",
+            "tool_outputs_required" or "function_call_outputs_required" => "MissingResult",
+            "immutable_field_update" => "ImmutableSetting",
+            "invalid_request_error" or "invalid_request" => "InvalidCommand",
+            "invalid_event" or "invalid_event_type" => "RejectedEvent",
+            "invalid_value" or "invalid_parameter" => "InvalidSetting",
+            "missing_required_parameter" => "MissingSetting",
+            _ when updating is not null => "UpdateRejected",
+            _ => "ServiceError"
+        });
     }
 
     private void Fail(LiveStatus status, string code)
@@ -314,6 +342,25 @@ public sealed class LivePlanner
         }
     }
 
+    public async ValueTask<bool> ReleaseAsync(CancellationToken deadline)
+    {
+        var close = BeginClose();
+        using var expire = deadline.Register(() =>
+        {
+            // Waiting only on the Task would let the CLI leave before a
+            // transport teardown was even attempted. During HTTP creation the
+            // connection owns its own cancellation and late-ID recovery.
+            releaseNow.Cancel();
+            if (Volatile.Read(ref reader) is not null) _ = ReleaseTransport();
+        });
+        return await close;
+    }
+
+    private Task<bool> ReleaseTransport()
+    {
+        lock (releaseGate) return releasing ??= connection.ReleaseAsync(closed.Task.IsCompletedSuccessfully);
+    }
+
     private async Task<bool> CloseAsync()
     {
         try
@@ -324,7 +371,8 @@ public sealed class LivePlanner
             if (inFlight is not null) await inFlight;
             if (connection.Connected && !closed.Task.IsCompleted)
             {
-                using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                using var grace = CancellationTokenSource.CreateLinkedTokenSource(releaseNow.Token);
+                grace.CancelAfter(closeGrace);
                 await connection.StopVideoAsync(grace.Token);
                 await SendPendingAsync(grace.Token);
                 await connection.SendAsync(LiveProtocol.Close(), grace.Token);
@@ -336,7 +384,7 @@ public sealed class LivePlanner
         {
             await mediaLoss.DisposeAsync();
             await readerStop.CancelAsync();
-            bool released = await connection.ReleaseAsync(closed.Task.IsCompletedSuccessfully);
+            bool released = await ReleaseTransport();
             if (reader is not null) await reader;
             return released;
         }

@@ -260,9 +260,9 @@ internal static class ObservationRunCommand
                 catch { _ = acquired.ReleaseAsync(CancellationToken.None); throw; }
                 return recording = acquired;
             }
-            var live = liveKey is null ? null : new LivePlanner(liveKey);
+            var live = liveKey is null ? null : new LivePlanner(liveKey, run.Limits.CleanupTimeout);
             if (live is not null)
-                cleanup.Register(CleanupStage.ResourceRelease, cancel => new(live.BeginClose().WaitAsync(cancel)));
+                cleanup.Register(CleanupStage.ResourceRelease, live.ReleaseAsync);
             if (scriptedExplore)
             {
                 explore = new(endpoint, () => connector.Connection!, clock, targets.ToArray(), checked((int)limits.MaxObservationNodes),

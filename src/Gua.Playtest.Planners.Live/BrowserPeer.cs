@@ -23,6 +23,8 @@ internal sealed class BrowserPeer
     private readonly TaskCompletionSource<WebSocket> connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource disconnected = new();
+    private readonly object releaseGate = new();
+    private Task<bool>? releaseTask;
     private readonly string nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private Process? process;
     private DirectoryInfo? profile;
@@ -162,7 +164,12 @@ internal sealed class BrowserPeer
 
     internal ValueTask StopVideoAsync(CancellationToken token) => SendTextAsync("stop", token);
 
-    public async Task<bool> ReleaseAsync()
+    public Task<bool> ReleaseAsync()
+    {
+        lock (releaseGate) return releaseTask ??= ReleaseCoreAsync();
+    }
+
+    private async Task<bool> ReleaseCoreAsync()
     {
         finished.TrySetResult();
         // Closing the HTTP host must not consume the profile cleanup window.

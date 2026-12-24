@@ -41,11 +41,11 @@ internal sealed class LiveQuotaException : Exception;
 
 /// <summary>Authenticated control stays on the .NET side of the WebRTC peer.
 /// A Run never retries a session creation or follows a redirect with credentials.</summary>
-internal sealed class LiveConnection(string key) : ILiveConnection
+internal sealed class LiveConnection(string key, HttpMessageHandler? handler = null, BrowserPeer? peer = null) : ILiveConnection
 {
     private const string Sessions = "https://api.openai.com/v1/live/sessions";
-    private readonly HttpClient client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
-    private readonly BrowserPeer browser = new();
+    private readonly HttpClient client = new(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+    private readonly BrowserPeer browser = peer ?? new();
     private readonly ClientWebSocket control = new();
     private readonly HttpMessageInvoker invoker = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
     private string? sessionId;
@@ -60,17 +60,37 @@ internal sealed class LiveConnection(string key) : ILiveConnection
         Stage = "Browser";
         string offer = await browser.OfferAsync(token);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, browser.Disconnected);
+        string sdp = await CreateSessionAsync(session, offer, linked.Token);
+        linked.Token.ThrowIfCancellationRequested();
+        Stage = "Attach";
+        control.Options.SetRequestHeader("Authorization", "Bearer " + key);
+        await control.ConnectAsync(new Uri($"wss://api.openai.com/v1/live/sessions/{sessionId}/attach"), invoker, linked.Token);
+        Stage = "WebRTC";
+        await browser.AnswerAsync(sdp, linked.Token);
+        Stage = "Running";
+    }
+
+    internal async Task<string> CreateSessionAsync(object session, string offer, CancellationToken token)
+    {
         Stage = "Create";
         using var request = new HttpRequestMessage(HttpMethod.Post, Sessions)
         {
             Headers = { Authorization = new AuthenticationHeaderValue("Bearer", key) },
             Content = JsonContent.Create(new { session, transport = new { type = "webrtc", sdp = offer } })
         };
-        linked.Token.ThrowIfCancellationRequested();
+        // No media can be used after cancellation. Release our local peer
+        // immediately, allowing only a brief window to recover a late session
+        // ID for hangup. This window never extends the original HTTP limit.
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var recovery = new CancellationTokenSource();
+        using var create = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, recovery.Token);
+        using var interrupted = token.Register(() =>
+        {
+            recovery.CancelAfter(TimeSpan.FromMilliseconds(250));
+            _ = browser.ReleaseAsync();
+        });
+        token.ThrowIfCancellationRequested();
         uncertain = true;
-        // Keep a bounded opportunity to recover an allocated ID and hang up even
-        // when cancellation races HTTP creation. Never apply a late answer.
-        using var create = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, create.Token);
         if ((int)response.StatusCode is >= 400 and < 500 && response.StatusCode != HttpStatusCode.RequestTimeout)
             uncertain = false;
@@ -81,18 +101,13 @@ internal sealed class LiveConnection(string key) : ILiveConnection
         string? id = doc.RootElement.GetProperty("session").GetProperty("id").GetString();
         if (id is not { Length: > 0 and <= 256 } || id is "." or "..") throw new InvalidDataException();
         sessionId = Uri.EscapeDataString(id);
-        linked.Token.ThrowIfCancellationRequested();
+        token.ThrowIfCancellationRequested();
         var transport = doc.RootElement.GetProperty("transport");
         if (transport.GetProperty("type").GetString() != "webrtc" ||
             transport.GetProperty("sdp").GetString() is not { } sdp || !sdp.StartsWith("v=0", StringComparison.Ordinal) ||
             !sdp.Contains("m=video ") || !sdp.Contains("H264/90000", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException();
-        Stage = "Attach";
-        control.Options.SetRequestHeader("Authorization", "Bearer " + key);
-        await control.ConnectAsync(new Uri($"wss://api.openai.com/v1/live/sessions/{sessionId}/attach"), invoker, linked.Token);
-        Stage = "WebRTC";
-        await browser.AnswerAsync(sdp, linked.Token);
-        Stage = "Running";
+        return sdp;
     }
 
     public async Task<MediaSample> ShowAsync(byte[] png, CancellationToken token)

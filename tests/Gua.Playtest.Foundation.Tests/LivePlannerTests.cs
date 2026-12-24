@@ -64,10 +64,10 @@ public sealed partial class LivePlannerTests
         public Func<bool>? IsLost;
         public bool Connected => connected && IsLost?.Invoke() != true;
         public int Opens, Shows, Releases;
-        public bool FailedClose, FailedRelease, StalledVideo, WrongUpdate;
+        public bool FailedClose, FailedRelease, StalledVideo, WrongUpdate, WithholdClose;
         public JsonElement Configuration;
         public bool? Closed;
-        public Action? BeforeShow;
+        public Action? BeforeShow, DuringClose;
         public Task OpenAsync(object session, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -98,7 +98,8 @@ public sealed partial class LivePlannerTests
             if (type == "session.close")
             {
                 if (FailedClose) throw new IOException("Private failure data");
-                Push(new { type = "session.closed", usage = new { seconds = 30 } });
+                DuringClose?.Invoke();
+                if (!WithholdClose) Push(new { type = "session.closed", usage = new { seconds = 30 } });
             }
             return Task.CompletedTask;
         }
@@ -280,6 +281,9 @@ public sealed partial class LivePlannerTests
     [InlineData("no-call")]
     [InlineData("wrong-delegation")]
     [InlineData("wrong-response")]
+    [InlineData("invalid-response-owner")]
+    [InlineData("null-response-owner")]
+    [InlineData("null-announcement")]
     [InlineData("incomplete")]
     [InlineData("mixed-output")]
     [InlineData("second-delegation")]
@@ -289,7 +293,13 @@ public sealed partial class LivePlannerTests
         var planner = new LivePlanner(peer);
         var request = planner.DecideAsync(Input(), Image, default);
         await peer.RequestedAsync();
-        peer.Created();
+        if (kind == "null-announcement")
+        {
+            peer.Push(new { type = "session.delegation.created", delegation = new
+                { id = "delegation", target = "responses", response_id = (string?)null } });
+            peer.Created(announce: false);
+        }
+        else peer.Created();
         var args = Peer.Arguments(1);
         switch (kind)
         {
@@ -306,6 +316,13 @@ public sealed partial class LivePlannerTests
             case "no-call": break;
             case "wrong-delegation": peer.Call(owner: "autonomous"); break;
             case "wrong-response": peer.Call(); peer.Completed(2); break;
+            case "null-announcement": peer.Call(); break;
+            case "invalid-response-owner":
+            case "null-response-owner":
+                peer.Event(new { type = "response.output_item.done", response_id = kind == "invalid-response-owner" ? 42 : (int?)null,
+                    item = new { type = "function_call", name = "propose_click", status = "completed", call_id = "call-1",
+                        arguments = Peer.Arguments(1) } });
+                break;
             case "incomplete": peer.Call(); peer.Completed(status: "incomplete"); break;
             case "mixed-output": peer.Call(); peer.Completed(output: [new { type = "message" }]); break;
             case "second-delegation":
@@ -326,6 +343,82 @@ public sealed partial class LivePlannerTests
         Assert.True(peer.Closed);
         Assert.Empty(peer.Results);
         Assert.Null(planner.Summary.Responses.EstimatedUsd);
+    }
+
+    [Theory]
+    [InlineData("response.failed", "rate_limit_exceeded", LiveStatus.UsageLimit)]
+    [InlineData("response.failed", "insufficient_quota", LiveStatus.UsageLimit)]
+    [InlineData("response.failed", "server_error", LiveStatus.ConnectionFailure)]
+    [InlineData("error", "rate_limit_exceeded", LiveStatus.UsageLimit)]
+    [InlineData("error", "unknown", LiveStatus.ConnectionFailure)]
+    [InlineData("wrong-id", "insufficient_quota", LiveStatus.OutputInvalid)]
+    [InlineData("wrong-owner", "rate_limit_exceeded", LiveStatus.OutputInvalid)]
+    public async Task Backend_failure_is_correlated_and_classified_before_any_dispatch(
+        string type, string code, LiveStatus expected)
+    {
+        var peer = new Peer();
+        var planner = new LivePlanner(peer);
+        var decision = planner.DecideAsync(Input(), Image, default);
+        await peer.RequestedAsync();
+        peer.Created();
+        if (type == "error") peer.Event(new { type, code, message = "Private failure data" });
+        else peer.Event(new { type = "response.failed", response = new
+        {
+            id = type == "wrong-id" ? "wrong-response" : "response-1", status = "failed",
+            error = new { code, message = "Private failure data" }
+        } }, type == "wrong-owner" ? "unannounced" : "delegation");
+        // A late tool item must never supersede a terminal stream error.
+        peer.Call(); peer.Completed();
+        Assert.Equal(expected, (await decision.WaitAsync(Bound)).Status);
+        Assert.False(planner.MayDispatch(Input().DecisionRequestId));
+        Assert.True(await planner.BeginClose().WaitAsync(Bound));
+        Assert.Empty(peer.Results);
+        Assert.Null(planner.Summary.Responses.EstimatedUsd);
+        Assert.DoesNotContain("Private failure data", JsonSerializer.Serialize(planner.Summary));
+    }
+
+    [Theory]
+    [InlineData("delegate")]
+    [InlineData("response")]
+    public async Task Extra_backend_activity_during_close_preserves_unknown_cost(string kind)
+    {
+        var peer = new Peer();
+        var planner = new LivePlanner(peer);
+        var decision = planner.DecideAsync(Input(), Image, default);
+        await peer.RequestedAsync();
+        peer.Propose();
+        Assert.Equal(LiveStatus.Completed, (await decision.WaitAsync(Bound)).Status);
+        peer.DuringClose = () =>
+        {
+            if (kind == "delegate")
+                peer.Push(new { type = "session.delegation.created", delegation = new { id = "other", target = "responses" } });
+            else peer.Created(2);
+        };
+        Assert.True(await planner.BeginClose().WaitAsync(Bound));
+        Assert.False(planner.MayDispatch(Input().DecisionRequestId));
+        Assert.Equal(["NotSent"], peer.Results);
+        Assert.Single(peer.Sequence, e => e == "response.create");
+        Assert.Equal(1, planner.Summary.Responses.Responses);
+        Assert.Null(planner.Summary.Responses.EstimatedUsd);
+        Assert.NotNull(planner.Summary.Live.EstimatedUsd);
+    }
+
+    [Fact]
+    public async Task No_close_acknowledgment_starts_fallback_before_the_sample_cleanup_share()
+    {
+        var peer = new Peer { WithholdClose = true, FailedRelease = true };
+        var planner = new LivePlanner(peer);
+        var decision = planner.DecideAsync(Input(), Image, default);
+        await peer.RequestedAsync();
+        peer.Propose();
+        Assert.Equal(LiveStatus.Completed, (await decision.WaitAsync(Bound)).Status);
+        var closing = planner.BeginClose();
+        var withinShare = await Task.WhenAny(peer.Released.Task, Task.Delay(1800)) == peer.Released.Task;
+        Assert.False(await closing.WaitAsync(Bound));
+        Assert.True(withinShare);
+        Assert.False(peer.Closed);
+        Assert.Equal(1, peer.Releases);
+        Assert.False(planner.Summary.ReleaseConfirmed);
     }
 
     [Theory]

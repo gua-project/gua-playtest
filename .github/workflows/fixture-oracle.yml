@@ -17,3 +17,5 @@ jobs:
       - run: node --test tools/fixture-oracle.test.mjs tools/live-peer.test.mjs
       - shell: pwsh
         run: ./tools/live-frames.test.ps1
+      - shell: pwsh
+        run: ./tools/live-result.test.ps1
