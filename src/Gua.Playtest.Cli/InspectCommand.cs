@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.GuaIntegration;
 using Gua.Playtest.Runner.Artifacts;
 using Gua.Playtest.Runner.Preparation;
@@ -20,8 +21,7 @@ internal static class InspectCommand
             if (offline)
             {
                 var file = StaticPathAuthority.ExplicitLocalFile(args[2]);
-                var saved = await AuthoringFiles.ReadAsync<PublicCatalog>(file, PublicCatalog.MaxBytes, token);
-                saved.Validate();
+                var saved = await AuthoringFiles.ReadCatalogAsync(file, token);
                 token.ThrowIfCancellationRequested();
                 return await CommandOutput.WriteAsync(output, diagnostics, json, "CommandSucceeded", "CatalogRead", 0, saved);
             }
