@@ -106,7 +106,11 @@ public sealed class ReplayDriver
                     // range can exceed the remaining budget even when it is nonzero.
                     if (end > Math.Min(scenario.Constraints.MaxActions, limits.MaxActions))
                         throw Failure(RunReason.ActionsExhausted, RunOrigin.Budget);
-                    var batch = replay.Batch(cursor, end, Min(limits.ActionTimeout, limits.WaitTimeout));
+                    // Gua validates real-time leases against this window, so even
+                    // the first compatibility check must use the effective ceiling.
+                    var remaining = owner.RunningOrigin!.Value + limits.MaxDuration - owner.ReadAuthoritativeReal();
+                    if (remaining <= TimeSpan.Zero) return false;
+                    var batch = replay.Batch(cursor, end, Min(remaining, Min(limits.ActionTimeout, limits.WaitTimeout)));
                     var (simulation, cleanupTimeout) = CheckPlayback(playback, batch, true, token, cancellationToken);
                     var segment = simulation ? default : replay.RealtimeSegment(cursor, end);
                     // The scheduler owns offset timing. Its safety cleanup still has to

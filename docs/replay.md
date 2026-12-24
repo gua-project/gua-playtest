@@ -108,9 +108,11 @@ Plan to condition-synchronized timing.
 Only the seven public UI actions are admitted; game-input-only and mixed batches are
 Unsupported before operation approval.
 
-Both UI adapters validate the v1 wait shape and the original JSON type of
-the requested value before Gua compares it. A numeric or boolean value
-cannot satisfy a string wait. The leased adapter resolves all sensitive
+Both UI adapters validate the v1 wait shape and each tree read by Gua.
+Status reads around the sample must agree on the session and revision.
+The tree must match that revision and any supplied epoch, with unique node
+IDs. A numeric or boolean value cannot satisfy a string wait. A later
+selector query cannot validate a discarded sample. The leased adapter resolves all sensitive
 supplies in the batch before its first action. The [guarded CLI](replay-runtime.md#sensitive-ui-input)
 checks them across all batches before launching the game.
 
@@ -133,6 +135,9 @@ result window at approval and rechecks it at first enqueue. For real-time
 offsets the remaining scheduled duration must fit as well. Simulation offsets
 do not measure real time. A shorter remaining Run window bounds both Gua
 execution and cleanup and must still pass Gua's duration and lateness checks.
+The initial lease check uses this shorter window. A known shortfall stops
+dispatch before Gua stamps a send time. A slow final timing check can still
+close dispatch before the host receives an action.
 Public timed playback starts a new origin per segment. A `recorded` or game-input Plan
 requiring an automatic chunk (more than 1000 steps between synchronization boundaries)
 is rejected as `ReplayAutomaticTimingUnsupported` during resolution, before dispatch.

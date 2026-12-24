@@ -789,6 +789,11 @@ public sealed class RunSession
             // The second probe can block for any send, including a release or
             // the last offset. No delivery may cross its result deadline.
             var sampled = owner.ReadReal();
+            // Gua records the send timestamp inside the schedule guard. Reject
+            // known shortfalls first. Keep the post-guard check for a slow probe.
+            if (verifySchedule is not null && index == 0 && sampled < ResultDeadline &&
+                ResultDeadline - sampled <= segment.AfterFirstInput)
+                throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
             // Run Gua's one-shot schedule guard after *all* provider probes.
             // Never call another provider between this guard and reservation.
             var guardStart = verifySchedule is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();

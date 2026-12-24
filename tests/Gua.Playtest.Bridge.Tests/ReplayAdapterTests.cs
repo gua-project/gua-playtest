@@ -163,6 +163,78 @@ public sealed class ReplayAdapterTests
     }
 
     [Theory]
+    [InlineData("epoch")]
+    [InlineData("reset-after-wait")]
+    [InlineData("revision")]
+    [InlineData("duplicate")]
+    [InlineData("omitted-epoch")]
+    public async Task LeasedUiWaitChecksTheSampleThatActuallySatisfiedTheWait(string mode)
+    {
+        using var host = new GuaRuntime(); Ui(host, "buy");
+        var samples = 0;
+        var statusAfterMatch = 0;
+        await using var proxy = new GuardedReplyProxy(Start(host), _ => false, (type, reply) =>
+        {
+            // A replacement after a consistent matching sample can return
+            // a perfectly self-consistent tree and selector in the new epoch.
+            if (mode == "reset-after-wait" && samples >= 2 && type == "get_context_status" && ++statusAfterMatch > 1)
+            {
+                var envelope = JsonNode.Parse(reply)!;
+                var status = envelope["result"]!;
+                status["sessionEpoch"] = status["sessionEpoch"]!.GetValue<ulong>() + 1;
+                return System.Text.Encoding.UTF8.GetBytes(envelope.ToJsonString());
+            }
+            if (type != "get_ui_tree") return reply;
+            var root = JsonNode.Parse(reply)!;
+            var tree = root["result"]!.AsObject();
+            var nodes = tree["nodes"]!.AsArray();
+            if (++samples == 2)
+            {
+                nodes[0]!["value"] = "42";
+                if (mode == "epoch") tree["sessionEpoch"] = tree["sessionEpoch"]!.GetValue<ulong>() + 1;
+                if (mode == "revision") tree["revision"] = tree["revision"]!.GetValue<ulong>() + 1;
+                if (mode == "duplicate")
+                {
+                    var other = nodes[0]!.DeepClone();
+                    other["value"] = "other";
+                    nodes.Add(other);
+                }
+                if (mode == "omitted-epoch") Assert.True(tree.Remove("sessionEpoch"));
+            }
+            else
+            {
+                nodes[0]!.AsObject().Remove("value");
+                if (mode == "reset-after-wait" && statusAfterMatch > 1)
+                    tree["sessionEpoch"] = tree["sessionEpoch"]!.GetValue<ulong>() + 1;
+            }
+            Assert.True(GuaDistribution.ValidateJson("ui-tree.schema.json", tree.ToJsonString()));
+            return System.Text.Encoding.UTF8.GetBytes(root.ToJsonString());
+        });
+        using var context = new GuaWebSocketContext(proxy.Endpoint);
+        var replay = Playback(context);
+        var calls = new Calls(() =>
+        {
+            Assert.True(host.TryConsumeAction(GuaActionType.Click, "buy", out var request));
+            host.EmitActionResult(request, true);
+        });
+        var batch = Batch(wait: "value:buy:42");
+        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        if (mode == "omitted-epoch")
+        {
+            Assert.Equal(ReplayReceiptStatus.Succeeded, (await replay.PlayAsync(batch, calls, default)).Status);
+            Assert.Equal(1, calls.Sends);
+        }
+        else
+        {
+            var error = await Record.ExceptionAsync(() => replay.PlayAsync(batch, calls, default).AsTask());
+            Assert.Equal(0, calls.Sends);
+            Assert.Equal("ReplayQueryChanged", error?.Message);
+        }
+        Assert.True(samples >= 2);
+        if (mode == "reset-after-wait") Assert.True(statusAfterMatch > 1);
+    }
+
+    [Theory]
     [InlineData("visible:buy:extra")]
     [InlineData("value:buy")]
     [InlineData("unknown:buy")]

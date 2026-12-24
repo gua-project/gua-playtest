@@ -10,6 +10,8 @@ or `--network-profile`, `replay` uses the same runtime. Without either option,
 The example uses an owned Windows game. See [Windows launch rules](observation-runtime.md)
 for executable locking, listener ownership, child settings and SDK checks.
 For an already running game, see [LAN profiles](cli.md#起動済みゲームの-scenario-と-replay).
+On macOS the CLI requires a parsed network profile for this runtime. A child
+argument with the same spelling does not permit launching a local game.
 Use absolute paths. Line breaks within a command are for display.
 
 ```text
@@ -102,6 +104,10 @@ including for a step after a checkpoint. No secret grants an action or read.
 The CLI removes mapped variables from the inherited child environment.
 The ordinary non-secret launch arguments and child settings remain subject to
 the existing launch policy. Run input copies retain the Recording reference.
+The `effective-runtime` input in `run.json` lists each resolved `secretKey` and
+`available: true` in `secretInputs`, without a variable name or secret value.
+This records availability at preparation, even for an omitted `onGoal` suffix.
+Check dispatch and completion separately. A missing supply prevents launch.
 The runtime checks supplied values in persisted evidence and diagnostics.
 Adoption never stores a supply or grants future access to it.
 

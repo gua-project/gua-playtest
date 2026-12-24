@@ -25,6 +25,9 @@
 
 | 受け入れ条件 | 違反例 | 試験と検査する結果 |
 | --- | --- | --- |
+| AT-RUN-004 / AT-CLOCK-007 | 送信前の予算不足でも送信時刻を残す、短い Run に収まるリースを拒む | `InsufficientCleanupAtEnqueueCannotCreatePhantomTimedSend` はホスト送信 0 回、送信時刻なし、中立確認ありを照合。`InitialLeaseCheckUsesTheActualRunWindow` は同じ残り時間でリース 750 ms を許可し、500 ms は拒否。 |
+| AT-REPLAY-002 / AT-REPLAY-003 | 待機成立時だけ異なる UI を返す | `LeasedUiWaitChecksTheSampleThatActuallySatisfiedTheWait` でセッション・リビジョンの不一致と ID 重複では送信 0 回、世代を省略した正しい応答では 1 回。 |
+| AT-INPUT-003 / AT-FILE-006 / AT-CLI-001 | 子引数でローカル起動を許す、省略された入力の供給可否を失う | `ChildArgumentCannotAuthorizeMacAttach` は起動引数と接続先指定を区別。UI 操作列の `sensitive-omitted` は供給可否だけをキーと共に保存し、後半が未送信で採用証拠も作られないことを検査。 |
 | AT-RUN-004 / AT-CLOCK-001 / AT-CLOCK-007 | 解除時間が残っていないのに押下する | `TimedReplayReservesGuaCleanupBeforeStartingAHold` は実時間・シミュレーションの承認時と初回送信時に送信 0 回を確認。`TimedReplayHonorsTheShorterRunWindowIncludingGuaLateness` は残り 500 ms を実行 400 ms と解除 100 ms に収め、遅延上限を含めて不足する場合は開始を拒否。 |
 | AT-REPLAY-002 / AT-REPLAY-003 | 文字列の待機で異なる型を許す、壊れた後続待機を無視する | `LeasedUiWaitDoesNotCoerceAValueOfAnotherType` は公開 UI 通信で同じ表記の数値・真偽値と文字列を区別。`LeasedUiRejectsMalformedWaitInSuffixBeforeAnyAction` は後続の形式違反で区間全体を拒否。 |
 | AT-REPLAY-003 / AT-INPUT-003 / AT-FILE-006 | 秘密が不足したまま先頭を送る、秘密が証拠や子の環境に残る | UI 操作列の `sensitive` は実通信で値・秘密指定・子の環境を検査し、操作 ID が Recording・結果・Trace で一致することを確認し、試行・採用・再生後の保存物と出力を走査。`MissingLeasedUiSupplyInSuffixPreventsEarlierClick`、`GuardedSensitiveInputRequiresExactTargetAndBoundedFrozenSupply` と `ReplaySuppliesCannotBeAuthorizedByProfileAdmissionOrLanAttach` は権限と供給元の境界を検査。 |

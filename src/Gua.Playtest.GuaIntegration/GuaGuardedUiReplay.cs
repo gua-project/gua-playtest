@@ -1,5 +1,3 @@
-using System.Text;
-using System.Text.Json;
 using Gua.Core;
 using Gua.Playtest.Core;
 using Gua.Testing;
@@ -86,25 +84,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
 
         public GuaVersion GetVersion() => Read(c => c.GetVersion());
         public GuaContextStatus GetContextStatus() => Read(c => c.GetContextStatus());
-        public string GetUiTreeJson() => Read(c =>
-        {
-            var before = c.GetContextStatus();
-            var json = c.GetUiTreeJson();
-            var after = c.GetContextStatus();
-            if (Encoding.UTF8.GetByteCount(json) > policy.MaxBytes || !GuaDistribution.ValidateJson("ui-tree.schema.json", json))
-                throw new InvalidDataException("ReplayTreeInvalid");
-            using var document = JsonDocument.Parse(json);
-            var tree = document.RootElement;
-            var nodes = tree.GetProperty("nodes");
-            if (nodes.GetArrayLength() > policy.MaxNodes ||
-                nodes.EnumerateArray().Select(n => n.GetProperty("id").GetString()).Distinct(StringComparer.Ordinal).Count() != nodes.GetArrayLength() ||
-                before.SessionEpoch != after.SessionEpoch || before.Revision != after.Revision ||
-                tree.GetProperty("revision").GetUInt64() != after.Revision ||
-                tree.TryGetProperty("sessionEpoch", out var epoch) && epoch.GetUInt64() != after.SessionEpoch)
-                throw new InvalidDataException("ReplayTreeChanged");
-            wait.Verify(nodes);
-            return json;
-        });
+        public string GetUiTreeJson() => Read(c => wait.ReadTree(c, policy));
 
         public GuaQueryResult Query(GuaSelector selector)
         {

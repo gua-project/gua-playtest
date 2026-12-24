@@ -47,9 +47,8 @@ internal static class ReplayRunCommand
         {
             token.ThrowIfCancellationRequested();
 
-            if (!OperatingSystem.IsWindows() && !(OperatingSystem.IsMacOS() && args.Contains("--network-profile", StringComparer.Ordinal)))
-                throw new InvalidDataException("WindowsRuntimeRequired");
             var options = Parse(args, allowSecretBindings);
+            RuntimeRunTarget.RequireSupportedPlatform(options);
             string One(string name) => options.TryGetValue(name, out var values) && values.Count == 1 ? values[0] : throw new InvalidDataException("RuntimeArgumentsRequired");
             var roots = options.GetValueOrDefault("--allow-root") ?? throw new InvalidDataException("RuntimeArgumentsRequired");
             _ = new AllowedPaths(roots);
@@ -105,7 +104,14 @@ internal static class ReplayRunCommand
             var runtimeConfiguration = target.Configuration(environmentCopyHash, limits, redactor, artifactLimits, setup: setup);
             var configuration = JsonNode.Parse(runtimeConfiguration.GetRawText())!.AsObject();
             configuration["driver"] = driverName; configuration["planSha256"] = replay.PlanSha256; configuration["recordingSha256"] = replay.RecordingSha256;
+            // Availability is a preparation fact, including for a suffix later
+            // omitted by onGoal. Only confirmed receipts establish actual use.
+            if (supplies.Values.Count != 0)
+                configuration["secretInputs"] = JsonSerializer.SerializeToNode(supplies.Values.Keys.Order(StringComparer.Ordinal)
+                    .Select(key => new { secretKey = key, available = true }));
             runtimeConfiguration = JsonSerializer.SerializeToElement(configuration);
+            if (supplies.Values.Count != 0 && !CommandOutput.SafeJson(runtimeConfiguration.GetRawText(), redactor))
+                throw new InvalidDataException("PlanSecretCollision");
             var runtimeHash = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(runtimeConfiguration)));
             var identity = new RunIdentity(scenario.ScenarioId, scenario.DefinitionVersion, scenarioFile.Sha256, environment.BuildId, runtimeHash);
             RunAdmission.Require(admission, store.RunId, identity, environmentFile.Sha256, token);

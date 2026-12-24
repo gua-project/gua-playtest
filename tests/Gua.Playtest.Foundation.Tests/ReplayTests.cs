@@ -323,12 +323,12 @@ public sealed class ReplayTests
             return ReceiptOverride ?? new(Status, batch.Count, Neutral);
         }
     }
-    private static RunLimits Limits(long actions = 10) => new(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1),
+    private static RunLimits Limits(long actions = 10, int duration = 10000) => new(TimeSpan.FromMilliseconds(duration), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1),
         TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1), actions, 2, 1, 1024);
     private static async Task<ReplayOutcome> Run(ResolvedReplay replay, Feed feed, IReplayPlayback playback, IClock clock,
         OwnedCleanup? cleanup = null, long actions = 10, bool initial = true, CancellationToken token = default, IClock? conditionClock = null, Action<RunSession>? inspect = null,
-        Func<RunSnapshot, CancellationToken, ValueTask<bool>>? confirmPrimary = null, RunArtifactStore? trialStore = null)
-        => await new ReplayDriver().ExecuteAsync(replay, Limits(actions), clock, conditionClock ?? clock, cleanup ?? new(), playback,
+        Func<RunSnapshot, CancellationToken, ValueTask<bool>>? confirmPrimary = null, RunArtifactStore? trialStore = null, int duration = 10000)
+        => await new ReplayDriver().ExecuteAsync(replay, Limits(actions, duration), clock, conditionClock ?? clock, cleanup ?? new(), playback,
             async (run, _, cancellation) =>
             {
                 inspect?.Invoke(run);
@@ -1340,6 +1340,68 @@ public sealed class ReplayTests
         Assert.Equal(0, outcome.Progress.DispatchedSteps);
         Assert.Equal(RunOrigin.Budget, outcome.Run.Primary.Cause.Origin);
         Assert.DoesNotContain(outcome.Run.Events, e => e.Reason == RunReason.ActionUnconfirmed);
+    }
+
+    [Fact]
+    public async Task InsufficientCleanupAtEnqueueCannotCreatePhantomTimedSend()
+    {
+        using var files = new Fixture(gameInput: true);
+        var batch = (await files.Load()).Batch(0, 2, TimeSpan.FromSeconds(1));
+        var clock = new CheckpointBoundaryClock();
+        var host = new SimulationHost { BeforeSend = () => clock.MoveTo(TimeSpan.FromMilliseconds(950)) };
+        var playback = new GuaTimedReplay(host, (_, _) => ReplayCheck.Approved,
+            new(1000, 100, 100, GuaSegmentClock.Simulation, false, false));
+        var run = new RunSession(Limits(), clock, clock);
+        run.BeginPreparation(); run.BeginRunning();
+        var operation = run.ApproveReplay(2, batch.Timeout, new(playback.CleanupTimeout, playback.CleanupTimeout))!;
+        using var calls = new ReplayCalls(run, operation, () => ReplayCheck.Approved, () => Assert.Fail("Unexpected send"));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var work = playback.PlayAsync(batch, calls, timeout.Token).AsTask();
+        while (!work.IsCompleted)
+        {
+            calls.Pump(timeout.Token);
+            await Task.Delay(1, timeout.Token);
+        }
+        var receipt = await work;
+        Assert.Equal(0, host.Sends);
+        Assert.All(operation.Actions!.Deliveries, d => Assert.Equal(DeliveryState.Reserved, d));
+        Assert.Equal(RunOrigin.Budget, Assert.IsType<RunFailureException>(receipt.OriginalException).Cause.Origin);
+        Assert.All(playback.LastResult!.Inputs, input => Assert.Null(input.SentMilliseconds));
+        Assert.Equal(ReplayReceiptStatus.Failed, receipt.Status);
+        Assert.True(receipt.NeutralConfirmed);
+        Assert.True(playback.LastResult.CleanupSucceeded);
+        operation.Complete();
+        Assert.Equal(0, run.Budget.Snapshot.Actions);
+    }
+
+    [Theory]
+    [InlineData(750, true)]
+    [InlineData(500, false)]
+    public async Task InitialLeaseCheckUsesTheActualRunWindow(int lease, bool valid)
+    {
+        using var files = new Fixture(gameInput: true);
+        var recording = Path.Combine(files.Root, "recording.json");
+        var json = JsonNode.Parse(File.ReadAllText(recording))!;
+        json["steps"]![0]!["arguments"]!["leaseMs"] = lease;
+        File.WriteAllText(recording, json.ToJsonString());
+        files.SetOffsets(0, 0);
+        var clock = new CheckpointBoundaryClock();
+        var host = new SimulationHost();
+        var playback = new GuaTimedReplay(host, (_, _) => ReplayCheck.Approved,
+            new(1000, 100, 100, GuaSegmentClock.Simulation, false, false));
+        var outcome = await Run(await files.Load(), new(clock), playback, clock, duration: 500);
+        Assert.Equal(valid ? 2 : 0, host.Sends);
+        Assert.Equal(valid, outcome.Progress.PlanCompleted);
+        if (valid)
+        {
+            Assert.Equal(ResultStatus.Passed, outcome.Run.Primary.Status);
+            Assert.Equal(400, playback.LastResult!.ExecutionTimeoutMilliseconds);
+        }
+        else
+        {
+            Assert.Equal(0, host.Begins);
+            Assert.Equal(RunReason.ActionFailed, outcome.Run.Primary.Cause.Reason);
+        }
     }
 
     [Theory]

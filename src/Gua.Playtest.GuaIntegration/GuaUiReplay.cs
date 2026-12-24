@@ -136,12 +136,7 @@ public sealed class GuaUiReplay : IReplayPlayback
             using var held = lease() ?? throw new InvalidOperationException("ReplayLifecycleLeaseRequired");
             return callback();
         }, token).AsTask().GetAwaiter().GetResult();
-        public string GetUiTreeJson() => Read(() =>
-        {
-            var json = context.GetUiTreeJson();
-            wait.Verify(json);
-            return json;
-        });
+        public string GetUiTreeJson() => Read(() => wait.ReadTree(context));
         public GuaVersion GetVersion() => Read(context.GetVersion);
         public GuaContextStatus GetContextStatus() => Read(context.GetContextStatus);
         public GuaNodeState GetNodeState(string id) => Read(() => context.GetNodeState(id));
@@ -163,6 +158,7 @@ public sealed class GuaUiReplay : IReplayPlayback
                 using var held = lease() ?? throw new InvalidOperationException("ReplayLifecycleLeaseRequired");
                 context.GetVersion().EnsureCompatible("2", 1);
                 var before = context.GetContextStatus();
+                if (!wait.MatchesEpoch(before.SessionEpoch)) throw new InvalidOperationException("ReplayQueryChanged");
                 var target = recording.Steps[index].Target!;
                 // Re-resolve the SAME recorded selector under the shared lifecycle lease.
                 // Gua Get() enforces one match; there is no first-match or coordinate repair.

@@ -16,6 +16,25 @@ public sealed class ReplayPlanRuntimeTests
 {
     private static string Repository => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
 
+    [Theory]
+    [InlineData("replay-run")]
+    [InlineData("observe-run")]
+    [InlineData("scripted-explore-run")]
+    public async Task ChildArgumentCannotAuthorizeMacAttach(string command)
+    {
+        string[] bindings = command == "replay-run" ? ["--secret-env", "player=TEST_VALUE"] : [];
+        string[] args = [command, "--executable", "game.exe", "--argument", "--network-profile", .. bindings];
+        var options = command == "replay-run" ? ReplayRunCommand.Parse(args, true)
+            : ObservationRunCommand.Parse(args, command != "observe-run", false);
+        Assert.False(options.ContainsKey("--network-profile"));
+        Assert.Equal("--network-profile", Assert.Single(options["--argument"]));
+        using var output = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync([.. args, "--json"], output));
+        using var result = JsonDocument.Parse(output.ToString());
+        Assert.Equal(OperatingSystem.IsWindows() ? "RuntimeArgumentsRequired" : "WindowsRuntimeRequired",
+            result.RootElement.GetProperty("code").GetString());
+    }
+
     [Fact]
     public async Task ReplaySuppliesCannotBeAuthorizedByProfileAdmissionOrLanAttach()
     {
@@ -62,6 +81,7 @@ public sealed class ReplayPlanRuntimeTests
     [Theory]
     [InlineData("full", 0, 2, 4)]
     [InlineData("sensitive", 0, 2, 4)]
+    [InlineData("sensitive-omitted", 0, 1, 3)]
     [InlineData("role-focus", 0, 2, 2)]
     [InlineData("batch", 0, 2, 2)]
     [InlineData("batch-goal", 0, 1, 1)]
@@ -113,7 +133,7 @@ public sealed class ReplayPlanRuntimeTests
             ["beforeStep"] = index, ["timeoutMilliseconds"] = 5000, ["condition"] = condition
         };
         var empty = mode == "no-step";
-        var sensitive = mode == "sensitive";
+        var sensitive = mode is "sensitive" or "sensitive-omitted";
         const string variable = "GUA_PLAYTEST_TEST_REPLAY_SUPPLY";
         const string marker = "Replay-test-非公開-\"42";
         string[] bindings = sensitive ? ["--secret-env", "player=" + variable] : [];
@@ -192,14 +212,14 @@ public sealed class ReplayPlanRuntimeTests
         }
         if (!empty) checkpoints.Add(Point(2, Condition("finish", true)));
         model["checkpoints"] = checkpoints;
-        if (mode is "goal-first" or "batch-goal" or "batch-goal-error") model["completion"] = "onGoal";
+        if (mode is "goal-first" or "batch-goal" or "batch-goal-error" or "sensitive-omitted") model["completion"] = "onGoal";
         File.WriteAllText(plan, model.ToJsonString());
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
         var probe = Path.Combine(Repository, "tests/Gua.Playtest.ProcessProbe/bin", configuration, "net10.0/Gua.Playtest.ProcessProbe.dll");
         string[] Args(string pid) => ["replay-run", "--json", "--allow-root", root, "--allow-root", Path.GetDirectoryName(executable)!,
             "--plan", plan, "--managed-root", managed, "--environment", FileAt("environment.json"),
             "--executable", executable, "--executable-sha256", hash, "--working-directory", root, "--output-root", root,
-            "--argument", probe, "--argument", "replay-plan-host", "--argument", mode, "--argument", pid, .. bindings];
+            "--argument", probe, "--argument", "replay-plan-host", "--argument", sensitive ? "sensitive" : mode, "--argument", pid, .. bindings];
         async Task<int> Invoke(string[] args, StringWriter output, CancellationToken token = default)
         {
             if (!sensitive) return await CliApplication.ExecuteAsync(args, output, token);
@@ -265,6 +285,21 @@ public sealed class ReplayPlanRuntimeTests
             Assert.Equal(actions switch { 0 => "", 1 => "start", _ => "start,finish" }, File.ReadAllText(pid));
             Assert.True(details.GetProperty("postProcessingComplete").GetBoolean());
             var directory = details.GetProperty("artifactDirectory").GetString()!;
+            using var metadata = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "run.json")));
+            var inputs = metadata.RootElement.GetProperty("inputs").EnumerateArray().ToDictionary(
+                item => item.GetProperty("name").GetString()!, item => item.GetProperty("document"));
+            var hasSupplies = inputs["effective-runtime"].TryGetProperty("secretInputs", out var supplies);
+            Assert.Equal(sensitive, hasSupplies);
+            if (sensitive)
+            {
+                var supply = Assert.Single(supplies.EnumerateArray());
+                Assert.Equal(["secretKey", "available"], supply.EnumerateObject().Select(p => p.Name));
+                Assert.Equal("player", supply.GetProperty("secretKey").GetString());
+                Assert.True(supply.GetProperty("available").GetBoolean());
+                var step = inputs["recording-input"].GetProperty("steps")[1];
+                Assert.Equal("player", step.GetProperty("secretKey").GetString());
+                Assert.False(step.TryGetProperty("value", out _));
+            }
             var saved = await RunArtifactReader.ReadResultAsync(directory, new(8388608, 8388608, 10000, 65536));
             Assert.Equal(ResultReadState.Verified, saved.State);
             Assert.Equal(result.GetProperty("code").GetString(), saved.Result!.Reason);
@@ -286,9 +321,9 @@ public sealed class ReplayPlanRuntimeTests
             if (mode == "later-failure") Assert.Equal("FailureCondition", saved.Result.Reason);
             if (mode is "failed-suffix" or "batch-goal-error") Assert.Equal("ActionFailed", saved.Result.Reason);
             if (mode != "initially-owned") Assert.True(progress.GetProperty("goalVerified").GetBoolean());
-            var complete = sensitive || mode is "full" or "no-step" or "batch" or "role-focus";
+            var complete = mode is "sensitive" or "full" or "no-step" or "batch" or "role-focus";
             Assert.Equal(complete, progress.GetProperty("planCompleted").GetBoolean());
-            if (mode is "goal-first" or "batch-goal") Assert.Equal(1, progress.GetProperty("omittedFromStep").GetInt32());
+            if (mode is "goal-first" or "batch-goal" or "sensitive-omitted") Assert.Equal(1, progress.GetProperty("omittedFromStep").GetInt32());
             if (mode is "batch-no-result" or "batch-ambiguous" or "batch-wait-expired" or "batch-wait-budget")
                 Assert.Equal(1, progress.GetProperty("completedSteps").GetInt32());
             if (exit == 0) Assert.Equal(actions, progress.GetProperty("completedSteps").GetInt32());
@@ -336,7 +371,7 @@ public sealed class ReplayPlanRuntimeTests
         }
         var trial = await Execute(FileAt("dispatches"), true);
         Assert.False(await manager.IsAcceptedAsync(plan));
-        if (!sensitive && mode is not ("full" or "no-step" or "batch" or "role-focus"))
+        if (mode is not ("sensitive" or "full" or "no-step" or "batch" or "role-focus"))
         {
             Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(plan)!, "trial-*"));
             return;
