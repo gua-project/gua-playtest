@@ -107,25 +107,22 @@ public sealed class ReplayDriver
                     if (end > Math.Min(scenario.Constraints.MaxActions, limits.MaxActions))
                         throw Failure(RunReason.ActionsExhausted, RunOrigin.Budget);
                     var batch = replay.Batch(cursor, end, Min(limits.ActionTimeout, limits.WaitTimeout));
-                    ReplayCheck preflight;
-                    bool simulation;
-                    try
-                    {
-                        preflight = playback.Check(batch);
-                        simulation = preflight == ReplayCheck.Approved && playback.UsesSimulationClock;
-                    }
-                    catch (RunFailureException) { throw; }
-                    catch (OperationCanceledException interrupted) when (token.IsCancellationRequested &&
-                        (interrupted.CancellationToken == token || cancellationToken.IsCancellationRequested && interrupted.CancellationToken == cancellationToken))
-                    { throw; }
-                    catch (Exception exception)
-                    { throw new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host), exception); }
-                    if (preflight != ReplayCheck.Approved)
-                        throw Failure(RunReason.ActionFailed, RunOrigin.Host);
+                    var (simulation, cleanupTimeout) = CheckPlayback(playback, batch, true, token, cancellationToken);
                     var segment = simulation ? default : replay.RealtimeSegment(cursor, end);
+                    // The scheduler owns offset timing. Its safety cleanup still has to
+                    // fit at both reservation and the actual first enqueue boundary.
+                    segment = new(segment.Duration + cleanupTimeout, segment.AfterFirstInput + cleanupTimeout);
                     active = owner.ApproveReplay(batch.Count, limits.WaitTimeout, segment);
                     if (active is null) return false;
                     var batchOperation = active;
+                    if (cleanupTimeout > TimeSpan.Zero && batchOperation.ResultWindow < batch.Timeout)
+                    {
+                        // The Run limit can be stricter than the configured action limit.
+                        // Keep Gua's execution and cleanup budgets inside the granted window.
+                        batch = batch with { Timeout = batchOperation.ResultWindow };
+                        if (CheckPlayback(playback, batch, false, token, cancellationToken) != (simulation, cleanupTimeout))
+                            throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
+                    }
                     if (batchOperation.DiagnosticClock.Before != 0)
                     {
                         RuntimeTiming.MarkAt(owner, "replay.approval.before", batchOperation.DiagnosticClock.Before,
@@ -184,6 +181,27 @@ public sealed class ReplayDriver
             planCompleted = true;
         return new(outcome, new(replay.StepCount, dispatched, completed, checkpoints, planCompleted,
             outcome.Primary.Status == ResultStatus.Passed && !planCompleted ? dispatched : null, run.GoalVerified), replay, trialStore?.RunId);
+    }
+
+    private static (bool Simulation, TimeSpan Cleanup) CheckPlayback(IReplayPlayback playback, ReplayBatch batch,
+        bool starting, CancellationToken token, CancellationToken caller)
+    {
+        try
+        {
+            var check = playback.Check(batch, starting);
+            if (check != ReplayCheck.Approved)
+                throw Failure(RunReason.ActionFailed, !starting && check == ReplayCheck.Unsupported ? RunOrigin.Budget : RunOrigin.Host);
+            var cleanup = playback.CleanupTimeout;
+            if (cleanup < TimeSpan.Zero) throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
+            if (cleanup >= batch.Timeout) throw Failure(RunReason.ActionFailed, RunOrigin.Budget);
+            return (playback.UsesSimulationClock, cleanup);
+        }
+        catch (RunFailureException) { throw; }
+        catch (OperationCanceledException interrupted) when (token.IsCancellationRequested &&
+            (interrupted.CancellationToken == token || caller.IsCancellationRequested && interrupted.CancellationToken == caller))
+        { throw; }
+        catch (Exception exception)
+        { throw new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host), exception); }
     }
 
     private static async ValueTask<ReplayReceipt> PlayAsync(IReplayPlayback playback, ReplayBatch batch, IReplayCalls calls,

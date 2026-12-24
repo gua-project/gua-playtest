@@ -135,13 +135,14 @@ if (args is ["release-pool-pressure"])
 if (args is ["replay-plan-host", var replayMode, var dispatchLog])
 {
     using var host = new GuaRuntime();
+    if (replayMode == "sensitive" && Environment.GetEnvironmentVariable("GUA_PLAYTEST_TEST_REPLAY_SUPPLY") is not null) return 5;
     var owned = replayMode is "initially-owned" or "no-step";
     var finished = false;
     void Publish()
     {
         host.BeginFrame("shop");
         host.RegisterNode(new("start", "button", "Buy", new(0, 0, 10, 10), Checked: owned));
-        host.RegisterNode(new("finish", "button", "Finish", new(20, 0, 10, 10), Checked: finished));
+        host.RegisterNode(new("finish", replayMode == "sensitive" ? "textbox" : "button", "Finish", new(20, 0, 10, 10), Checked: finished));
         host.EndFrame();
     }
     Publish();
@@ -153,7 +154,9 @@ if (args is ["replay-plan-host", var replayMode, var dispatchLog])
         foreach (var id in new[] { "start", "finish" })
         {
             var expected = replayMode == "role-focus" && id == "finish" ? GuaActionType.Focus : GuaActionType.Click;
+            if (replayMode == "sensitive" && id == "finish") expected = GuaActionType.SetValue;
             if (!host.TryConsumeAction(expected, id, out var request)) continue;
+            if (expected == GuaActionType.SetValue && (!request.Sensitive || request.Value != "Replay-test-非公開-\"42")) return 6;
             consumed.Add(id);
             File.WriteAllText(dispatchLog, string.Join(",", consumed));
             var failed = id == "finish" && replayMode == "failed-suffix" || id == "start" && replayMode == "batch-goal-error";

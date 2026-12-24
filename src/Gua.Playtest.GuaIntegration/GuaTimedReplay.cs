@@ -17,6 +17,7 @@ public sealed record GuaReplayTimingPolicy(long MaxSegmentMilliseconds, long Max
 public sealed class GuaTimedReplay : IReplayPlayback
 {
     public bool UsesSimulationClock => policy.Clock == GuaSegmentClock.Simulation;
+    public TimeSpan CleanupTimeout => TimeSpan.FromMilliseconds(policy.CleanupMilliseconds);
     /// <summary>Latest finished segment, suitable for GuaRecordingTrace.AttachTimedResult.
     /// Contains no input payloads. Only the Runner can decide the Run verdict.</summary>
     public GuaTimedSegmentResult? LastResult { get; private set; }

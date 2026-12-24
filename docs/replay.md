@@ -108,6 +108,12 @@ Plan to condition-synchronized timing.
 Only the seven public UI actions are admitted; game-input-only and mixed batches are
 Unsupported before operation approval.
 
+Both UI adapters validate the v1 wait shape and the original JSON type of
+the requested value before Gua compares it. A numeric or boolean value
+cannot satisfy a string wait. The leased adapter resolves all sensitive
+supplies in the batch before its first action. The [guarded CLI](replay-runtime.md#sensitive-ui-input)
+checks them across all batches before launching the game.
+
 The legacy `GuaUiReplay` UI wire v1 path lacks atomic remote epoch guarding. A trusted host lifecycle lease, shared
 with **every** frame writer, reset and replacement, is mandatory. A local connection lock
 alone cannot provide that guarantee. Completion must match actual request ID, session
@@ -121,6 +127,12 @@ rejected by this path. Holds must have normal releases in that complete segment;
 that cannot satisfy this contract is rejected. Owner-scoped safety release is separate
 from Plan play authority and uses Gua's bounded fresh cleanup budget after cancellation.
 The caller also registers its independent fallback cleanup during preparation.
+The scheduler declares its real cleanup allowance through
+`IReplayPlayback.CleanupTimeout`. The Runner reserves that allowance in the
+result window at approval and rechecks it at first enqueue. For real-time
+offsets the remaining scheduled duration must fit as well. Simulation offsets
+do not measure real time. A shorter remaining Run window bounds both Gua
+execution and cleanup and must still pass Gua's duration and lateness checks.
 Public timed playback starts a new origin per segment. A `recorded` or game-input Plan
 requiring an automatic chunk (more than 1000 steps between synchronization boundaries)
 is rejected as `ReplayAutomaticTimingUnsupported` during resolution, before dispatch.

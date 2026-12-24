@@ -194,6 +194,9 @@ internal static class PipelineCommand
     {
         if (profile.Run is not [("observe-run" or "click-run" or "replay-run" or "fixed-click-run" or "scripted-explore-run"), ..]
             || profile.Run.Any(a => a is null or "--json")) return false;
+        // Even a test-only profile can be sourced from an external project.
+        // A profile may never direct the host to supply an environment variable.
+        if (profile.Run[0] == "replay-run" && profile.Run.Contains("--secret-env", StringComparer.Ordinal)) return false;
         if (profile.Mode == "test-only")
             return profile.Source is null && profile.BuildConfig is null && profile.Product is null && profile.Ios is null;
         if (profile.Mode is not ("build-test" or "build-deploy-test") || !Path.IsPathFullyQualified(profile.BuildConfig ?? "")

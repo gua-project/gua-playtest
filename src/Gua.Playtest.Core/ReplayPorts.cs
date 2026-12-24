@@ -39,6 +39,9 @@ public interface IReplayPlayback
 {
     /// <summary>Trusted scheduler policy. Simulation offsets are not real-time durations.</summary>
     bool UsesSimulationClock => false;
+    /// <summary>Real time reserved inside the batch deadline for the scheduler's own
+    /// neutralization and confirmation, including when offsets use a simulation clock.</summary>
+    TimeSpan CleanupTimeout => TimeSpan.Zero;
     ReplayCheck Check(ReplayBatch batch, bool starting = true);
     ValueTask<ReplayReceipt> PlayAsync(ReplayBatch batch, IReplayCalls calls, CancellationToken cancellationToken);
 }

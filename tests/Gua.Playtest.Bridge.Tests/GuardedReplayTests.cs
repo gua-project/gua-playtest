@@ -209,6 +209,41 @@ public sealed class GuardedReplayTests
             () => throw new Exception("no unsupported admission"), _ => { }, TimeSpan.FromMilliseconds(5));
         Assert.Equal(ReplayCheck.Unsupported, replay.Check(batch));
     }
+    [Theory]
+    [InlineData("id", 255, true)]
+    [InlineData("id", 256, false)]
+    [InlineData("id", 0, false)]
+    [InlineData("unicode", 86, false)]
+    [InlineData("unicode", 85, true)]
+    [InlineData("role", 32, false)]
+    [InlineData("setup", 32, false)]
+    [InlineData("missing", 32, false)]
+    public void GuardedSensitiveInputRequiresExactTargetAndBoundedFrozenSupply(string mode, int length, bool accepted)
+    {
+        var batch = Batch();
+        var json = JsonNode.Parse(batch.RecordingJson)!;
+        var step = json["steps"]![0]!;
+        step["action"] = "set_value";
+        step["sensitive"] = true;
+        step["secretKey"] = "player";
+        if (mode == "role") step["target"] = new JsonObject { ["role"] = "textbox" };
+        batch = batch with { RecordingJson = json.ToJsonString() };
+        var values = new Dictionary<string, string>();
+        var value = new string(mode == "unicode" ? '字' : 'x', length);
+        if (mode != "missing") values.Add("player", value);
+        var policy = new GuardedUiReplayPolicy(["set_value"], [], 10, 4096, values)
+            { SetupTargetId = mode == "setup" ? "start" : null };
+        values["player"] = "changed";
+        Assert.Equal(accepted, policy.Supports(batch));
+        if (!accepted) return;
+        var actual = policy.Parse(batch).Steps.Single();
+        var request = new GuaActionRequest(GuaActionType.SetValue, "start", value, Sensitive: true);
+        Assert.True(policy.MatchesSupply(actual, request));
+        Assert.False(policy.MatchesSupply(actual, request with { Sensitive = false }));
+        Assert.False(policy.MatchesSupply(actual, request with { Value = "changed" }));
+        Assert.False(policy.MatchesSupply(actual, request with { NodeId = "other" }));
+    }
+
     [Fact]
     public void Admission_fault_preserves_original_exception()
     {

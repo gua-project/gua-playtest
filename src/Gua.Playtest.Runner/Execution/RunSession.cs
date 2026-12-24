@@ -669,6 +669,7 @@ public sealed class RunSession
         private readonly RunSession owner;
         public TimeSpan Deadline { get; }
         public TimeSpan ResultDeadline { get; }
+        internal TimeSpan ResultWindow { get; }
         private TimeSpan resultConfirmedAt;
         private readonly TimeSpan? waitCompletesAt, observationWindow;
         private readonly bool requiresSettlement;
@@ -688,6 +689,7 @@ public sealed class RunSession
         internal ApprovedOperation(RunSession owner, TimeSpan deadline, ActionReservation? actions, TimeSpan? resultDeadline = null, bool planner = false,
             TimeSpan? waitCompletesAt = null, TimeSpan? observationWindow = null, bool requiresSettlement = false, SegmentWindow segment = default)
         { this.owner = owner; Deadline = deadline; ResultDeadline = Min(deadline, resultDeadline ?? deadline); Actions = actions; IsPlanner = planner;
+            ResultWindow = ResultDeadline - owner.lastReal;
             this.waitCompletesAt = waitCompletesAt; this.observationWindow = observationWindow; this.requiresSettlement = requiresSettlement; this.segment = segment; }
         internal void CloseDispatchForGoal()
         {

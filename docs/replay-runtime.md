@@ -24,6 +24,9 @@ replay --managed-root <private-plans> --plan <managed-plan.json>
   [--argument <child-argument>] [--child-env FACTORY_SAVE_DIR=<private-save>]
   [--child-env APPDATA=<private-appdata>] --allow-candidate --json
 
+plan review --managed-root <private-plans> --plan <managed-plan.json>
+  --trial <successful-trial-id> --json
+
 plan accept --managed-root <private-plans> --plan <managed-plan.json>
   --trial <successful-trial-id> --approve --approve-expectations --json
 ```
@@ -37,7 +40,10 @@ plan accept --managed-root <private-plans> --plan <managed-plan.json>
    cover the managed root, Environment, game and output.
 3. Trial the candidate with `--allow-candidate`. Require exit 0, complete
    progress, `details.postProcessingComplete=true` and `details.trialState=Saved`.
-   Review the exact expectations and results before giving both approvals.
+   Use `plan review --trial` to verify the trial against the current files.
+   Check `details.readyForApproval`, the three hashes, `details.trial.runId`
+   and `details.trial.environmentSha256` against the intended Run. Read the
+   exact expectations in the managed files before giving both approvals.
    Supply `details.trialId` from that trial to [plan accept](plan-adoption.md).
 4. Run the same Plan again without `--allow-candidate` in a fresh game state.
    Check `details.acceptedAtStart=true` and a distinct Run ID. A damaged or
@@ -54,10 +60,14 @@ plan accept --managed-root <private-plans> --plan <managed-plan.json>
 - Use an explicit ID (1–128 ASCII letters, digits, `-_.:`) or a role selector
   with its original name and parent scope when specified. Each send requires
   a unique resolution of the same selector. Missing, changed or ambiguous
-  targets stop playback. Current focus, coordinate fallback, sensitive input,
-  secret references, raw input and Navigation are unsupported. The approved
+  targets stop playback. Current focus, coordinate fallback, raw input and
+  Navigation are unsupported. Sensitive values require the local binding
+  described below. The approved
   fixture load control is reserved for preparation. A recorded step naming
   its ID fails before launch. A role/name resolving to that ID stops before send.
+- The action ID on new Replay receipts and Trace entries uses the Recording
+  spelling (`set_value`, `set_checked`, `press_key`). Older receipts can
+  contain `setValue`, `setChecked` or `pressKey`. Existing evidence is preserved.
 - Existing Gua waits remain in place. A wait needs the exact standard UI read
   permission for its ID and field. Supported checks cover visibility, enabled,
   focused, checked and their opposites, text and value. A `value` wait requires
@@ -71,6 +81,29 @@ plan accept --managed-root <private-plans> --plan <managed-plan.json>
 - `recorded` needs the [Timed Segment host guarantees](replay.md#published-gua-adapters-and-timing).
   This UI command refuses it before launch. It never changes timing modes,
   substitutes another route or starts Explore on a failure.
+
+## Sensitive UI input
+
+For a v1 step with `action: "set_value"`, `sensitive: true`, an explicit
+target ID and `secretKey: "player"`, omit `value`. Supply the **name** of
+the environment variable on each command above, including review, acceptance
+and subsequent Replay. For example, append `--secret-env player=GAME_TEST_PLAYER`.
+Use a dedicated variable and a trusted game. The game receives the plaintext
+as a sensitive Gua request and controls its own logging.
+
+Only direct Windows launch with a verified executable and loopback listener
+supports these bindings. LAN attach, pipeline profiles, headless jobs and
+the admission callback entry point cannot request them. Planner credentials
+are unavailable for Replay. Each nonempty value must fit the native action
+buffer (at most 255 UTF-8 bytes). Missing, duplicate, unused or oversized
+supplies, a role target or revoked permissions stop the Run before launch,
+including for a step after a checkpoint. No secret grants an action or read.
+
+The CLI removes mapped variables from the inherited child environment.
+The ordinary non-secret launch arguments and child settings remain subject to
+the existing launch policy. Run input copies retain the Recording reference.
+The runtime checks supplied values in persisted evidence and diagnostics.
+Adoption never stores a supply or grants future access to it.
 
 ## Conditions and completion
 

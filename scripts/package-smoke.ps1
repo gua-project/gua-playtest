@@ -75,14 +75,27 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     $created = Assert-Cli $Command @('plan','create','--managed-root',$managed,'--allow-root',$directory,
         '--scenario',$scenarioPath,'--from-run',$explore.artifactDirectory,'--timing','conditionSynchronized') 0 'PlanCandidateCreated' -PassThru
     $inputs = @('--managed-root',$managed,'--plan',$created.plan)
+    $review = @('plan','review') + $inputs
+    $candidate = Assert-Cli $Command $review 0 'PlanReviewed' -PassThru
+    if ($candidate.accepted -or $candidate.readyForApproval -or $null -ne $candidate.trial -or $candidate.stepCount -ne 1 -or
+        $candidate.planSha256 -ne (Get-FileHash -LiteralPath $created.plan).Hash) { throw 'Invalid candidate review' }
     $replay = @('replay') + $inputs + $runtime
     Assert-Cli $Command ($replay + @('--argument', "$directory/denied")) 2 'ReplayCandidateNotAccepted'
     if (Test-Path -LiteralPath "$directory/denied") { throw 'Candidate refusal launched a game' }
     $trial = Assert-Cli $Command ($replay + @('--argument', "$directory/trial", '--allow-candidate')) 0 'GoalSatisfied' -PassThru
     if ($trial.trialState -ne 'Saved' -or !$trial.trialId -or $trial.acceptedAtStart) { throw 'Missing full candidate trial' }
+    $checked = Assert-Cli $Command ($review + @('--trial',$trial.trialId)) 0 'PlanReviewed' -PassThru
+    if ($checked.accepted -or !$checked.readyForApproval -or $checked.trial.runId -ne $trial.runId -or
+        $checked.trial.trialId -ne $trial.trialId -or !$checked.trial.progress.planCompleted -or
+        $checked.trial.environmentSha256 -ne $trial.effectiveEnvironmentSha256 -or $checked.planSha256 -ne $candidate.planSha256) {
+        throw 'Reviewed trial differs from the completed Run'
+    }
     $accept = @('plan','accept') + $inputs + @('--trial',$trial.trialId,'--approve')
     Assert-Cli $Command $accept 2 'CommandArgumentsRequired'
     Assert-Cli $Command ($accept + '--approve-expectations') 0 'PlanAccepted'
+    $approved = Assert-Cli $Command $review 0 'PlanReviewed' -PassThru
+    if (!$approved.accepted -or $approved.readyForApproval -or $approved.acceptedRunId -ne $trial.runId -or
+        $approved.acceptedTrialId -ne $trial.trialId -or $approved.planSha256 -ne $candidate.planSha256) { throw 'Adoption binding changed' }
     $adopted = Assert-Cli $Command ($replay + @('--argument', "$directory/adopted")) 0 'GoalSatisfied' -PassThru
     if (!$adopted.acceptedAtStart -or $adopted.runId -eq $trial.runId -or $adopted.planSha256 -ne $trial.planSha256) {
         throw 'Replay did not consume the adopted Plan in a fresh Run'

@@ -69,6 +69,7 @@ public sealed class PersistenceRedactor
         var document = new PersistenceRedactor(relevant, [], 2 * MaxSecretCharacters + 2).CreateContentFreeJsonDocument();
         return resolvedValues.All(value => !document.Contains(value, StringComparison.Ordinal)) ? document : string.Empty;
     }
+    internal bool HasSecrets => nodes.Count > 1;
     public string Redact(string value)
     {
         // Aho-Corasick scans once without per-value allocations. Suppress the whole containing

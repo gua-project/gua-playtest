@@ -25,6 +25,9 @@
 
 | 受け入れ条件 | 違反例 | 試験と検査する結果 |
 | --- | --- | --- |
+| AT-RUN-004 / AT-CLOCK-001 / AT-CLOCK-007 | 解除時間が残っていないのに押下する | `TimedReplayReservesGuaCleanupBeforeStartingAHold` は実時間・シミュレーションの承認時と初回送信時に送信 0 回を確認。`TimedReplayHonorsTheShorterRunWindowIncludingGuaLateness` は残り 500 ms を実行 400 ms と解除 100 ms に収め、遅延上限を含めて不足する場合は開始を拒否。 |
+| AT-REPLAY-002 / AT-REPLAY-003 | 文字列の待機で異なる型を許す、壊れた後続待機を無視する | `LeasedUiWaitDoesNotCoerceAValueOfAnotherType` は公開 UI 通信で同じ表記の数値・真偽値と文字列を区別。`LeasedUiRejectsMalformedWaitInSuffixBeforeAnyAction` は後続の形式違反で区間全体を拒否。 |
+| AT-REPLAY-003 / AT-INPUT-003 / AT-FILE-006 | 秘密が不足したまま先頭を送る、秘密が証拠や子の環境に残る | UI 操作列の `sensitive` は実通信で値・秘密指定・子の環境を検査し、操作 ID が Recording・結果・Trace で一致することを確認し、試行・採用・再生後の保存物と出力を走査。`MissingLeasedUiSupplyInSuffixPreventsEarlierClick`、`GuardedSensitiveInputRequiresExactTargetAndBoundedFrozenSupply` と `ReplaySuppliesCannotBeAuthorizedByProfileAdmissionOrLanAttach` は権限と供給元の境界を検査。 |
 | AT-RUN-004 | Goal 先行で解除失敗や残りの操作を無視する | `NativeTimedRecordingRequiresOrderedNormalReleaseBeforePassing` で通常解除失敗を Failed とする。`GoalClosesOnlyUnsentUiWaitAndPreservesPendingResult` と `GoalClosureBeforeQueuedTargetReadOmitsMissingSuffix` は未送信の待機と検索だけを止める。UI 操作列の `goal-first` は省略位置 1、`failed-suffix` は送信 2 回で失敗。 |
 | AT-REPLAY-001 | 探索時の観測値で本来の Goal を置き換える | 購入試験の `Purchase_replays_the_explored_goal_and_never_retries_a_lost_response` で同じ Scenario と公式 Recording を使い、別 Run の実取引・Goal・Trace を照合。 |
 | AT-REPLAY-002 / AT-ACTION-004 | 対象不明で別の UI を選ぶ、購入を再送する | `invalid-suffix-selector` で不正な後続 Selector を起動前に拒否。`wrong-target`、`batch-ambiguous` で次の送信を拒否。購入応答欠損では 1 回だけ送信し未確認のまま終了。[Explore](../tests/Gua.Playtest.Foundation.Tests/ExploreTests.cs) の未送信時の再判断と分ける。 |
@@ -40,6 +43,8 @@
 
 | 受け入れ条件 | 違反例 | 試験と検査する結果 |
 | --- | --- | --- |
+| AT-REPLAY-005 / AT-REPLAY-006 / AT-CLI-003 | 同じ Plan の別試行を採用する | `SelectedTrialCannotBeReplacedByAnotherSuccessfulRunOfTheSamePlan` は有効な証拠一式を別の試行に差し替えて拒否を確認。`PreIdTrialRequiresExistingSignedAdoption` は旧形式の採用済みと未採用を区別。 |
+| AT-FILE-004 / AT-CLI-003 | 確認だけで採用する、古い状態や失敗した解除を合格にする | `ReviewShowsVerifiedTrialAndAdoptionWithoutChangingOrPublishingInputs` は未試行・完走・採用・変更後を照合。`RecordedNativeTrialRequiresReleaseAndBindsTheReviewedRunAfterSourceRemoval` は実 GuaRuntime と制御した Goal で、解除失敗、成功後の採用、新しい試行でも保持する採用元 Run を検査。 |
 | AT-REPLAY-005 | 失敗した探索の状態を正解にする、一時ファイル削除で再生不能になる | `CandidateFromRunUsesOnlySavedBytesAndSuppliedExpectations` で保存証拠と利用者指定の Scenario を照合。`ManagedCandidateSurvivesOriginalRemovalAndRequiresExplicitAdoption` で元 Run 削除後も管理先の内容と承認を検査。 |
 | AT-REPLAY-006 / AT-FILE-004 | 変更した条件・時刻・空白で旧証拠を流用する | `StaleTrialAndApprovalCannotBeReusedEvenWithCandidateConsent`、`ChangedExactBytesRejectOldTrial`、`RetainedBytesDoNotRereadMutatedRecordingAndHashesDetectNewLoads`。実行中は固定した内容を使用し、再読込では変更を拒否。Plan 自身のハッシュは署名した外部証拠に置く。 |
 | AT-CLI-003 | 未承認・未完走・破損した証拠を採用する | `OnGoalDriverOutcomeCannotBeCertifiedEvenIfPassed`、`MissingRecordingAndForgedEvidenceCannotAuthorizeAdoption`、`TrialAndReplayCannotRecreateLostAuthority`、`DamagedAdoptionMarkerCannotBecomeAnUnapprovedCandidate`。元の証拠を上書きしない。 |

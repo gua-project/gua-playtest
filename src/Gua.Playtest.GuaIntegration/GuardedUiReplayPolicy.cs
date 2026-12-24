@@ -12,6 +12,7 @@ public sealed class GuardedUiReplayPolicy
 {
     private readonly HashSet<string> actions;
     private readonly JsonObject[] reads;
+    private readonly Dictionary<string, string> secrets = new(StringComparer.Ordinal);
     private readonly bool singleClick;
     internal int MaxNodes { get; }
     internal int MaxBytes { get; }
@@ -21,6 +22,19 @@ public sealed class GuardedUiReplayPolicy
 
     public GuardedUiReplayPolicy(IEnumerable<string> actionIds, IEnumerable<JsonObject> permittedReads, int maxNodes, int maxBytes)
         : this(actionIds, permittedReads, maxNodes, maxBytes, false) { }
+
+    /// <summary>Explicit supplies from a trusted local host. Only a sensitive
+    /// set_value with a fixed node ID may consume one.</summary>
+    public GuardedUiReplayPolicy(IEnumerable<string> actionIds, IEnumerable<JsonObject> permittedReads, int maxNodes, int maxBytes,
+        IReadOnlyDictionary<string, string> supplies) : this(actionIds, permittedReads, maxNodes, maxBytes, false)
+    {
+        foreach (var pair in supplies) secrets.Add(pair.Key, pair.Value);
+    }
+
+    internal string? ResolveSecret(string key) => secrets.GetValueOrDefault(key);
+    internal bool MatchesSupply(GuaRecordingStep step, GuaActionRequest request) =>
+        request.Sensitive == step.Sensitive && (!step.Sensitive || request.Action == GuaActionType.SetValue &&
+        request.NodeId == step.Target!.Id && request.Value == ResolveSecret(step.SecretKey!));
 
     private GuardedUiReplayPolicy(IEnumerable<string> actionIds, IEnumerable<JsonObject> permittedReads, int maxNodes, int maxBytes, bool singleClick)
     {
@@ -52,7 +66,9 @@ public sealed class GuardedUiReplayPolicy
         {
             if (!actions.Contains(step.Action.ToString()) || !Enum.IsDefined(step.Action) ||
                 step.Target is not { CurrentFocus: false } target ||
-                step.CoordinateFallback is not null || step.Sensitive || step.SecretKey is not null ||
+                step.CoordinateFallback is not null ||
+                step.Sensitive && (target.Id is null || step.Action != GuaRecordedAction.set_value ||
+                    !GuaUiReplay.ValidSupply(ResolveSecret(step.SecretKey!))) ||
                 singleClick && (target.Id is null || step.WaitCondition is not null) ||
                 target.Id is { } id && (!Identifier(id) || target.Role is not null || id == SetupTargetId) ||
                 step.Action is GuaRecordedAction.click or GuaRecordedAction.focus or GuaRecordedAction.scroll && step.Value is not null)
@@ -71,27 +87,9 @@ public sealed class GuardedUiReplayPolicy
     private static bool Identifier(string id) => id.Length is > 0 and <= 128 &&
         id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':');
 
-    // These are precisely the v1 GuaRecordingRuntime.WaitAsync reads. The
-    // expected operand remains private to Gua's own wait implementation.
-    internal static (string Id, string Field, string Type)? WaitRead(string? wait)
-    {
-        if (wait is null) return null;
-        var parts = wait.Split(':', 4);
-        if (parts.Length != (parts[0] is "text" or "value" ? 3 : 2)) return null;
-        var id = Uri.UnescapeDataString(parts[1]);
-        if (!Identifier(id)) return null;
-        var field = parts[0] switch
-        {
-            "visible" or "hidden" => "visible", "enabled" or "disabled" => "enabled",
-            "focused" or "unfocused" => "state.focused", "checked" or "unchecked" => "state.checked",
-            "text" or "value" => parts[0], _ => null
-        };
-        return field is null ? null : (id, field, parts.Length == 3 ? "string" : "bool");
-    }
-
     private bool PermittedWait(string wait)
     {
-        if (WaitRead(wait) is not { } required) return false;
+        if (UiReplayWait.Read(wait) is not { } required || !Identifier(required.Id)) return false;
         var read = new JsonObject
         {
             ["target"] = new JsonObject { ["source"] = "ui", ["selector"] = IdSelector(required.Id) },

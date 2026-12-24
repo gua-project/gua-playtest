@@ -138,7 +138,7 @@ public sealed class PlanManager
             Publish(Path.Combine(temporary, "completion.json"), completion, token, limit);
             Publish(Path.Combine(temporary, "run.json"), run, token, limit);
             var proof = new TrialProof(store.RunId, identity, replay.PlanSha256, replay.ScenarioSha256,
-                replay.RecordingSha256, replay.Progress, replay.TotalCheckpoints, Hash(result), Hash(completion), Hash(run), limit);
+                replay.RecordingSha256, replay.Progress, replay.TotalCheckpoints, Hash(result), Hash(completion), Hash(run), limit, id);
             Publish(Path.Combine(temporary, "proof.json"), Seal(proof), token);
             token.ThrowIfCancellationRequested();
             Directory.Move(temporary, Path.Combine(directory, "trial-" + id));
@@ -170,26 +170,56 @@ public sealed class PlanManager
     public ValueTask<bool> IsAcceptedAsync(string planPath, CancellationToken token = default)
         => CheckAcceptanceAsync(planPath, null, token);
 
+    /// <summary>Read the managed graph and, if selected, verify the exact trial eligible for approval.
+    /// No input values, private conditions, observations or paths are returned.</summary>
+    public async ValueTask<PlanReview> ReviewAsync(string planPath, string? trialId = null,
+        CancellationToken token = default, string? expectedPlanSha256 = null)
+    {
+        var (directory, plan, scenario, recording) = await Load(planPath, token, requireAfterPlan: false);
+        if (expectedPlanSha256 is not null && plan.Sha256 != expectedPlanSha256)
+            throw new InvalidDataException("PlanInputChanged");
+        var model = plan.CopyJson().Deserialize<ReplayPlanDocument>(Json)!;
+        var source = scenario.CopyJson().Deserialize<ScenarioDocument>(Json)!;
+        var accepted = ReadAcceptance(directory, plan, scenario, recording);
+        var selected = trialId is null || trialId == accepted?.Id ? accepted :
+            new VerifiedTrial(trialId, VerifyTrial(directory, trialId, plan, scenario, recording));
+        token.ThrowIfCancellationRequested();
+        return new(plan.Sha256, scenario.Sha256, recording.Sha256, model.Timing, model.Completion,
+            source.Setup is not null, source.Goal.Success is not null, source.Goal.Failure is not null,
+            source.Checkpoints?.Length ?? 0, model.Initial is not null,
+            model.Checkpoints.Select(p => new PlanPointReview(p.BeforeStep, p.TimeoutMilliseconds)).ToArray(),
+            recording.CopyJson()["steps"]!.AsArray().Count, accepted?.Id, accepted?.Proof.RunId,
+            selected is null ? null : new(selected.Id, selected.Proof.RunId, selected.Proof.Identity.EnvironmentSha256,
+                selected.Proof.Progress));
+    }
+
     internal async ValueTask<bool> CheckAcceptanceAsync(string planPath, ResolvedReplay? expected, CancellationToken token)
     {
         var (directory, plan, scenario, recording) = await Load(planPath, token, requireAfterPlan: false);
         if (expected is not null && (expected.PlanSha256 != plan.Sha256 || expected.ScenarioSha256 != scenario.Sha256 ||
             expected.RecordingSha256 != recording.Sha256)) throw new InvalidDataException("ReplayInputChanged");
+        return ReadAcceptance(directory, plan, scenario, recording) is not null;
+    }
+
+    private VerifiedTrial? ReadAcceptance(string directory, ValidatedFile plan, ValidatedFile scenario, ValidatedFile recording)
+    {
         var marker = Path.Combine(directory, "accepted.json");
         // File.Exists also returns false for an unreadable path or directory.
         // Only a genuinely absent marker can grant the candidate path.
         FileAttributes attributes;
         try { attributes = File.GetAttributes(marker); }
-        catch (FileNotFoundException) { return false; }
+        catch (FileNotFoundException) { return null; }
         if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
             throw new InvalidDataException("AdoptionIdentityMismatch");
         if (plan.CopyJson()["completion"]!.GetValue<string>() != "afterPlan")
             throw new InvalidDataException("AdoptionIdentityMismatch");
         var acceptance = Unseal<Acceptance>(Read(marker));
-        var proof = VerifyTrial(directory, acceptance.TrialId, plan, scenario, recording);
+        // A pre-ID proof is usable only with its original signed adoption binding
+        // both the selected directory and the actual test Run identity.
+        var proof = VerifyTrial(directory, acceptance.TrialId, plan, scenario, recording, previouslyAccepted: true);
         if (acceptance.Evidence != Evidence(directory, plan, scenario, recording, proof))
             throw new InvalidDataException("AdoptionIdentityMismatch");
-        return true;
+        return new(acceptance.TrialId, proof);
     }
 
     private static StaticContractValidator StrictValidator(IEnumerable<string> roots)
@@ -230,11 +260,14 @@ public sealed class PlanManager
             report.Files.Values.Single(f => f.Sha256 == model.Scenario.Sha256),
             report.Files.Values.Single(f => f.Sha256 == model.Recording.Sha256));
     }
-    private TrialProof VerifyTrial(string directory, string id, ValidatedFile plan, ValidatedFile scenario, ValidatedFile recording)
+    private TrialProof VerifyTrial(string directory, string id, ValidatedFile plan, ValidatedFile scenario, ValidatedFile recording,
+        bool previouslyAccepted = false)
     {
         if (!Guid.TryParseExact(id, "N", out _)) throw new InvalidDataException("TrialInvalid");
         var trial = Path.Combine(directory, "trial-" + id);
         var proof = Unseal<TrialProof>(Read(Path.Combine(trial, "proof.json")));
+        if (proof.TrialId != id && !(previouslyAccepted && proof.TrialId is null))
+            throw new InvalidDataException("TrialIdentityMismatch");
         if (proof.SummaryMaxBytes < 256 || proof.SummaryMaxBytes > 16 * 1024 * 1024) throw new InvalidDataException("TrialLimitInvalid");
         var result = Read(Path.Combine(trial, "result.json"), proof.SummaryMaxBytes);
         var completion = Read(Path.Combine(trial, "completion.json"), proof.SummaryMaxBytes);
@@ -367,7 +400,9 @@ public sealed class PlanManager
     private static string AuthorizeInput(string input, IEnumerable<string> roots, string refusal)
         => ArtifactPathAuthority.AuthorizeFile(input, roots, refusal);
     private sealed record Envelope(string Payload, string Signature);
+    private sealed record VerifiedTrial(string Id, TrialProof Proof);
     private sealed record TrialProof(string RunId, RunIdentity Identity, string PlanSha256, string ScenarioSha256,
-        string RecordingSha256, ReplayProgress Progress, int TotalCheckpoints, string ResultSha256, string CompletionSha256, string RunSha256, int SummaryMaxBytes);
+        string RecordingSha256, ReplayProgress Progress, int TotalCheckpoints, string ResultSha256, string CompletionSha256, string RunSha256,
+        int SummaryMaxBytes, string? TrialId = null);
     private sealed record Acceptance(string TrialId, AdoptionEvidenceDocument Evidence);
 }

@@ -127,7 +127,8 @@ public sealed class GuardedUiClick : IDisposable
             {
                 ReplayStep = replayStep,
                 ActionExecutionId = Guid.NewGuid().ToString("N"),
-                ActionId = JsonNamingPolicy.CamelCase.ConvertName(request.Action.ToString()),
+                // Replay permissions and v1 Recording actions share the Gua wire ID.
+                ActionId = JsonNamingPolicy.SnakeCaseLower.ConvertName(request.Action.ToString()),
                 Selector = JsonSerializer.SerializeToElement(selector)
             };
             token.ThrowIfCancellationRequested();

@@ -68,10 +68,19 @@ public sealed partial class FixtureIntegrationTests
         Assert.Equal(2, proof["progress"]!["completedCheckpoints"]!.GetValue<int>());
         Assert.False(await manager.IsAcceptedAsync(plan, token));
         await VerifyOriginals(trial, ownership, token);
+        using var review = new StringWriter();
+        Assert.Equal(0, await CliApplication.ExecuteAsync(["plan", "review", "--json", "--managed-root", managed,
+            "--plan", plan, "--trial", proof["trialId"]!.GetValue<string>()], review, token));
+        var checkedPlan = JsonNode.Parse(review.ToString())!["details"]!;
+        Assert.True(checkedPlan["readyForApproval"]!.GetValue<bool>());
+        Assert.Equal(FixtureCase.Hash(plan), checkedPlan["planSha256"]!.GetValue<string>());
+        Assert.Equal(trial.RunId, checkedPlan["trial"]!["runId"]!.GetValue<string>());
+        Assert.Equal(2, checkedPlan["trial"]!["progress"]!["completedCheckpoints"]!.GetValue<int>());
         using var accepted = new StringWriter();
         Assert.Equal(0, await CliApplication.ExecuteAsync(["plan", "accept", "--json", "--managed-root", managed,
             "--plan", plan, "--trial", proof["trialId"]!.GetValue<string>(), "--approve", "--approve-expectations"], accepted, token));
         Assert.True(await manager.IsAcceptedAsync(plan, token));
+        Assert.Equal(trial.RunId, (await manager.ReviewAsync(plan, token: token)).AcceptedRunId);
         foreach (var id in new[] { "shop-normal", "shop-response-lost", "shop-rejected" })
         {
             var run = new FixtureCase(suite, id);
