@@ -15,6 +15,7 @@
 | 公開されたゲーム操作や物理キーを送信したい | [input-run](gua-bridge.md#input-run) |
 | ゲーム開始前にセーブやチェックポイントをロードしたい | [開始条件とロードの承認](preparation.md#fixture-load) |
 | Player の公開 UI を台本型 Planner で操作したい | [scripted-explore-run](scripted-explore-runtime.md) |
+| 公開可能なゲーム画面を GPT-Live-1.2 と共有して選択肢を操作したい | [Live Planner の実行手順と検証結果](live-planner.md) |
 | 初期条件と検証点を含む UI 操作列を再生したい | [replay / replay-run](replay-runtime.md) |
 | Player の Recording を候補・試行・明示採用・別 Run での再生に使いたい | [Player Recording からの再生手順](scripted-explore-replay.md) |
 | Replay と Plan 採用で何を検証したか調べたい | [要件別の試験と証拠の範囲](replay-plan-evidence.md) |

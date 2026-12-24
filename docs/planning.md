@@ -22,6 +22,11 @@ this gate with ExploreDriver and a built-in one-click script against a real
 Player source. It does not implement arbitrary strategy or external Codex
 isolation, and never uses a Debug response as public Planner input.
 
+[Live Planner](live-planner.md) uses this same gate and the Player click
+authority. The approved viewport and a smaller public projection go to a
+separate WebRTC provider. A tool result is a proposal for one click. It has
+no input capability, budget, grading authority or automatic retry.
+
 `PlannerGate(run, realClock, authority, runId, publicObjective, effectiveLimits)`
 omits checkpoints. The overload accepting `publicCheckpoints` takes a copy of
 `ScenarioDocument.GetPlannerCheckpoints()`. This projection includes only the
