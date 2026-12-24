@@ -41,20 +41,13 @@ public sealed class ReplayProfileTests
         {
             // Read the actual host document without supplying an expected profile.
             // The assertion must detect an omitted Player setting, not just compare dictionaries.
-            string? actual = null;
-            while (actual is null)
+            var actual = await WaitForProfileAsync(() =>
             {
-                deadline.Token.ThrowIfCancellationRequested();
                 Assert.False(child.HasExited, "Native profile probe exited before connection");
-                try
-                {
-                    using var context = new GuaWebSocketContext($"ws://127.0.0.1:{port}", TimeSpan.FromSeconds(1));
-                    using var snapshot = JsonDocument.Parse(context.GetObserveSnapshotJson());
-                    actual = snapshot.RootElement.GetProperty("document").GetProperty("profile").GetString();
-                }
-                catch (Exception error) when (error is not (Xunit.Sdk.XunitException or OperationCanceledException))
-                { await Task.Delay(10, deadline.Token); }
-            }
+                using var context = new GuaWebSocketContext($"ws://127.0.0.1:{port}", TimeSpan.FromSeconds(1));
+                using var snapshot = JsonDocument.Parse(context.GetObserveSnapshotJson());
+                return snapshot.RootElement.GetProperty("document").GetProperty("profile").GetString();
+            }, deadline.Token);
             await check(actual, $"ws://127.0.0.1:{port}", pid);
         }
         finally
@@ -64,6 +57,52 @@ public sealed class ReplayProfileTests
             await File.WriteAllTextAsync(Path.Combine(root, "stdout.txt"), await stdout.WaitAsync(TimeSpan.FromSeconds(5)));
             await File.WriteAllTextAsync(Path.Combine(root, "stderr.txt"), await stderr.WaitAsync(TimeSpan.FromSeconds(5)));
         }
+    }
+
+    private static async Task<string> WaitForProfileAsync(Func<string?> read, CancellationToken deadline)
+    {
+        while (true)
+        {
+            deadline.ThrowIfCancellationRequested();
+            try
+            {
+                var profile = read();
+                deadline.ThrowIfCancellationRequested();
+                if (profile is not null) return profile;
+            }
+            // A cancelled one-second SDK probe can precede host readiness. Only
+            // probe the profile again within the original child startup window.
+            catch (TaskCanceledException) when (!deadline.IsCancellationRequested) { }
+            catch (Exception error) when (error is not (Xunit.Sdk.XunitException or OperationCanceledException)) { }
+            await Task.Delay(10, deadline);
+        }
+    }
+
+    [Fact]
+    public async Task Readiness_can_outlive_an_individual_connection_timeout()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var calls = 0;
+        var profile = await WaitForProfileAsync(() =>
+            ++calls == 1 ? throw new TaskCanceledException() : "player", deadline.Token);
+        Assert.Equal("player", profile);
+        Assert.Equal(2, calls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Expired_readiness_never_adopts_a_late_profile_or_restarts(bool lateReply)
+    {
+        using var deadline = new CancellationTokenSource();
+        var calls = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WaitForProfileAsync(() =>
+        {
+            calls++;
+            deadline.Cancel();
+            return lateReply ? "player" : throw new TaskCanceledException();
+        }, deadline.Token));
+        Assert.Equal(1, calls);
     }
 
     [Fact]
