@@ -59,10 +59,11 @@ Write-Output 'Validated persisted GoalSatisfied and 15 invalid controls.'
 $runCheck = Join-Path $PSScriptRoot '../fixtures/live-choice/Assert-Run.ps1'
 $out = Join-Path $root 'play'
 $saved = Join-Path $out "artifacts/$id"
-$null = New-Item -ItemType Directory -Path "$saved/trace", "$out/save"
+$null = New-Item -ItemType Directory -Path "$saved/trace/snapshots", "$out/save"
 Copy-Item -LiteralPath "$root/valid/completion.json", "$root/valid/result.json" -Destination $saved
 $primary = Get-Content -LiteralPath "$root/valid/primary.json" -Raw | ConvertFrom-Json -AsHashtable
 $primary.decisions = @()
+$primary.observations = @()
 $turns = @()
 $events = @()
 $facts = @(@{kind='start'; first=0}, @{kind='frame'; sha256=('A' * 64); tick=0; correct=0})
@@ -71,15 +72,24 @@ foreach ($i in 0..2) {
     $digest = if ($i -eq 2) { 'B' * 64 } else { 'A' * 64 }
     $facts += @{kind='frame'; sha256=$digest; correct=$i; tick=($i * 2 + 1)}
     $facts += @{kind='click'; id=$choice; before=$i; correct=($i + 1); RequestId=($i + 1); tick=($i * 2 + 2)}
-    $turns += @{status='Completed'; decisionRequestId="d$i"; basedOnObservationId="o$i"; frameSequence=($i + 1)
+    $basis = "public-$($i + 1)"
+    $turns += @{status='Completed'; decisionRequestId="d$i"; basedOnObservationId=$basis; frameSequence=($i * 10 + 3)
         runMilliseconds=($i * 10); durationMilliseconds=2}
     $primary.decisions += @{decisionId="d$i"; observationId="ref$i"; reasonCode='Approved'; actionId='click'}
+    $primary.observations += @{observationId="ref$i"; boundary='Before'}
+    $snapshot = @{Identity=@{Profile='Player'; SourceId='host'; SessionEpoch=1; Revision=($i + 1); FrameSequence=($i * 10 + 2)}}
+    $snapshot | ConvertTo-Json -Depth 4 > "$out/view.json"
+    $sha = (Get-FileHash -LiteralPath "$out/view.json" -Algorithm SHA256).Hash.ToLowerInvariant()
+    Copy-Item -LiteralPath "$out/view.json" -Destination "$saved/trace/snapshots/$sha.json"
+    $events += @{type='observation'; data=@{observationId="ref$i"; channel='planner-public'; availability='snapshot'
+        host=@{sourceId='host'; sessionEpoch='1'}; blob="snapshots/$sha.json"}}
     $events += @{type='planner.reference'; data=@{code='Approved'; decisionId="d$i"; observationId="ref$i"; actionId='click'}}
     $events += @{type='runner.explore-ui-click'; data=@{
-        decisionReference=@{RunId=$id; DecisionRequestId="d$i"; BasedOnObservationId="o$i"}
+        decisionReference=@{RunId=$id; DecisionRequestId="d$i"; BasedOnObservationId=$basis}
         runMilliseconds=($i * 10 + 5)
         receipt=@{RunId=$id; ActionExecutionId="a$i"; Status='Succeeded'; Stage='HostCompleted'; Succeeded=$true
             Profile='Player'; DispatchBegan=$true; ActionId='click'; RequestId=($i + 1); NodeId=$choice
+            SourceId='host'; SessionEpoch=1; Revision=($i + 1)
             DispatchError=$null; GuaErrorCode=0
             Selector=@{id=@{value=$choice}}}
     }}
@@ -93,12 +103,12 @@ $command = @{status='Passed'; code='GoalSatisfied'; details=@{runId=$id; phase='
     }}
 }}
 $facts | ForEach-Object { $_ | ConvertTo-Json -Compress } | Set-Content -LiteralPath "$out/save/game.jsonl"
-$queued = $events[1] | ConvertTo-Json -Depth 12 | ConvertFrom-Json -AsHashtable
+$queued = $events[2] | ConvertTo-Json -Depth 12 | ConvertFrom-Json -AsHashtable
 $queued.data.receipt.Status='Pending'
 $queued.data.receipt.Stage='Enqueued'
 $queued.data.receipt.Succeeded=$null
 $queued.data.receipt.GuaErrorCode=$null
-$events = @($events[0], $queued) + $events[1..($events.Length-1)]
+$events = @($events[0], $events[1], $queued) + $events[2..($events.Length-1)]
 $original = @{command=$command; events=$events; primary=$primary} | ConvertTo-Json -Depth 15
 $changes = @(
     { $trial.command.details.live.session.sessionClosed='false' },
@@ -107,12 +117,26 @@ $changes = @(
     { $trial.command.details.live.turns[1].frameSequence=1 },
     { $trial.command.details.actions='3' },
     { $trial.primary.decisions[2].reasonCode='Rejected' },
-    { $trial.events[1].data.receipt.Succeeded=$false },
-    { $trial.events[1].data.receipt.DispatchBegan=$false },
     { $trial.events[2].data.receipt.Succeeded=$false },
     { $trial.events[2].data.receipt.DispatchBegan=$false },
-    { $trial.events[2].data.receipt.Profile='Debug' },
-    { $trial.events[2].data.receipt.Selector.id.value='right' }
+    { $trial.events[3].data.receipt.Succeeded=$false },
+    { $trial.events[3].data.receipt.DispatchBegan=$false },
+    { $trial.events[3].data.receipt.Profile='Debug' },
+    { $trial.events[3].data.receipt.Selector.id.value='right' },
+    { $trial.events[0].type='absent' },
+    { $trial.events += $trial.events[0] },
+    { $trial.events[0].data.channel='other' },
+    { $trial.events[0].data.host.sessionEpoch='2' },
+    { $trial.primary.observations[0].boundary='After' },
+    { $trial.events[0].data.blob='../view.json' },
+    { $trial.events[0].data.blob="snapshots/$('0' * 64).json" },
+    { $trial.command.details.live.turns[2].frameSequence=14 },
+    { $trial.command.details.live.turns[2].frameSequence=22 },
+    { $trial.command.details.live.turns[2].basedOnObservationId='public-2' },
+    { $trial.events[2].data.receipt.SessionEpoch=2 },
+    { $trial.events[3].data.receipt.SessionEpoch=2 },
+    { $trial.events[3].data.receipt.SourceId='other' },
+    { $trial.events[3].data.receipt.Revision=2 }
 )
 foreach ($i in 0..$changes.Count) {
     $trial = $original | ConvertFrom-Json
@@ -124,7 +148,7 @@ foreach ($i in 0..$changes.Count) {
     $rejected = $false
     try { $null = & $runCheck -OutputDirectory $out }
     catch {
-        if ($_.Exception.Message -notmatch '^(Expected a persisted|The WebRTC session|Inconsistent Planner|Inconsistent queued)') { throw }
+        if ($_.Exception.Message -notmatch '^(Expected a persisted|The WebRTC session|Inconsistent Planner|Inconsistent queued|Missing or ambiguous public|Missing public snapshot|Invalid public snapshot|Public observation does not match)') { throw }
         $rejected = $true
     }
     if ($rejected -ne ($i -gt 0)) { throw "Unexpected outcome for complete Run check $i." }

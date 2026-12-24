@@ -51,8 +51,10 @@ for ($i = 0; $i -lt 3; $i++) {
     $click = $clicks[$i]
     $approval = $approvals[$i].data
     $receipt = $entry.receipt
+    $source = & "$PSScriptRoot/Assert-Observation.ps1" -Directory $files[0].DirectoryName -Events $events -Primary $primary -Approval $approvals[$i] -Turn $turn
     $reference = @{RunId=$d.runId; DecisionRequestId=$turn.decisionRequestId; BasedOnObservationId=$turn.basedOnObservationId}
     $identity = @{RunId=$d.runId; Profile='Player'; ActionId='click'; ActionExecutionId=$receipt.ActionExecutionId
+        SourceId=$source.SourceId; SessionEpoch=$source.SessionEpoch; Revision=$source.Revision
         RequestId=$click.RequestId; NodeId=$click.id; DispatchBegan=$true; DispatchError=$null}
     # A synchronous completion has no queued receipt. Otherwise the original
     # queued attempt and the confirmed host result must refer to the same click.
