@@ -31,6 +31,7 @@ public sealed class LivePlanner
     private string? run, failure;
     private LiveStatus? failed;
     private Turn? current;
+    private (string Id, TaskCompletionSource Ready)? updating;
     private Pending? pending;
     private int outputsSent;
     private long frames, bytes;
@@ -117,9 +118,20 @@ public sealed class LivePlanner
             token.ThrowIfCancellationRequested();
             if (reader is null)
             {
-                await connection.OpenAsync(LiveProtocol.Session(turn.Input.Objective), token);
+                await connection.OpenAsync(LiveProtocol.Session(turn.Input), token);
                 mediaLoss = connection.Disconnected.Register(() => Fail(LiveStatus.ConnectionFailure, "MediaDisconnected"));
                 reader = ReadAsync();
+            }
+            else
+            {
+                await SendPendingAsync(token);
+                // response.create does not accept standalone Responses settings.
+                // Wait for the service to bind this turn's schema before asking.
+                var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var id = Guid.NewGuid().ToString("N");
+                lock (gate) updating = (id, ready);
+                await connection.SendAsync(LiveProtocol.UpdateTools(turn.Input, id), token);
+                await ready.Task.WaitAsync(token);
             }
             token.ThrowIfCancellationRequested();
             var media = await connection.ShowAsync(png, token);
@@ -128,7 +140,6 @@ public sealed class LivePlanner
                 if (media.Frames <= frames || media.Bytes <= bytes) throw new IOException();
                 frames = media.Frames; bytes = media.Bytes;
             }
-            await SendPendingAsync(token);
             await connection.SendAsync(LiveProtocol.DirectLive(), token);
             await connection.SendAsync(LiveProtocol.Input(turn.Input, media), token);
             lock (gate)
@@ -170,6 +181,7 @@ public sealed class LivePlanner
                     lock (gate) Receive(envelope);
                     if (closed.Task.IsCompleted) return;
                 }
+                catch (InvalidProposal e) { Fail(LiveStatus.OutputInvalid, e.Code.ToString()); }
                 catch (Exception e) when (e is InvalidDataException or JsonException or InvalidOperationException or KeyNotFoundException)
                 {
                     // Reject the entire turn. Retain the reader to confirm session.close.
@@ -190,9 +202,19 @@ public sealed class LivePlanner
             return;
         }
         if (envelope.Text("type") == "session.usage.updated") meter.Voice(envelope, false);
-        if (closing is not null) return;
+        if (closing is not null)
+        {
+            if (envelope.Text("type") == "error") failure ??= "ClosingError";
+            return;
+        }
         switch (envelope.Text("type"))
         {
+            case "session.updated":
+                if (updating is not { } update || envelope.Text("client_event_id") != update.Id)
+                    throw new InvalidDataException();
+                updating = null;
+                update.Ready.TrySetResult();
+                break;
             case "error":
                 var code = envelope.GetProperty("error").Text("code");
                 if (code is "insufficient_quota" or "rate_limit_exceeded") Fail(LiveStatus.UsageLimit, "Quota");
@@ -243,9 +265,11 @@ public sealed class LivePlanner
         }
         if (id != turn.ResponseId) throw new InvalidDataException();
         meter.Backend(response);
-        if (type != "response.completed" || response.Text("status") != "completed" || turn.Call is not { } call ||
-            response.TryGetProperty("output", out var output) && output.GetArrayLength() != 0)
-            throw new InvalidDataException();
+        if (type != "response.completed" || response.Text("status") != "completed")
+            throw new InvalidProposal(ProposalError.IncompleteResponse);
+        if (turn.Call is not { } call) throw new InvalidProposal(ProposalError.MissingCall);
+        if (response.TryGetProperty("output", out var output) && output.GetArrayLength() != 0)
+            throw new InvalidProposal(ProposalError.ExtraOutput);
         var decision = LiveProtocol.Decision(call, turn.Input);
         pending = new(turn.Input.DecisionRequestId, call.Id("call_id"), LiveResult.NotSent);
         current = null;

@@ -27,7 +27,7 @@ public sealed partial class LivePlannerTests
         public string Stage => "Test";
         public bool Connected { get; private set; }
         public int Opens, Shows, Releases;
-        public bool FailedClose, FailedRelease, StalledVideo;
+        public bool FailedClose, FailedRelease, StalledVideo, WrongUpdate;
         public JsonElement Configuration;
         public bool? Closed;
         public Action? BeforeShow;
@@ -56,6 +56,8 @@ public sealed partial class LivePlannerTests
             var type = value.Text("type")!;
             Sequence.Enqueue(type == "response.item.create" ? value.GetProperty("item").Text("type")! : type);
             if (type == "response.create") requests.Writer.TryWrite(true);
+            if (type == "session.update")
+                Push(new { type = "session.updated", client_event_id = WrongUpdate ? "stale" : value.Text("event_id") });
             if (type == "session.close")
             {
                 if (FailedClose) throw new IOException("Private failure data");
@@ -157,14 +159,26 @@ public sealed partial class LivePlannerTests
         Assert.Equal(["Succeeded", "Succeeded", "Failed"], peer.Results);
         Assert.Equal(["call-1", "call-2", "call-3"], peer.Items("function_call_output").Select(item => item.Text("call_id")));
         Assert.Equal(["media", "session.instructions.append", "message", "response.create",
-            "media", "function_call_output", "session.instructions.append", "message", "response.create",
-            "media", "function_call_output", "session.instructions.append", "message", "response.create",
+            "function_call_output", "session.update", "media", "session.instructions.append", "message", "response.create",
+            "function_call_output", "session.update", "media", "session.instructions.append", "message", "response.create",
             "stop", "function_call_output", "session.close", "release"], peer.Sequence);
         Assert.Equal(3, planner.Summary.OutputsSent);
         Assert.Equal(new LiveUsage(30, true, .035m), planner.Summary.Live);
         Assert.Equal(new BackendUsage(3, 600, 300, 90, .0006525m), planner.Summary.Responses);
         Assert.Contains(Input().Objective, peer.Configuration.GetRawText(), StringComparison.Ordinal);
-        Assert.DoesNotContain("request-1", peer.Configuration.GetRawText(), StringComparison.Ordinal);
+        Assert.False(peer.Configuration.GetProperty("store").GetBoolean());
+        var settings = new[] { peer.Configuration }.Concat(peer.Sent.Where(e => e.Text("type") == "session.update")
+            .Select(e => e.GetProperty("session"))).ToArray();
+        Assert.Equal(3, settings.Length);
+        for (var index = 0; index < settings.Length; index++)
+        {
+            var schema = settings[index].GetProperty("delegation").GetProperty("responses").GetProperty("tools")[0]
+                .GetProperty("parameters").GetProperty("properties");
+            Assert.Equal(Input().RunId, Assert.Single(schema.GetProperty("runId").GetProperty("enum").EnumerateArray()).GetString());
+            Assert.Equal($"request-{index + 1}", Assert.Single(schema.GetProperty("decisionRequestId").GetProperty("enum").EnumerateArray()).GetString());
+            Assert.Equal($"obs-{index + 1}", Assert.Single(schema.GetProperty("basedOnObservationId").GetProperty("enum").EnumerateArray()).GetString());
+            Assert.Equal(["left", "right"], schema.GetProperty("targetId").GetProperty("enum").EnumerateArray().Select(v => v.GetString()));
+        }
         Assert.All(peer.Sent.Where(x => x.Text("type") == "session.instructions.append"),
             msg => Assert.DoesNotContain("request-", msg.GetRawText(), StringComparison.Ordinal));
         var messages = peer.Items("message");
@@ -227,6 +241,10 @@ public sealed partial class LivePlannerTests
         peer.Completed();
         var rejected = await request.WaitAsync(Bound);
         Assert.Equal(LiveStatus.OutputInvalid, rejected.Status);
+        if (kind == "old-view") Assert.Equal("ObservationMismatch", planner.Summary.Failure);
+        if (kind == "wrong-request") Assert.Equal("RequestMismatch", planner.Summary.Failure);
+        if (kind == "mismatched-run") Assert.Equal("RunMismatch", planner.Summary.Failure);
+        if (kind == "outside-targets") Assert.Equal("TargetDenied", planner.Summary.Failure);
         Assert.Null(rejected.Decision);
         Assert.False(planner.BeginDispatch(Input().DecisionRequestId));
         Assert.True(await planner.BeginClose().WaitAsync(Bound));
@@ -303,9 +321,10 @@ public sealed partial class LivePlannerTests
     [InlineData("old-decision")]
     [InlineData("different-run")]
     [InlineData("unconfirmed")]
+    [InlineData("wrong-update")]
     public async Task No_retry_rebinds_an_old_call_or_repeats_an_unconfirmed_action(string cause)
     {
-        var peer = new Peer();
+        var peer = new Peer { WrongUpdate = cause == "wrong-update" };
         var planner = new LivePlanner(peer);
         var first = planner.DecideAsync(Input(), Image, default);
         await peer.RequestedAsync();
@@ -327,6 +346,7 @@ public sealed partial class LivePlannerTests
             peer.Completed(2);
         }
         Assert.Equal(LiveStatus.OutputInvalid, (await second.WaitAsync(Bound)).Status);
+        if (cause == "wrong-update") Assert.Single(peer.Sequence, entry => entry == "response.create");
         Assert.False(planner.BeginDispatch("request-2"));
         Assert.True(await planner.BeginClose().WaitAsync(Bound));
         Assert.Equal(cause == "unconfirmed" ? "Unconfirmed" : "Succeeded", Assert.Single(peer.Results));
