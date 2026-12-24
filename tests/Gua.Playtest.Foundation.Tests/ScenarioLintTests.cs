@@ -190,6 +190,40 @@ public sealed class ScenarioLintTests : AnalysisFixture
     }
 
     [Fact]
+    public async Task SelectorNumberSpellingsAreComparedWithoutRoundingStateIntegers()
+    {
+        foreach (var (near, first, second, same) in new[]
+        {
+            (true, "4", "4.0", true), (true, "4", "4e0", true), (true, "-0.0", "0", true),
+            (true, "4", "4.1", false), (true, "1e308", "10e307", true),
+            (false, "4", "4.0", true), (false, "4", "4e0", true), (false, "4.5", "45e-1", true),
+            (false, "4", "\"4\"", false), (false, "4", "4.1", false),
+            (false, "9007199254740992", "9007199254740993", false),
+            (false, "18446744073709551615", "18446744073709551614", false),
+            (false, "9007199254740993", "90071992547409930e-1", true)
+        })
+        {
+            var a = Number("greaterThan", "5");
+            var b = Number("lessThan", "4");
+            foreach (var (leaf, token) in new[] { (a, first), (b, second) })
+            {
+                var selector = near
+                    ? new JsonObject { ["near"] = new JsonObject { ["relativeToObjectId"] = "base", ["maxDistance"] = JsonNode.Parse(token) } }
+                    : new JsonObject { ["state"] = new JsonObject { ["key"] = "level", ["value"] = JsonNode.Parse(token) } };
+                leaf["read"]!["region"] = "observe";
+                leaf["read"]!["target"] = new JsonObject { ["source"] = "object", ["selector"] = selector };
+            }
+            var report = await Lint(Goal(Group("all", a, b)), same ? "LintWarnings" : "LintClean");
+            if (same) Diagnostic(report, "ConflictingBounds");
+
+            // Structural duplicate diagnostics still preserve original numeric tokens.
+            b["operator"] = "greaterThan";
+            b["expected"]!["value"] = 5;
+            await Lint(Goal(Group("all", a, b)));
+        }
+    }
+
+    [Fact]
     public async Task QuantifiedCollectionCountsAndTargetCountsAreDifferentSubjects()
     {
         var count = JsonNode.Parse("""

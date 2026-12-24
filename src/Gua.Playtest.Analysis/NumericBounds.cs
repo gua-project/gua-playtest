@@ -80,7 +80,7 @@ internal sealed class NumericBounds
         bounds.Terms.Add(new(quantifier, op, (double)expected, (double?)node["tolerance"] ?? 0, leaf.Pointer));
     }
 
-    // Normalize only selector defaults used by the bridge. Do not change
+    // Normalize only selector defaults and numbers used by the bridge. Do not change
     // original documents, comparison values or structural duplicate keys.
     private static string SubjectKey(JsonNode subject, bool targets)
     {
@@ -88,6 +88,25 @@ internal sealed class NumericBounds
         var copy = subject.DeepClone();
         var selector = (targets ? copy : copy["target"]!)["selector"]!.AsObject();
         if (selector["limit"] is { } limit) selector["limit"] = ConditionStructure.ReadNonnegativeInteger(limit, uint.MaxValue);
+        if (selector["near"] is JsonObject near)
+        {
+            double distance = (double)near["maxDistance"]!;
+            near["maxDistance"] = distance == 0 ? 0 : distance;
+        }
+        if (selector["state"] is JsonObject state && state["value"] is JsonValue value &&
+            value.GetValueKind() == JsonValueKind.Number)
+        {
+            try
+            {
+                var number = ConditionStructure.ReadSelectorStateNumber(JsonSerializer.SerializeToElement(value));
+                state["value"] = JsonSerializer.SerializeToNode(number);
+            }
+            catch (InvalidOperationException)
+            {
+                // No exact projection exists. Keep the original token distinct
+                // from a representable neighbor, as for a rejected host query.
+            }
+        }
         foreach (var item in selector)
         {
             if (item.Value is not JsonObject criterion) continue;
