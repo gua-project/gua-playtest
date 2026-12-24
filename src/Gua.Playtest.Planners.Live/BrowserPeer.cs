@@ -31,6 +31,7 @@ internal sealed class BrowserPeer
     private Task<byte[]>? next;
     private int accepted;
     public CancellationToken Disconnected => disconnected.Token;
+    internal DirectoryInfo Profile => profile ??= Directory.CreateTempSubdirectory("gua-live-");
     internal static string? BrowserPath => OperatingSystem.IsWindows() ? new[]
     {
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Google\Chrome\Application\chrome.exe"),
@@ -57,7 +58,6 @@ internal sealed class BrowserPeer
         app.Run(ServeAsync);
         await app.StartAsync(token);
         token.ThrowIfCancellationRequested();
-        profile = Directory.CreateTempSubdirectory("gua-live-");
         var start = new ProcessStartInfo(browser)
         {
             WorkingDirectory = Path.GetDirectoryName(browser)!,
@@ -69,7 +69,7 @@ internal sealed class BrowserPeer
             if (Environment.GetEnvironmentVariable(name) is { } value) start.Environment[name] = value;
         foreach (var arg in new[] { "--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-sync",
             "--disable-extensions", "--disable-background-networking", "--disable-breakpad", "--mute-audio",
-            "--autoplay-policy=no-user-gesture-required", "--user-data-dir=" + profile.FullName, app.Urls.Single() + "/#" + nonce })
+            "--autoplay-policy=no-user-gesture-required", "--user-data-dir=" + Profile.FullName, app.Urls.Single() + "/#" + nonce })
             start.ArgumentList.Add(arg);
         token.ThrowIfCancellationRequested();
         process = Process.Start(start) ?? throw new IOException();
@@ -165,32 +165,44 @@ internal sealed class BrowserPeer
     public async Task<bool> ReleaseAsync()
     {
         finished.TrySetResult();
+        // Closing the HTTP host must not consume the profile cleanup window.
+        var server = ReleaseServerAsync();
         bool released = true;
         try
         {
             if (process is not null)
             {
-                if (!process.HasExited) process.Kill(entireProcessTree: false);
+                // Own only the launched handle. Neither a matching name nor
+                // process ancestry authorizes terminating another process.
+                try { if (!process.HasExited) process.Kill(entireProcessTree: false); }
+                catch (InvalidOperationException) when (process.HasExited) { }
                 await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(1));
             }
         }
         catch (Exception) { released = false; }
         finally { process?.Dispose(); }
-        try { if (app is not null) await app.DisposeAsync(); }
-        catch (Exception) { released = false; }
         if (profile is not null)
         {
-            // Chromium's file handles can survive the browser process briefly.
-            for (int i = 0; i < 10; i++)
+            // Wait for Windows to release inherited locks without extending the
+            // Runner's own cleanup deadline or claiming a retained profile is gone.
+            long start = Stopwatch.GetTimestamp();
+            while (true)
             {
                 try { profile.Delete(recursive: true); break; }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
-                    if (i == 9) released = false;
-                    else await Task.Delay(50);
+                    if (Stopwatch.GetElapsedTime(start) >= TimeSpan.FromMilliseconds(1500))
+                    { released = false; break; }
+                    await Task.Delay(50);
                 }
             }
         }
-        return released;
+        return await server && released;
+    }
+
+    private async Task<bool> ReleaseServerAsync()
+    {
+        try { if (app is not null) await app.DisposeAsync(); return true; }
+        catch (Exception) { return false; }
     }
 }

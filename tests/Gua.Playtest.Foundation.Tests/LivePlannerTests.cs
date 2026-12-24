@@ -15,6 +15,41 @@ public sealed partial class LivePlannerTests
         new("test-run", $"request-{n}", $"obs-{n}", "Choose STAR.", ["left", "right"], 4 - n, 3 - n, 20000);
     private static readonly byte[] Image = [1, 2, 3];
 
+    [Fact]
+    public async Task BrowserReleaseDoesNotConfirmAPersistentlyLockedWindowsProfile()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var peer = new BrowserPeer();
+        string directory = peer.Profile.FullName;
+        try
+        {
+            using var locked = File.Create(Path.Combine(directory, "DIPS"));
+            Assert.False(await peer.ReleaseAsync().WaitAsync(Bound));
+            Assert.True(Directory.Exists(directory));
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    [Fact]
+    public async Task BrowserReleaseWaitsForDelayedWindowsProfileHandles()
+    {
+        var peer = new BrowserPeer();
+        string directory = peer.Profile.FullName;
+        try
+        {
+            Task<bool> release;
+            using (File.Create(Path.Combine(directory, "DIPS")))
+            {
+                release = peer.ReleaseAsync();
+                // A Chromium helper can keep files open after the main process exits.
+                if (OperatingSystem.IsWindows()) await Task.Delay(650);
+            }
+            Assert.True(await release.WaitAsync(Bound));
+            Assert.False(Directory.Exists(directory));
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
     private sealed class Peer : ILiveConnection
     {
         private readonly Channel<JsonElement> incoming = Channel.CreateUnbounded<JsonElement>();
