@@ -247,6 +247,19 @@ public sealed class PlannerGateTests
     }
 
     [Fact]
+    public void AnUnguardedSendCannotBeConfirmedAfterTheFact()
+    {
+        var s = new Setup(); var request = s.Begin();
+        var approved = s.Gate.Adopt(request, Response(request, Single())).Approved!;
+        approved.RecordUnconfirmedSend(0);
+        Assert.Equal([DeliveryState.Uncertain], approved.Deliveries);
+        Assert.False(approved.ConfirmResult());
+        Assert.Equal(PlannerFeedbackCode.SentUnconfirmed, approved.Complete());
+        Assert.Null(s.Gate.Begin(State()));
+        Assert.Equal(RunReason.ActionUnconfirmed, s.Run.Evaluate()!.Cause.Reason);
+    }
+
+    [Fact]
     public void OneRequestAndDuplicateResponseCannotDispatchTwice()
     {
         var s = new Setup(); var request = s.Begin();

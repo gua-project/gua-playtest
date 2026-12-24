@@ -59,7 +59,7 @@ internal sealed class ExploreCalls(ApprovedDecision decision) : IExploreCalls, I
             if (reply.Sent && !began)
             {
                 decision.RecordUnconfirmedSend(index);
-                throw new RunFailureException(new(RunReason.ActionUnconfirmed, RunPhase.Execution, RunOrigin.Host));
+                throw new RunFailureException(decision.UnguardedSendFailure!);
             }
             if (reply.Sent) decision.ConfirmSent(index);
             return reply.Value;

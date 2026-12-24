@@ -389,10 +389,20 @@ public sealed class ApprovedDecision
         gate.Record(Reference with { Code = PlannerFeedbackCode.ResponseClosed }); return true;
     }
     public void ConfirmSent(int index) => operation.Actions!.ConfirmSent(index);
-    public void RecordUnconfirmedSend(int index) => operation.RecordUnconfirmedSend(index);
+    internal RunEvent? UnguardedSendFailure { get; private set; }
+    public void RecordUnconfirmedSend(int index)
+    {
+        operation.RecordUnconfirmedSend(index);
+        // The adapter may turn the guard exception into a normal receipt.
+        // Keep the host evidence on the approval until the owner settles it.
+        UnguardedSendFailure ??= new(RunReason.ActionUnconfirmed, RunPhase.Execution, RunOrigin.Host);
+        operation.Actions!.CancelUnsent();
+        gate.StopAfterUnconfirmedDispatch();
+    }
     public bool DispatchClosedByGoal => operation.DispatchClosedByGoal;
     // A later Goal cannot turn an authority refusal into a Goal-truncated success.
-    public bool ConfirmResult() => !dispatchRefused && Deliveries.All(x => x is DeliveryState.Sent or DeliveryState.Uncertain ||
+    public bool ConfirmResult() => !dispatchRefused && UnguardedSendFailure is null &&
+        Deliveries.All(x => x is DeliveryState.Sent or DeliveryState.Uncertain ||
             x == DeliveryState.NotSent && operation.DispatchClosedByGoal)
         && operation.ConfirmResult();
     public PlannerFeedbackCode Complete()

@@ -193,7 +193,8 @@ public static class ExploreDriver
             {
                 var result = await RunMonitor.AwaitAsync(run, run.AuthoritativeRealClock,
                     run.AuthoritativeConditionClock, feed,
-                    token => ExecuteWorkAsync(decision, calls, token), Events, cancellationToken,
+                    token => ExecuteWorkAsync(decision, calls, token),
+                    result => Events(result, approved.UnguardedSendFailure), cancellationToken,
                     completed =>
                     {
                         if (completed.OriginalException is { } exception) run.RecordException(exception);
@@ -298,9 +299,10 @@ public static class ExploreDriver
         }
     }
 
-    private static IReadOnlyList<RunEvent> Events(ExploreReceipt receipt)
+    private static IReadOnlyList<RunEvent> Events(ExploreReceipt receipt, RunEvent? dispatchFailure)
     {
         if (!Enum.IsDefined(receipt.Status)) return [new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract)];
+        if (dispatchFailure is not null) return [dispatchFailure];
         if (receipt.Status == ExploreWorkStatus.Failed) return [new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Host)];
         if (receipt.Status == ExploreWorkStatus.Unconfirmed || !receipt.InputsNeutral)
             return [new(RunReason.ActionUnconfirmed, RunPhase.Execution, RunOrigin.Host)];

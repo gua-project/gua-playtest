@@ -17,7 +17,9 @@ using existing host operations. Its synchronous reads and sends use
 `IExploreCalls` to marshal onto the Run owner; a send invokes `beforeSend` exactly
 once immediately before dispatch and returns its actual acknowledgement.
 An acknowledgement that omitted this guard consumes an uncertain attempt and
-terminates as unconfirmed; recording that evidence grants no dispatch permission.
+terminates as unconfirmed. The owner retains this evidence on the approval
+even if the adapter translates the exception into a success or failure receipt.
+Successful input cleanup cannot confirm the unguarded send.
 OnGoal closes the unsent suffix. `ExploreDispatchClosedByGoalException` signals
 that owner decision before the next send callback runs. A trusted work adapter
 stops sending and confirms only the actual prefix and neutral input cleanup

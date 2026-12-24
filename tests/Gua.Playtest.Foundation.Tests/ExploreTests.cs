@@ -847,6 +847,34 @@ public sealed class ExploreTests
         }
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task TimedAcknowledgementWithoutGuardRemainsUnconfirmedAfterCleanup(int guardedPrefix)
+    {
+        var s = new Setup();
+        var host = new ReplayTests.SimulationHost { OmitBoundaryAt = guardedPrefix };
+        var timing = s.Authority.Timing = new GuaTimedExplore(host, new(1000, 0, 1000, GuaSegmentClock.Simulation, false, false));
+        var proposal = Scheduled();
+        var attack = proposal["segment"]!["inputs"]![1]!;
+        var attempts = guardedPrefix + 1;
+        proposal["segment"]!["inputs"] = new JsonArray(Enumerable.Range(0, attempts).Select(_ => attack.DeepClone()).ToArray());
+        var planner = new Planner(_ => proposal);
+        var done = await s.Execute(planner, new TimedExploreWork(timing.PlayAsync)).AsTask().WaitAsync(TimeSpan.FromSeconds(6));
+        Assert.False(done);
+        Assert.Single(planner.Inputs);
+        Assert.Equal(attempts, host.Sends);
+        Assert.Equal(new BudgetSnapshot(attempts, 0, 1, 1, 0), s.Run.Budget.Snapshot);
+        Assert.Equal(guardedPrefix, host.OrdinaryReceipts);
+        Assert.Equal(1, host.Ends);
+        Assert.True(host.Releases > 0);
+        Assert.Equal(host.Releases, host.CleanupReceipts);
+        Assert.True(timing.LastResult!.CleanupSucceeded && timing.LastResult.NeutralConfirmed);
+        Assert.Equal((RunReason.ActionUnconfirmed, RunOrigin.Host, PlannerFeedbackCode.SentUnconfirmed),
+            (s.Run.Primary!.Cause.Reason, s.Run.Primary.Cause.Origin, s.Gate.Feedback[^1].Code));
+        Assert.DoesNotContain(s.Gate.Feedback, entry => entry.Code == PlannerFeedbackCode.Confirmed);
+    }
+
     private static void AssertPartialCleanup(ReplayTests.SimulationHost host)
     {
         // Gua never polls between same-offset sends. An outstanding ordinary
@@ -1509,6 +1537,26 @@ public sealed class ExploreTests
         Assert.Equal(RunReason.ActionUnconfirmed, s.Run.Primary!.Cause.Reason);
         Assert.Equal(1, s.Run.Budget.Snapshot.Actions); Assert.Equal(0, s.Run.Budget.Snapshot.ReservedActions);
         Assert.Single(planner.Inputs); Assert.Equal(1, work.Calls);
+    }
+    [Theory]
+    [InlineData(ExploreWorkStatus.Completed)]
+    [InlineData(ExploreWorkStatus.Failed)]
+    public async Task AdapterReceiptCannotConfirmAnUnguardedAcknowledgement(ExploreWorkStatus reported)
+    {
+        var s = new Setup(); var planner = new Planner(i => i == 1 ? Action() : Finish());
+        var work = new Work(async (_, calls, token) =>
+        {
+            // An adapter may turn a dispatch exception into its own completion status.
+            var failure = await Assert.ThrowsAsync<RunFailureException>(() =>
+                calls.SendAsync(0, _ => new ExploreSend<bool>(true, true), token).AsTask());
+            Assert.Equal(RunReason.ActionUnconfirmed, failure.Cause.Reason);
+            return new(reported, true);
+        });
+        Assert.False(await s.Execute(planner, work));
+        Assert.Equal((RunReason.ActionUnconfirmed, PlannerFeedbackCode.SentUnconfirmed, 0),
+            (s.Run.Primary!.Cause.Reason, s.Gate.Feedback[^1].Code, work.Confirmations));
+        Assert.Single(planner.Inputs); Assert.Equal(1, work.Calls);
+        Assert.Equal(new BudgetSnapshot(1, 0, 1, 1, 0), s.Run.Budget.Snapshot);
     }
     [Theory] [InlineData(true)] [InlineData(false)]
     public async Task UnconfirmedOwnedInputAlwaysReceivesFallbackCleanup(bool released)
