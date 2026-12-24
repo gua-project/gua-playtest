@@ -200,6 +200,28 @@ function Assert-PackagedAuthoring([string]$Command, [string]$Label) {
     $validate = @('validate','--allow-root',$projectDir,'--project',$config)
     $summary = Assert-Cli $Command $validate 0 'ProjectValid' -PassThru
     if ($summary.results.Count -ne 2 -or $summary.failed -ne 0) { throw 'Missing project validation results' }
+    # Use only the installed command, its initialized project and public sample data.
+    $definitions = Join-Path $projectDir 'shop.definitions.json'
+    Copy-Item -LiteralPath (Join-Path $root 'fixtures/authoring/shop.definitions.json') -Destination $definitions
+    $shop = Join-Path $projectDir 'shop.scenario.yaml'
+    $correct = Get-Content -Raw -LiteralPath (Join-Path $root 'fixtures/authoring/shop.scenario.yaml')
+    $mistakes = $correct.Replace('[click]', '[clik]').Replace('type: integer', 'type: number')
+    [IO.File]::WriteAllText($shop, $mistakes)
+    $compare = @('validate','--allow-root',$projectDir,'--catalog',$definitions,'--build-id','sample-shop',$shop)
+    $errors = Assert-Cli $Command $compare 2 'CatalogMismatch' -PassThru
+    if ($errors.coverage.conflicts -ne 2 -or $errors.diagnostics.code -notcontains 'CatalogTypeMismatch' -or
+        $errors.diagnostics.code -notcontains 'CatalogIdMissing' -or [IO.File]::ReadAllText($shop) -cne $mistakes) {
+        throw 'Expected independent catalog diagnostics without editing the Goal'
+    }
+    [IO.File]::WriteAllText($shop, $correct.Replace('[click]', '[click, click]'))
+    $lint = @('lint','--fail-on-warning','--allow-root',$projectDir,$shop)
+    $preview = Assert-Cli $Command $lint 2 'LintFailed' -PassThru
+    if ($preview.fixes[0].path -ne '/constraints/allowedActionIds/1') { throw 'Unexpected edit preview' }
+    Assert-Cli $Command ($lint + '--fix') 0 'LintFixed'
+    Assert-Cli $Command ($lint + '--fix') 0 'LintClean'
+    if ([IO.File]::ReadAllText($shop) -cne $correct) { throw 'Fix changed bytes beyond the duplicate action' }
+    $matched = Assert-Cli $Command $compare 0 'CatalogMatched' -PassThru
+    if ($matched.coverage.matched -ne 2 -or $matched.runtimeVerified -ne $false) { throw 'Unexpected analysis coverage' }
     Set-Content -LiteralPath $config -Value '{"schemaVersion":1,"files":[]}' -Encoding utf8NoBOM
     Assert-Cli $Command $validate 2 'NoValidationTargets'
     Assert-Cli $Command @('inspect','--catalog',(Join-Path $root 'fixtures/authoring/shop.catalog.json')) 0 'CatalogRead'

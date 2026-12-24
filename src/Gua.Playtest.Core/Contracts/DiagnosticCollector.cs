@@ -11,7 +11,6 @@ namespace Gua.Playtest.Core.Contracts;
 internal sealed class DiagnosticCollector
 {
     private readonly List<ValidationDiagnostic> items = [];
-    private readonly Dictionary<ValidatedFile, string> ids = [];
     private string id = "entry";
     private string? focus;
     private byte[]? bytes;
@@ -34,10 +33,6 @@ internal sealed class DiagnosticCollector
         source = null;
         focus = null;
     }
-
-    internal void Register(ValidatedFile file) => ids.Add(file, id);
-
-    internal string DocumentId(ValidatedFile file) => ids[file];
 
     // Legacy validation stops at the first error. Detailed validation records
     // independent siblings, then throws before moving on to another reference.
@@ -66,7 +61,7 @@ internal sealed class DiagnosticCollector
 
     internal void Focus(ValidatedFile file, JsonNode? node = null)
     {
-        if (id != ids[file]) file.SelectSource(this, ids[file]);
+        if (id != file.DocumentId) file.SelectSource(this);
         focus = node is null ? null : Pointer(node);
     }
 

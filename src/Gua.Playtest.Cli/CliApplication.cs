@@ -93,6 +93,8 @@ public static class CliApplication
             help += "\ngua-playtest schema export --output <local-directory>";
             help += "\ngua-playtest init [--output <local-directory>] [--editor] [--ai]";
             help += "\ngua-playtest validate [--diagnostics] --allow-root <existing-directory> --project <playtest.json>";
+            help += "\ngua-playtest validate --allow-root <root> --catalog <catalog.json> (--build-id <id> | --environment <file>) (<file> | --project <playtest.json>)";
+            help += "\ngua-playtest lint --allow-root <root> [--environment <file>] [--suppress <rule>]... [--fail-on-warning] [--fix] <scenario> (read-only preview by default)";
             help += "\ngua-playtest inspect --network-profile <local-json> --export <new-catalog.json> (Player, read-only)";
             help += "\ngua-playtest inspect --catalog <catalog.json> (offline)";
             help += "\ngua-playtest runtime-network store-key|observe --profile <local-json>";
@@ -119,7 +121,7 @@ public static class CliApplication
             await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "HelpShown", help }) : help);
             return 0;
         }
-        if (args.FirstOrDefault() is "validate" or "explain")
+        if (args.FirstOrDefault() is "validate" or "explain" or "lint")
             return await ValidationCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "inspect")
             return await InspectCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);

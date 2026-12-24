@@ -9,7 +9,7 @@
 [AGENTS.md](AGENTS.md) を参照する。独立調査には
 [$playtest-bug-hunt](.agents/skills/playtest-bug-hunt/SKILL.md) を使う。
 
-C#/.NET 10 のゲーム外 Playtest 基盤。五つのプロジェクトで文書検証、ゲームの起動・接続、シナリオ実行と結果保存を扱う。
+C#/.NET 10 のゲーム外 Playtest 基盤。六つのプロジェクトで文書検証、静的解析、ゲームの起動・接続、シナリオ実行と結果保存を扱う。
 
 [Scenario の表示情報と Checkpoint](docs/scenario-checkpoints.md) では、宝箱を任意の順に回収する例で、レビュー用の説明、Planner に渡す目的、合否条件の書き分けを紹介する。
 Explore と Replay では、開始時の所持、実行中の取得・再取得、観測の欠損を録画なしで確認できる。実行コマンドに `--json` を付けると、各項目の結果が `details.checkpoints` に残る。
@@ -75,6 +75,15 @@ gua-playtest validate --allow-root ./playtest ./playtest/scenario.json
 gua-playtest validate --json --allow-root ./playtest --project ./playtest/playtest.json
 ```
 
+[カタログ照合と lint](docs/scenario-analysis.md) は個別に選べる。リポジトリの購入例で公開 ID・型を照合し、条件の矛盾や重複を調べるには次を実行する。
+
+```powershell
+gua-playtest validate --allow-root ./fixtures/authoring --catalog ./fixtures/authoring/shop.definitions.json --build-id sample-shop ./fixtures/authoring/shop.scenario.yaml
+gua-playtest lint --allow-root ./fixtures/authoring --fail-on-warning ./fixtures/authoring/shop.scenario.yaml
+```
+
+照合で定義不足や旧ビルドを検出すると、未確認の理由を返して終了 2 になる。`lint` は既定で読み取り専用。`--fix` は差分を確認した後、操作の許可リストの重複を安全に取り除ける場合だけ使える。Goal は編集しない。
+
 ゲームを起動せず、[エディター補完と位置付き診断](docs/authoring.md)を試せる。書き出した `playtest.code-workspace` を VS Code で開くと、JSON と YAML の例で必須項目や列挙値を確認できる。YAML には Red Hat の YAML 拡張を使う。
 
 ```powershell
@@ -95,7 +104,7 @@ dotnet run --project src/Gua.Playtest.Cli -- explain InvalidChoice
 
 [Windows観測専用Run](docs/observation-runtime.md) の `observe-run` は、明示した配布EXEのhashとlistener所有権を確認し、既存Scenario判定・Gua Trace・所有cleanupへ接続する。入力やLLMを使わず、Explore／Replayの操作能力や全ゲーム受入を証明しない。
 
-依存: `Core ← Runner / GuaIntegration / Planners.Codex ← Cli`。Core に engine/Codex package はない。Runner は `IStaticValidator`、clock/observation/planner/host の抽象窓口を使う。具体 Gua schema/native 連携は GuaIntegration。Codex module は #13 未実装を例外で明示し、認証や Codex 本体を同梱しない。Fake は tests にのみ存在する。
+依存関係は `Core ← Analysis / Runner / GuaIntegration / Planners.Codex ← Cli`。Analysis は Core だけを参照し、CLI に同梱する。Core に engine/Codex package はない。Runner は `IStaticValidator`、clock/observation/planner/host の抽象窓口を使う。具体 Gua schema/native 連携は GuaIntegration。Codex module は #13 未実装を例外で明示し、認証や Codex 本体を同梱しない。Fake は tests にのみ存在する。
 
 Codex の [protocol converter](docs/codex-protocol.md) と CLI adapter は、相関済み完了応答・異常処理・送信前 redaction を扱う。実 provider の起動・認証・OS 隔離は OPEN-09 の確認まで利用不可で、Replay に Codex を要求しない。
 

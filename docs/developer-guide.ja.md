@@ -50,7 +50,7 @@ Explore は次の操作を提案しながら進め、Replay は固定された R
 | 提案の採用と再確認 | [PlannerGate.Begin / Adopt](../src/Gua.Playtest.Runner/Planning/PlannerGate.cs)、[PlannerTurn.AwaitAsync](../src/Gua.Playtest.Runner/Planning/PlannerTurn.cs) | [PlannerGateTests](../tests/Gua.Playtest.Foundation.Tests/PlannerGateTests.cs) |
 | 保存と読み戻し | [RunArtifactStore](../src/Gua.Playtest.Runner/Persistence/RunArtifactStore.cs)、[RunArtifactReader](../src/Gua.Playtest.Runner/Persistence/RunArtifactReader.cs) | [ArtifactTests](../tests/Gua.Playtest.Foundation.Tests/ArtifactTests.cs) |
 
-Core はファイル形式、純粋比較、抽象窓口を持ち、nativeを読み込みません。Runner は条件の履歴、予算、判定、許可、後処理を組み合わせます。GuaIntegration が Gua の具体APIを扱い、Cli が利用入口を組み立てます。Planners.Codex は Planner 実装を置く境界です。依存関係は [check-boundaries.ps1](../scripts/check-boundaries.ps1)で検査します。
+Core はファイル形式、純粋比較、抽象窓口を持ち、nativeを読み込みません。[Analysis](scenario-analysis.md) は Core だけに依存し、検証済みの文書を解析します。Runner は条件の履歴、予算、判定、許可、後処理を組み合わせます。GuaIntegration が Gua の具体APIを扱い、Cli が利用入口を組み立てます。Planners.Codex は Planner 実装を置く境界です。依存関係は [check-boundaries.ps1](../scripts/check-boundaries.ps1)で検査します。
 
 ## ローカルで最初に確認する
 

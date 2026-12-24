@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Gua.Playtest.Analysis/Gua.Playtest.Analysis.csproj" />
     <Project Path="src/Gua.Playtest.Cli/Gua.Playtest.Cli.csproj" />
     <Project Path="src/Gua.Playtest.Core/Gua.Playtest.Core.csproj" />
     <Project Path="src/Gua.Playtest.GuaIntegration/Gua.Playtest.GuaIntegration.csproj" />

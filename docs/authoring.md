@@ -32,7 +32,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 `playtest.json` は UTF-8 JSON（64 KiB 以内）です。`files` はこのファイルを基準にした相対パスを 1〜256 件列挙します。`.` や `..` を正規化したパス文字列の重複は拒否します。対象を増やしたら一覧にも追加します。自動探索やワイルドカード展開はありません。設定・各対象・固定参照はすべてコマンドで指定した `--allow-root` の下に限ります。設定から許可範囲を追加できません。
 
-成功は `ProjectValid`、対象ゼロは `NoValidationTargets`、設定不正は `InvalidProject`、対象が一つでも不正なら `ProjectInvalid` です。失敗は終了 2、中断は 4 です。`details.count` と `failed` は対象数と失敗数、`results[].index` は一覧の添字（0 始まり）です。`--json --diagnostics` では各結果の `details` に単一文書と同じ診断が入ります。一括検証は各文書の静的検証で、カタログとの照合や実行時の権限判定は行いません。
+成功は `ProjectValid`、対象ゼロは `NoValidationTargets`、設定不正は `InvalidProject`、対象が一つでも不正なら `ProjectInvalid` です。失敗は終了 2、中断は 4 です。`details.count` と `failed` は対象数と失敗数、`results[].index` は一覧の添字（0 始まり）です。`--json --diagnostics` では各結果の `details` に単一文書と同じ診断が入ります。既定では各文書を静的に検証します。[`--catalog` での公開定義との照合と独立した lint](scenario-analysis.md)もオフラインで実行できます。実行時の権限は判定しません。
 
 ## inspect
 
@@ -95,6 +95,8 @@ gua-playtest explain InvalidChoice
 再実行は同じ内容のファイルを維持し、不足分を作ります。書き出すファイルのどれかが編集済みなら `SchemaOutputConflict` で停止します。CLI 更新時は別のディレクトリに書き出して差分を確認できます。リンクを経由する場所、UNC、Windows デバイス名前空間は出力先に使えません。中断やディスクエラー時には作成済みのファイルが残ることがあります。
 
 ## 診断をプログラムから読む
+
+この節は通常の `validate` の出力です。`--catalog` と `lint` では [位置に加えて照合範囲や修正差分](scenario-analysis.md) も返します。
 
 ```powershell
 gua-playtest validate --json --diagnostics --allow-root ./playtest ./playtest/examples/typo.scenario.json
