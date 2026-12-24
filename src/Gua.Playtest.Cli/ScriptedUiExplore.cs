@@ -275,12 +275,17 @@ internal sealed partial class ScriptedUiExplore : IExploreResynchronizingFeed, I
     private sealed class Script(JsonObject[] decisions, bool legacyObjectiveOnly) : IPlanner<PlannerInputDocument, PlannerReply>
     {
         private int proposed;
+        private string? clickRequest;
         public ValueTask<PlannerReply> DecideAsync(PlannerInputDocument input, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             // Consume the proposal once even on rejection. Exhaustion never loops the script.
             var index = Interlocked.Increment(ref proposed) - 1;
-            var claimed = legacyObjectiveOnly && input.Feedback.LastOrDefault()?["code"]?.GetValue<string>() == "Confirmed";
+            if (legacyObjectiveOnly && index == 0) clickRequest = input.DecisionRequestId;
+            // A finish report can itself be confirmed. Only the one actual
+            // click's confirmation can end the objective-only script.
+            var claimed = clickRequest is not null && input.Feedback.Any(item =>
+                item["relatedDecisionRequestId"]?.GetValue<string>() == clickRequest && item["code"]?.GetValue<string>() == "Confirmed");
             var next = index < decisions.Length ? (JsonObject)decisions[index].DeepClone() :
                 new JsonObject { ["kind"] = "finish", ["report"] = claimed ? "goalClaimed" : "cannotProceed" };
             return ValueTask.FromResult(new PlannerReply(PlannerReplyStatus.Completed, Encoding.UTF8.GetBytes(

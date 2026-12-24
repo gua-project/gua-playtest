@@ -8,7 +8,9 @@ describes the single-click Recording command.
 a built-in deterministic script. The script proposes one explicit UI click
 and never retries it. Later requests report `cannotProceed`, except that a
 confirmed successful click in an objective-only Scenario allows a scripted
-`goalClaimed` report. The existing finite decision and recovery budgets still
+`goalClaimed` report. Only confirmation for that click's decision request
+qualifies. Confirming a later `cannotProceed` report cannot replace it.
+The existing finite decision and recovery budgets still
 apply. RunSession and RunMonitor retain sole authority to evaluate the Goal.
 This lane needs no Codex, model credentials, external script or paid API.
 
@@ -96,6 +98,9 @@ owner remains alive until completion/cleanup and is distinct from read scopes.
 An initial satisfied Goal sends no proposal or click. Zero action/decision
 budget cannot create dispatch authority. A confirmed click alone is not Goal
 success. An objective-only `goalClaimed` finish is Unverified (exit 5).
+When the target is unavailable and recovery is exhausted without a click,
+the same status and exit code carry `Budget / RecoveryExhausted`. Check the
+reason and origin as well as the exit code.
 An unmet success condition, cannotProceed, interruption, capability rejection and
 uncertain completion keep their existing finite Runner reasons. With no progress
 definitions, progress is unknown; UI revision changes are not invented progress.
