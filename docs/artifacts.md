@@ -42,7 +42,9 @@ The host-owned `PlannerDecisionReference` maps `DecisionRequestId` to `DecisionR
 
 同じ `completion.json` の任意の `goalVerified` は、成功条件がある場合に Runner が確定した成立確認の有無です。
 後続操作の失敗などにより、成立を確認済みでも主結果が Failed になる場合があります。旧記録や成功条件がない場合は未記録です。表示側は値を推定しません。
-値の型が不正な場合や、Passed と未確認、Unverified と確認記録、SuccessUnconfirmed または GoalImpossible と確認済みが併記されている場合は Goal の確認記録だけを照合失敗にします。`report --json` では `goalUnreadable` が真で `goalVerified` は null です。独立に読めた主結果や達成一覧は引き続き表示します。
+値の型が不正な場合や、Passed と未確認、Unverified と確認記録、SuccessUnconfirmed または GoalImpossible と確認済みが併記されている場合は Goal の確認記録だけを照合失敗にします。実行時の定義に成功条件がないと確認できるのに確認記録がある場合も同様です。秘匿で条件の有無が不明な場合は、条件なしと断定しません。`report --json` では `goalUnreadable` が真で `goalVerified` は null です。独立に読めた主結果や達成一覧は引き続き表示します。
+
+版 1 の各到達では初期成立を含めて `actionReferenceIncomplete` が必須です。`previousActionNumber` が null のとき、フラグが真なら操作参照は不明、偽なら直前の操作はありません。フラグ自体が欠けた履歴は読み取り不可です。
 
 ID と観測参照は保存前に秘密処理します。参照の欠落は明記し、秘匿した ID で映像を同期したり QA に共有したりしません。保存には既存のファイル・Run 合計・項目数・文字数の上限を適用し、完了記録と最終結果のための容量を先に確認します。ファイル衝突時も上書きしません。失敗しても主結果は維持し、必須後処理未達の Passed は終了 11 です。最終結果自体が保存できなければ未確定のままです。
 

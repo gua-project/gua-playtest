@@ -51,12 +51,19 @@ internal static class LocalReport
         token.ThrowIfCancellationRequested();
         if (json) return await CommandOutput.WriteAsync(output, diagnostics, true, "CommandSucceeded", "SavedRunRead", 0, data);
         var run = review.Run;
-        await output.WriteLineAsync($"{run.Review?.ScenarioName ?? run.ScenarioId}  {run.RunId}");
+        await output.WriteLineAsync($"{run.Review?.ScenarioName ?? run.ScenarioId ?? "シナリオ不明"}  {run.RunId}");
         var verified = review.GoalUnreadable ? "確認記録の照合失敗" :
             review.GoalVerified switch { true => "成立を確認", false => "成立未確認", null => "確認記録なし" };
         await output.WriteLineAsync($"{run.Review?.GoalName ?? "Goal"}［{verified}］");
         if (run.Review?.GoalDescription is { } description) await output.WriteLineAsync(description);
-        await output.WriteLineAsync($"Run  {run.State}  {run.Result?.Reason}");
+        if (run.Result is { } result)
+        {
+            if (run.State == "RunUnreadable") await output.WriteLineAsync($"Run 情報  {run.State}");
+            await output.WriteLineAsync($"Run  {result.Status}  {result.Reason}");
+            if (!result.PostProcessing.Complete)
+                await output.WriteLineAsync($"必須後処理が未完了です。{string.Join(", ", result.PostProcessing.Reasons)}");
+        }
+        else await output.WriteLineAsync($"Run  {run.State}");
         await output.WriteLineAsync($"達成一覧  {review.CheckpointState}    映像  {review.Video.State}");
         var scenes = review.Video.Scenes?.ToDictionary(s => (s.CheckpointId, s.Occurrence));
         for (int i = 0; i < review.Checkpoints.Length; i++)

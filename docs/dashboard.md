@@ -4,7 +4,7 @@
 
 1. 配布した ZIP を展開するか、.NET Tool をインストールします。ZIP の場合は以下の `gua-playtest` を展開先の `Gua.Playtest.Cli` に読み替えてください。Web のビルド、ゲーム、AI、Cloud は不要です。
 2. [登録一覧の例](../fixtures/contracts/registry.json)に合わせて手元の `registry.json` に対象を登録します。各 `scenarios[]` に `scenarioId`、`definitionVersion`、レジストリからの相対パス `file.path`、元ファイルの SHA-256（小文字）を `file.sha256` として設定します。PowerShell なら `(Get-FileHash ./scenario.json).Hash.ToLowerInvariant()` で計算できます。未実行も含めて登録してください。例の `artifactRoots` は `["."]` です。実際に一覧へ加える保存先はコマンドで指定します。
-3. 直下に Run ID ごとのディレクトリがある保存先を指定し、標準エラー出力に表示されたループバック URL をブラウザで開きます。空の保存先でも登録シナリオを確認できます。
+3. 直下に Run ID ごとのディレクトリがある専用の保存先を指定し、標準エラー出力に表示されたループバック URL をブラウザで開きます。空の保存先でも登録シナリオを確認できます。登録ファイル用のフォルダーなどは保存先の外に置いてください。直下に Run 情報を読めないフォルダーがあると、最新結果と未実行の判定を保留します。
 
 ```powershell
 gua-playtest dashboard --registry ./registry.json --artifact-root ./runs --allow-root . --port 9000
@@ -84,7 +84,10 @@ does not invalidate a known target.
 The CLI composition owner resolves its explicit inputs and calls
 `DashboardApplication.RunAsync(DashboardIndex, port, readyCallback, token)`.
 `DashboardIndex` takes the registry path, artifact roots, caller allowed roots
-and `DashboardLimits`. It indexes immediate Run directories only. Defaults bound
+and `DashboardLimits`. It indexes immediate Run directories only. Gua's reserved
+`.gua-pending-` directories with a 32-hex-digit GUID suffix count toward the
+entry limit but are never opened as Runs, even if a failed Trace leaves them
+in place. All other immediate directories remain Run candidates. Defaults bound
 the index to 1000 Runs, 10000 examined filesystem entries, 16 roots, 1 MiB per opened file and 32 MiB total index
 read bytes. The CLI accepts `--max-file-bytes` from 256 to 16777216.
 Detail reads have a fresh bounded budget. They do not consume the remaining

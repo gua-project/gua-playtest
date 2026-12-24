@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Execution;
@@ -49,6 +50,13 @@ internal sealed record CheckpointArchive(int SchemaVersion, string RunId, RunIde
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, AllowDuplicateProperties = false,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, MaxDepth = 16,
         RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true,
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver().WithAddedModifier(info =>
+        {
+            // This init-only property is outside the required constructor parameters.
+            // In v1 its absence cannot be interpreted as "no previous action".
+            if (info.Type == typeof(CheckpointReach))
+                info.Properties.Single(p => p.Name == "actionReferenceIncomplete").IsRequired = true;
+        }),
         IgnoreReadOnlyProperties = true, Converters = { new EnumName<CheckpointStatus>(), new EnumName<EvaluationCode>() }
     };
 

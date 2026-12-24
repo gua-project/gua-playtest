@@ -61,6 +61,7 @@ replay --allow-root <existing-directory> --plan <file> --environment <file>
 
 `report --run` では Run 自体のディレクトリを指定します。端末に判定と達成一覧を出し、`--json` なら `SavedRunRead` の `details` に `run`、`goalVerified`、`checkpointState`、`checkpoints` と `video` を返します。
 目標の成立を確認した Run でも、後続操作で失敗する場合があります。最終結果は `run.result` を参照します。
+端末には独立に読めた主結果と理由を表示し、必須後処理が未完了ならその理由も併記します。`run.json` を読み取れない場合は `RunUnreadable` と、読み取れた `result.json` の内容を分けて表示します。
 各項目は保存時の `order`（1 始まり）、`name`、`description` と [実行時と同形式の evidence](scenario-checkpoints.md) を持ちます。
 `--output` は指定 Run 外かつ許可範囲内の既存ディレクトリへ新しい `.html` を 1 つ書きます。入力はファイルごとに最大 16 MiB、単体 HTML は最大 48 MiB です。
 録画がある場合は映像を埋め込みます。共通 Trace Viewer は別に開きます。

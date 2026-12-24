@@ -17,14 +17,14 @@ public sealed partial class DashboardIndex
         CheckpointLabel[]? Labels, ReviewReceipt Receipt, string? BuildSha256);
     private readonly record struct ReviewReceipt(JsonElement? Checkpoints, bool? GoalVerified, bool GoalUnreadable)
     {
-        internal static ReviewReceipt Read(JsonElement completion, ResultDocument? result)
+        internal static ReviewReceipt Read(JsonElement completion, ResultDocument? result, bool goalWithoutSuccessCondition)
         {
             JsonElement? points = completion.TryGetProperty("checkpoints", out var saved) ? saved.Clone() : null;
             if (!completion.TryGetProperty("goalVerified", out var flag) || flag.ValueKind == JsonValueKind.Null)
                 return new(points, null, false);
             // Only flag contradictions. A later failure or cancellation may
             // win arbitration after the machine has confirmed the Goal.
-            if (flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            if (goalWithoutSuccessCondition || flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 return new(points, null, true);
             var confirmed = flag.GetBoolean();
             var inconsistent = result?.Status switch

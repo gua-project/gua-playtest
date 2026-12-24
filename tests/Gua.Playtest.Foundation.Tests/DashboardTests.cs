@@ -207,6 +207,67 @@ public sealed class DashboardTests : IDisposable
     }
 
     [Fact]
+    public async Task GuaStagingDoesNotObscureAnIncompleteResultButCountsAgainstEnumerationLimits()
+    {
+        var staging = Directory.CreateDirectory(Path.Combine(Artifacts, ".gua-pending-" + Guid.NewGuid().ToString("N")));
+        var marker = Path.Combine(staging.FullName, "trace");
+        File.WriteAllText(marker, "blocked");
+        var bounded = await Index(new(MaxEntries: 1)).ReadAsync();
+        Assert.True(bounded.Truncated);
+        Assert.Empty(bounded.Runs);
+        var store = Save(incomplete: true);
+        var index = Index(new(MaxRuns: 1));
+        var snapshot = await index.ReadAsync();
+        Assert.False(snapshot.Truncated);
+        Assert.Empty(snapshot.Warnings);
+        Assert.Equal(store.RunId, Assert.Single(snapshot.Runs).RunId);
+        Assert.Equal(["PassedPostProcessingIncomplete", "Unrun"],
+            DashboardIndex.Select(snapshot, "buildA", EnvironmentHash).Select(x => x.State));
+        Assert.Equal("blocked", File.ReadAllText(marker));
+
+        File.Delete(Path.Combine(store.DirectoryPath, "run.json"));
+        var lost = await index.ReadAsync();
+        Assert.Equal(["RunMetadataUnreadable"], lost.Warnings);
+        Assert.All(DashboardIndex.Select(lost, "buildA", EnvironmentHash), x => Assert.Equal("IndexIncomplete", x.State));
+    }
+
+    [Theory]
+    [InlineData(".gua-pending-")]
+    [InlineData(".gua-pending-0000000000000000000000000000000x")]
+    [InlineData("gua-pending-00000000000000000000000000000000")]
+    public async Task OnlyTheReservedGuaStagingNameIsExcluded(string name)
+    {
+        Directory.CreateDirectory(Path.Combine(Artifacts, name));
+        var snapshot = await Index().ReadAsync();
+        Assert.Equal(["RunMetadataUnreadable"], snapshot.Warnings);
+        Assert.Equal("RunUnreadable", Assert.Single(snapshot.Runs).State);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AGoalWithoutASuccessConditionCannotHaveAVerificationFlag(bool verified)
+    {
+        var store = Save(ResultStatus.Failed);
+        var path = Path.Combine(store.DirectoryPath, "completion.json");
+        var index = Index();
+        RunReview Detail(DashboardSnapshot snapshot) =>
+            index.ReadReview(Assert.Single(snapshot.Runs).Key, false, default);
+        var original = Detail(await index.ReadAsync());
+        Assert.Null(original.GoalVerified);
+        Assert.False(original.GoalUnreadable);
+        var receipt = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(path))!;
+        receipt["goalVerified"] = verified;
+        File.WriteAllText(path, receipt.ToJsonString());
+        var invalid = Detail(await index.ReadAsync());
+        Assert.Null(invalid.GoalVerified);
+        Assert.True(invalid.GoalUnreadable);
+        Assert.Equal(ResultStatus.Failed, invalid.Run.Result!.Status);
+        Assert.Equal("ActionFailed", invalid.Run.Result.Reason);
+        Assert.Equal("NotExecuted", invalid.Run.Details[0].State);
+    }
+
+    [Fact]
     public async Task UnreadableMetadataBlocksLatestAndUnrunUntilRefreshEvenWithAnIndependentResult()
     {
         Save();

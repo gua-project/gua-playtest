@@ -120,6 +120,9 @@ public sealed partial class DashboardIndex
                     token.ThrowIfCancellationRequested();
                     examined++;
                     var directory = entries.Current;
+                    // Gua may keep an unfinished native Trace next to its Run. Count
+                    // the entry, but never open the private staging tree as a Run.
+                    if (IsGuaStaging(Path.GetFileName(directory))) continue;
                     if ((File.GetAttributes(directory) & FileAttributes.Directory) == 0) continue;
                     if (runs.Count == limits.MaxRuns || remaining <= 0) { truncated = true; break; }
                     runs.Add(await ReadRunAsync(directory, RunKey(directory), token));
@@ -133,6 +136,14 @@ public sealed partial class DashboardIndex
         warnings.AddRange(metadataWarnings);
         return new("Ready", scenarios, runs, warnings, truncated || remaining < 0);
     }
+
+    private static bool IsGuaStaging(string name)
+    {
+        const string prefix = ".gua-pending-";
+        return name.Length == prefix.Length + 32 && name.StartsWith(prefix, StringComparison.Ordinal) &&
+            Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _);
+    }
+
     public static IReadOnlyList<DashboardSelection> Select(DashboardSnapshot snapshot, string buildId, string environmentSha256)
         => snapshot.Scenarios.Select(s =>
         {
@@ -185,6 +196,7 @@ public sealed partial class DashboardIndex
         var runId = Path.GetFileName(directory);
         RunIdentity? identity = null; string? scenarioId = null; DateTimeOffset? started = null;
         ScenarioReview? review = null;
+        var goalWithoutSuccessCondition = false;
         CheckpointLabel[]? labels = null;
         string? scenarioCopyHash = null;
         string? buildSha256 = null;
@@ -254,6 +266,10 @@ public sealed partial class DashboardIndex
                         // Review the hash-checked, sanitized Run copy, never today's registry or the Planner objective.
                         if (identity is not null && includeDetails && copy.TryGetProperty("goal", out var goal))
                         {
+                            // The redactor masks a sensitive value with null and a secret
+                            // property name with "". Neither establishes absence.
+                            goalWithoutSuccessCondition = goal.ValueKind == JsonValueKind.Object &&
+                                !goal.TryGetProperty("success", out _) && !goal.TryGetProperty("", out _);
                             review = ScenarioReview.Create(Text(copy, "name"), Text(copy, "description"),
                                 Text(goal, "name"), Text(goal, "description"));
                             try { labels = CheckpointLabel.Read(copy); }
@@ -274,8 +290,12 @@ public sealed partial class DashboardIndex
                 CheckValidationAuthority(validation, token);
                 identity = wire.Identity; started = wire.StartedAt;
                 if (includeDetails)
-                    review = validation.Files.Values.First(file => file.Sha256 == wire.Scenario.Sha256)
-                        .CopyJson().Deserialize<ScenarioDocument>(Json)!.GetReview();
+                {
+                    var scenario = validation.Files.Values.First(file => file.Sha256 == wire.Scenario.Sha256)
+                        .CopyJson().Deserialize<ScenarioDocument>(Json)!;
+                    goalWithoutSuccessCondition = scenario.Goal.Success is null;
+                    review = scenario.GetReview();
+                }
             }
             else throw new InvalidDataException();
         }
@@ -310,7 +330,8 @@ public sealed partial class DashboardIndex
         catch (OperationCanceledException) { throw; }
         catch (Exception e) when (ReadFailure(e)) { state = e is FileNotFoundException ? "Unsettled" : "ResultUnreadable"; }
         ReviewReceipt reviewReceipt = default;
-        var details = includeDetails ? ReadDetails(directory, key, runId, result, token, out _, out reviewReceipt) : [];
+        var details = includeDetails ? ReadDetails(directory, key, runId, result, token,
+            out _, out reviewReceipt, goalWithoutSuccessCondition) : [];
         if (metadataState == "RunUnreadable") { identity = null; scenarioId = null; state = "RunUnreadable"; }
         var displayedRunId = result?.RunId ?? (metadataState == "Ready" ? runId : "Unknown-" + key);
         var entry = new DashboardRun(key, displayedRunId, identity?.ScenarioId ?? scenarioId, identity?.DefinitionVersion, identity?.ScenarioSha256,
@@ -321,7 +342,7 @@ public sealed partial class DashboardIndex
     }
 
     private IReadOnlyList<DashboardDetail> ReadDetails(string directory, string key, string runId, ResultDocument? result, CancellationToken token,
-        out ArtifactFileReference? recording, out ReviewReceipt reviewReceipt)
+        out ArtifactFileReference? recording, out ReviewReceipt reviewReceipt, bool goalWithoutSuccessCondition = false)
     {
         recording = null;
         reviewReceipt = default;
@@ -403,7 +424,7 @@ public sealed partial class DashboardIndex
                     details.Add(new(receipt.Kind.ToString(), e is FileNotFoundException or DirectoryNotFoundException ? "Missing" : "Unreadable"));
                 }
             }
-            reviewReceipt = ReviewReceipt.Read(completion, result);
+            reviewReceipt = ReviewReceipt.Read(completion, result, goalWithoutSuccessCondition);
             return details;
         }
         catch (Exception e) when (ReadFailure(e))

@@ -246,6 +246,8 @@ public sealed partial class CheckpointReportTests : IDisposable
     [InlineData("missing-reach")]
     [InlineData("different-action")]
     [InlineData("different-action-incomplete")]
+    [InlineData("missing-action-flag")]
+    [InlineData("missing-initial-action-flag")]
     [InlineData("truncated-single-reach")]
     [InlineData("adjacent-reach")]
     [InlineData("unknown-between")]
@@ -351,6 +353,8 @@ public sealed partial class CheckpointReportTests : IDisposable
                 c["lastConfirmedAt"] = JsonValue.Create(Ms(0));
                 break;
             case "initial-action-missing": b["initial"]!["actionReferenceIncomplete"] = true; break;
+            case "missing-action-flag": Assert.True(c["reaches"]![0]!.AsObject().Remove("actionReferenceIncomplete")); break;
+            case "missing-initial-action-flag": Assert.True(b["initial"]!.AsObject().Remove("actionReferenceIncomplete")); break;
             case "initial-confirmation":
                 b["initial"]!["usesConfirmationTime"] = true;
                 pointFile["checkpoints"]![3]!["losses"]![0]!["usesConfirmationTime"] = true;
@@ -498,6 +502,30 @@ public sealed partial class CheckpointReportTests : IDisposable
         var review = await Review(Save(evidence));
         Assert.Equal("Saved", review.CheckpointState);
         Assert.True(review.Checkpoints[0].Evidence.Reaches[1].ActionReferenceIncomplete);
+    }
+
+    [Fact]
+    public async Task PlainReportRetainsTheIndependentResultAndPostProcessingWhenRunMetadataIsUnreadable()
+    {
+        var store = Save(collision: true, fail: true);
+        File.WriteAllText(Path.Combine(store.DirectoryPath, "run.json"), "{}");
+        var (exit, text) = await Report(false, "--allow-root", root, "--run", store.DirectoryPath);
+        Assert.Equal(0, exit);
+        Assert.Contains("RunUnreadable", text);
+        Assert.Contains("Passed  GoalSatisfied", text);
+        Assert.Contains("必須後処理が未完了", text);
+        Assert.Contains("ArtifactFailed", text);
+    }
+
+    [Theory]
+    [InlineData("success")]
+    [InlineData("goal")]
+    public async Task ARedactedSuccessConditionDoesNotContradictTheRecordedConfirmation(string field)
+    {
+        var review = await Review(Save(sensitive: [field]));
+        Assert.True(review.GoalVerified);
+        Assert.False(review.GoalUnreadable);
+        Assert.Equal("Saved", review.CheckpointState);
     }
 
     [Fact]
