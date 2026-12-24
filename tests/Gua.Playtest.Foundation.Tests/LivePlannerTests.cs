@@ -1,0 +1,370 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Threading.Channels;
+using Gua.Playtest.Core.Contracts;
+using Gua.Playtest.Planners.Live;
+using Xunit;
+
+namespace Gua.Playtest.Foundation.Tests;
+
+[Collection("Preparation owner timing")]
+public sealed partial class LivePlannerTests
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(5);
+    private static LiveInput Input(int n = 1) =>
+        new("test-run", $"request-{n}", $"obs-{n}", "Choose STAR.", ["left", "right"], 4 - n, 3 - n, 20000);
+    private static readonly byte[] Image = [1, 2, 3];
+
+    private sealed class Peer : ILiveConnection
+    {
+        private readonly Channel<JsonElement> incoming = Channel.CreateUnbounded<JsonElement>();
+        private readonly Channel<bool> requests = Channel.CreateUnbounded<bool>();
+        public readonly ConcurrentQueue<JsonElement> Sent = [];
+        public readonly ConcurrentQueue<string> Sequence = [];
+        public readonly TaskCompletionSource Released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly CancellationTokenSource Lost = new();
+        public CancellationToken Disconnected => Lost.Token;
+        public string Stage => "Test";
+        public bool Connected { get; private set; }
+        public int Opens, Shows, Releases;
+        public bool FailedClose, FailedRelease, StalledVideo;
+        public JsonElement Configuration;
+        public bool? Closed;
+        public Action? BeforeShow;
+        public Task OpenAsync(object session, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Configuration = JsonSerializer.SerializeToElement(session);
+            Opens++;
+            Connected = true;
+            return Task.CompletedTask;
+        }
+        public Task<MediaSample> ShowAsync(byte[] png, CancellationToken token)
+        {
+            BeforeShow?.Invoke();
+            token.ThrowIfCancellationRequested();
+            Sequence.Enqueue("media");
+            Shows++;
+            return Task.FromResult(new MediaSample(StalledVideo ? 0 : 2 * Shows, 111 * Shows, "data:image/jpeg;base64,/9j/view"));
+        }
+
+        public Task SendAsync(object command, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var value = JsonSerializer.SerializeToElement(command);
+            Sent.Enqueue(value);
+            var type = value.Text("type")!;
+            Sequence.Enqueue(type == "response.item.create" ? value.GetProperty("item").Text("type")! : type);
+            if (type == "response.create") requests.Writer.TryWrite(true);
+            if (type == "session.close")
+            {
+                if (FailedClose) throw new IOException("Private failure data");
+                Push(new { type = "session.closed", usage = new { seconds = 30 } });
+            }
+            return Task.CompletedTask;
+        }
+        public async Task<JsonElement> ReceiveAsync(CancellationToken token) => await incoming.Reader.ReadAsync(token);
+        public ValueTask StopVideoAsync(CancellationToken token)
+        {
+            Sequence.Enqueue("stop");
+            return ValueTask.CompletedTask;
+        }
+        public Task<bool> ReleaseAsync(bool closed)
+        {
+            Closed = closed;
+            Connected = false;
+            Releases++;
+            Sequence.Enqueue("release");
+            Released.TrySetResult();
+            return Task.FromResult(!FailedRelease);
+        }
+        public void Push(object item) => incoming.Writer.TryWrite(JsonSerializer.SerializeToElement(item));
+        public void Drop() { Connected = false; incoming.Writer.TryComplete(new IOException("Private failure data")); }
+        public async Task RequestedAsync() => await requests.Reader.ReadAsync().AsTask().WaitAsync(Bound);
+        public void Event(object data, string owner = "delegation") =>
+            Push(new { type = "response.event", delegation_id = owner, @event = data });
+        public void Created(int n = 1) => Event(new { type = "response.created", response = new { id = $"response-{n}" } });
+        public static string Arguments(int n) => JsonSerializer.Serialize(new
+        {
+            runId = Input().RunId, decisionRequestId = Input(n).DecisionRequestId,
+            basedOnObservationId = Input(n).BasedOnObservationId, targetId = n == 3 ? "right" : "left"
+        });
+        public void Call(int n = 1, string? args = null, string owner = "delegation", string? callId = null,
+            string name = "propose_click", string status = "completed") => Event(new
+        {
+            type = "response.output_item.done",
+            item = new { type = "function_call", name, status, call_id = callId ?? $"call-{n}", arguments = args ?? Arguments(n) }
+        }, owner);
+        public void Completed(int n = 1, string status = "completed", object[]? output = null) => Event(new
+        {
+            type = "response.completed",
+            response = new
+            {
+                id = $"response-{n}", status, output = output ?? [],
+                usage = new { input_tokens = 200, input_tokens_details = new { cached_tokens = 100 }, output_tokens = 30 }
+            }
+        });
+        public void Propose(int n = 1) { Created(n); Call(n); Completed(n); }
+        public JsonElement[] Items(string kind) => Sent.Where(e => e.Text("type") == "response.item.create")
+            .Select(e => e.GetProperty("item")).Where(e => e.Text("type") == kind).ToArray();
+        public string[] Results => Items("function_call_output").Select(item =>
+            JsonElement.Parse(item.Text("output")!).Text("status")!).ToArray();
+    }
+
+    [Fact]
+    public async Task Each_request_gets_one_correlated_decision_and_one_host_result_even_when_the_image_repeats()
+    {
+        var peer = new Peer();
+        var planner = new LivePlanner(peer);
+        for (var n = 1; n <= 3; ++n)
+        {
+            var request = Input(n);
+            var deciding = planner.DecideAsync(request, Image, default);
+            await peer.RequestedAsync();
+            Assert.Equal(n - 1, peer.Results.Length);
+            Assert.False(planner.MayDispatch(request.DecisionRequestId));
+            peer.Push(new { type = "session.usage.updated", usage = new { seconds = 9 } });
+            if (n == 1) peer.Push(new { type = "session.delegation.created", delegation = new { id = "delegation", target = "responses" } });
+            peer.Created(n);
+            peer.Event(new { type = "response.function_call_arguments.delta", delta = "untrusted" });
+            peer.Call(n);
+            Assert.False(deciding.IsCompleted);
+            peer.Completed(n);
+            var reply = await deciding.WaitAsync(Bound);
+            Assert.Equal(LiveStatus.Completed, reply.Status);
+            var parsed = PlannerExchange.Validate(reply.Decision!, "plannerDecision");
+            Assert.True(parsed.IsValid);
+            var proposal = Assert.IsType<PlannerDecisionDocument>(parsed.Document);
+            Assert.Equal(request.RunId, proposal.RunId);
+            Assert.Equal(request.DecisionRequestId, proposal.DecisionRequestId);
+            Assert.Equal(request.BasedOnObservationId, proposal.BasedOnObservationId);
+            Assert.Equal(n == 3 ? "right" : "left", proposal.Decision["action"]!["selector"]!["id"]!["value"]!.GetValue<string>());
+            Assert.True(planner.MayDispatch(request.DecisionRequestId));
+            Assert.False(planner.BeginDispatch("different"));
+            Assert.True(planner.BeginDispatch(request.DecisionRequestId));
+            Assert.False(planner.BeginDispatch(request.DecisionRequestId));
+            planner.RecordResult(request.DecisionRequestId, n == 3 ? LiveResult.Failed : LiveResult.Succeeded);
+            planner.RecordResult(request.DecisionRequestId, LiveResult.Failed);
+            Assert.False(planner.MayDispatch(request.DecisionRequestId));
+        }
+        var closing = planner.BeginClose();
+        Assert.Same(closing, planner.BeginClose());
+        Assert.True(await closing.WaitAsync(Bound));
+        Assert.True(peer.Closed);
+        Assert.Equal(1, peer.Opens);
+        Assert.Equal(1, peer.Releases);
+        Assert.Equal(3, peer.Shows);
+        Assert.Equal(["Succeeded", "Succeeded", "Failed"], peer.Results);
+        Assert.Equal(["call-1", "call-2", "call-3"], peer.Items("function_call_output").Select(item => item.Text("call_id")));
+        Assert.Equal(["media", "session.instructions.append", "message", "response.create",
+            "media", "function_call_output", "session.instructions.append", "message", "response.create",
+            "media", "function_call_output", "session.instructions.append", "message", "response.create",
+            "stop", "function_call_output", "session.close", "release"], peer.Sequence);
+        Assert.Equal(3, planner.Summary.OutputsSent);
+        Assert.Equal(new LiveUsage(30, true, .035m), planner.Summary.Live);
+        Assert.Equal(new BackendUsage(3, 600, 300, 90, .0006525m), planner.Summary.Responses);
+        Assert.Contains(Input().Objective, peer.Configuration.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("request-1", peer.Configuration.GetRawText(), StringComparison.Ordinal);
+        Assert.All(peer.Sent.Where(x => x.Text("type") == "session.instructions.append"),
+            msg => Assert.DoesNotContain("request-", msg.GetRawText(), StringComparison.Ordinal));
+        var messages = peer.Items("message");
+        for (var i = 0; i < 3; i++)
+        {
+            var content = messages[i].GetProperty("content");
+            Assert.Equal($"request-{i + 1}", JsonElement.Parse(content[0].Text("text")!).Text("decisionRequestId"));
+            Assert.Equal("input_image", content[1].Text("type"));
+        }
+        Assert.Equal(LiveStatus.Cancelled, (await planner.DecideAsync(Input(), Image, default)).Status);
+    }
+
+    [Theory]
+    [InlineData("mismatched-run")]
+    [InlineData("wrong-request")]
+    [InlineData("old-view")]
+    [InlineData("outside-targets")]
+    [InlineData("duplicate-field")]
+    [InlineData("extra-control")]
+    [InlineData("partial")]
+    [InlineData("unknown-tool")]
+    [InlineData("unfinished-item")]
+    [InlineData("two-calls")]
+    [InlineData("no-call")]
+    [InlineData("wrong-delegation")]
+    [InlineData("wrong-response")]
+    [InlineData("incomplete")]
+    [InlineData("mixed-output")]
+    [InlineData("second-delegation")]
+    public async Task Invalid_or_ambiguous_response_stops_before_dispatch(string kind)
+    {
+        var peer = new Peer();
+        var planner = new LivePlanner(peer);
+        var request = planner.DecideAsync(Input(), Image, default);
+        await peer.RequestedAsync();
+        peer.Created();
+        var args = Peer.Arguments(1);
+        switch (kind)
+        {
+            case "mismatched-run": peer.Call(args: args.Replace("test-run", "other")); break;
+            case "wrong-request": peer.Call(args: args.Replace("request-1", "request-99")); break;
+            case "old-view": peer.Call(args: args.Replace("obs-1", "obs-0")); break;
+            case "outside-targets": peer.Call(args: args.Replace("left", "setup")); break;
+            case "duplicate-field": peer.Call(args: args.Replace("{", "{\"targetId\":\"right\",")); break;
+            case "extra-control": peer.Call(args: args.Replace("{", "{\"shell\":\"cmd\",")); break;
+            case "partial": peer.Call(args: args[..^3]); break;
+            case "unknown-tool": peer.Call(name: "click"); break;
+            case "unfinished-item": peer.Call(status: "in_progress"); break;
+            case "two-calls": peer.Call(); peer.Call(callId: "also"); break;
+            case "no-call": break;
+            case "wrong-delegation": peer.Call(owner: "autonomous"); break;
+            case "wrong-response": peer.Call(); peer.Completed(2); break;
+            case "incomplete": peer.Call(); peer.Completed(status: "incomplete"); break;
+            case "mixed-output": peer.Call(); peer.Completed(output: [new { type = "message" }]); break;
+            case "second-delegation":
+                peer.Push(new { type = "session.delegation.created", delegation = new { id = "another", target = "responses" } });
+                break;
+            default: throw new InvalidOperationException();
+        }
+        peer.Completed();
+        var rejected = await request.WaitAsync(Bound);
+        Assert.Equal(LiveStatus.OutputInvalid, rejected.Status);
+        Assert.Null(rejected.Decision);
+        Assert.False(planner.BeginDispatch(Input().DecisionRequestId));
+        Assert.True(await planner.BeginClose().WaitAsync(Bound));
+        Assert.True(peer.Closed);
+        Assert.Empty(peer.Results);
+        Assert.Null(planner.Summary.Responses.EstimatedUsd);
+    }
+
+    [Theory]
+    [InlineData("lost-media", LiveStatus.ConnectionFailure)]
+    [InlineData("lost-sideband", LiveStatus.ConnectionFailure)]
+    [InlineData("closed", LiveStatus.ConnectionFailure)]
+    [InlineData("timeout", LiveStatus.Cancelled)]
+    [InlineData("manual", LiveStatus.Cancelled)]
+    [InlineData("quota", LiveStatus.UsageLimit)]
+    [InlineData("service-error", LiveStatus.ConnectionFailure)]
+    public async Task Interruptions_discard_late_output_and_release_once(string kind, LiveStatus expected)
+    {
+        var peer = new Peer();
+        var planner = new LivePlanner(peer);
+        using var timeout = new CancellationTokenSource();
+        var pending = planner.DecideAsync(Input(), Image, timeout.Token);
+        await peer.RequestedAsync();
+        switch (kind)
+        {
+            case "lost-media": peer.Lost.Cancel(); break;
+            case "lost-sideband": peer.Drop(); break;
+            case "closed": peer.Push(new { type = "session.closed" }); break;
+            case "timeout": timeout.Cancel(); break;
+            case "manual": _ = planner.BeginClose(); break;
+            default: peer.Push(new { type = "error", error = new
+                { code = kind == "quota" ? "insufficient_quota" : "untrusted", message = "Private failure data" } }); break;
+        }
+        var reply = await pending.WaitAsync(Bound);
+        Assert.Equal(expected, reply.Status);
+        Assert.Null(reply.Decision);
+        peer.Propose();
+        Assert.True(await planner.BeginClose().WaitAsync(Bound));
+        Assert.False(planner.BeginDispatch("request-1"));
+        Assert.NotEqual(LiveStatus.Completed, (await planner.DecideAsync(Input(2), Image, default)).Status);
+        Assert.Equal(1, peer.Opens);
+        Assert.Equal(1, peer.Releases);
+        Assert.Empty(peer.Results);
+        Assert.Null(planner.Summary.Responses.EstimatedUsd);
+        Assert.DoesNotContain("Private failure data", JsonSerializer.Serialize(planner.Summary));
+    }
+
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("spontaneous")]
+    [InlineData("disconnected")]
+    public async Task Losing_ownership_after_a_proposal_revokes_dispatch(string reason)
+    {
+        var peer = new Peer();
+        var planner = new LivePlanner(peer);
+        var first = planner.DecideAsync(Input(), Image, default);
+        await peer.RequestedAsync();
+        peer.Propose();
+        Assert.Equal(LiveStatus.Completed, (await first.WaitAsync(Bound)).Status);
+        Assert.True(planner.MayDispatch("request-1"));
+        if (reason == "duplicate") peer.Completed();
+        else if (reason == "spontaneous") peer.Created(2);
+        else peer.Lost.Cancel();
+        await peer.Released.Task.WaitAsync(Bound);
+        Assert.False(planner.BeginDispatch("request-1"));
+        Assert.Equal(["NotSent"], peer.Results);
+        Assert.Equal(1, peer.Shows);
+    }
+
+    [Theory]
+    [InlineData("duplicate-request")]
+    [InlineData("duplicate-response")]
+    [InlineData("duplicate-call")]
+    [InlineData("old-decision")]
+    [InlineData("different-run")]
+    [InlineData("unconfirmed")]
+    public async Task No_retry_rebinds_an_old_call_or_repeats_an_unconfirmed_action(string cause)
+    {
+        var peer = new Peer();
+        var planner = new LivePlanner(peer);
+        var first = planner.DecideAsync(Input(), Image, default);
+        await peer.RequestedAsync();
+        peer.Propose();
+        Assert.Equal(LiveStatus.Completed, (await first.WaitAsync(Bound)).Status);
+        Assert.True(planner.BeginDispatch("request-1"));
+        if (cause != "unconfirmed") planner.RecordResult("request-1", LiveResult.Succeeded);
+        var second = planner.DecideAsync(cause switch
+        {
+            "duplicate-request" => Input(),
+            "different-run" => Input(2) with { RunId = "unrelated" },
+            _ => Input(2)
+        }, Image, default);
+        if (cause is "duplicate-response" or "duplicate-call" or "old-decision")
+        {
+            await peer.RequestedAsync();
+            peer.Created(cause == "duplicate-response" ? 1 : 2);
+            peer.Call(2, cause == "old-decision" ? Peer.Arguments(1) : null, callId: cause == "duplicate-call" ? "call-1" : "call-2");
+            peer.Completed(2);
+        }
+        Assert.Equal(LiveStatus.OutputInvalid, (await second.WaitAsync(Bound)).Status);
+        Assert.False(planner.BeginDispatch("request-2"));
+        Assert.True(await planner.BeginClose().WaitAsync(Bound));
+        Assert.Equal(cause == "unconfirmed" ? "Unconfirmed" : "Succeeded", Assert.Single(peer.Results));
+    }
+
+    [Fact]
+    public async Task Cannot_start_delegation_until_egress_is_confirmed_and_missing_usage_is_unknown()
+    {
+        var peer = new Peer { StalledVideo = true, FailedClose = true, FailedRelease = true };
+        var planner = new LivePlanner(peer);
+        var reply = await planner.DecideAsync(Input(), Image, default).WaitAsync(Bound);
+        Assert.Equal(LiveStatus.ConnectionFailure, reply.Status);
+        Assert.False(await planner.BeginClose().WaitAsync(Bound));
+        Assert.False(peer.Closed);
+        Assert.DoesNotContain("response.create", peer.Sequence);
+        Assert.False(planner.Summary.SessionClosed);
+        Assert.False(planner.Summary.ReleaseConfirmed);
+        Assert.Null(planner.Summary.Live.EstimatedUsd);
+        Assert.Null(planner.Summary.Responses.EstimatedUsd);
+    }
+
+    [Fact]
+    public async Task Initiating_a_second_turn_or_cancelling_during_capture_never_produces_a_second_request()
+    {
+        var peer = new Peer();
+        using var stop = new CancellationTokenSource();
+        peer.BeforeShow = stop.Cancel;
+        var planner = new LivePlanner(peer);
+        Assert.Equal(LiveStatus.Cancelled, (await planner.DecideAsync(Input(), Image, stop.Token).WaitAsync(Bound)).Status);
+        Assert.True(await planner.BeginClose().WaitAsync(Bound));
+        Assert.DoesNotContain("response.create", peer.Sequence);
+        var another = new Peer();
+        var running = new LivePlanner(another);
+        var pending = running.DecideAsync(Input(), Image, default);
+        await another.RequestedAsync();
+        Assert.Equal(LiveStatus.Cancelled, (await running.DecideAsync(Input(2), Image, default)).Status);
+        Assert.True(await running.BeginClose().WaitAsync(Bound));
+        Assert.Equal(LiveStatus.Cancelled, (await pending.WaitAsync(Bound)).Status);
+        Assert.Equal(1, another.Shows);
+    }
+}

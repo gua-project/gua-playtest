@@ -5,7 +5,8 @@ $expected = @{
     'Runner' = @('Core')
     'GuaIntegration' = @('Core')
     'Planners.Codex' = @('Core')
-    'Cli' = @('Runner', 'GuaIntegration', 'Planners.Codex')
+    'Planners.Live' = @('Core')
+    'Cli' = @('Runner', 'GuaIntegration', 'Planners.Codex', 'Planners.Live')
 }
 foreach ($name in $expected.Keys) {
     $file = Join-Path $root "src/Gua.Playtest.$name/Gua.Playtest.$name.csproj"
@@ -49,9 +50,9 @@ foreach ($name in $expected.Keys) {
     }
     if ($project.SelectNodes('//Reference|//Compile[@Include]|//Import').Count) { throw "External source/import boundary: $name" }
 }
-if (@(Get-ChildItem (Join-Path $root 'src') -Recurse -Filter *.csproj).Count -ne 5) { throw 'Expected five product projects' }
+if (@(Get-ChildItem (Join-Path $root 'src') -Recurse -Filter *.csproj).Count -ne $expected.Count) { throw 'Unexpected product project count' }
 $coreFiles = Get-ChildItem (Join-Path $root 'src/Gua.Playtest.Core') -Recurse -Filter *.cs | Where-Object { $_.FullName -notmatch '[\\/]obj[\\/]' }
-if ($coreFiles | Select-String -Pattern 'using Gua\.(Core|Runtime|Testing)|Codex|DllImport|Process\.') {
+if ($coreFiles | Select-String -Pattern 'using Gua\.(Core|Runtime|Testing)|Codex|Planners\.Live|DllImport|Process\.') {
     throw 'Core has an engine/planner dependency'
 }
 [xml]$traceConsumer = Get-Content -Raw -LiteralPath (Join-Path $root 'tests/Gua.Trace.Smoke/Gua.Trace.Smoke.csproj')
@@ -61,4 +62,4 @@ if ($tracePackages.Count -ne 1 -or $tracePackages[0].Include -ne 'Gua.Testing' -
     $traceConsumer.SelectNodes('//ProjectReference|//Reference|//Compile[@Include]|//Import').Count) {
     throw 'Gua-only Trace consumer must use only the pinned public SDK'
 }
-Write-Output 'Five-project dependency boundary and Gua-only Trace consumer passed'
+Write-Output 'Six-project dependency boundary and Gua-only Trace consumer passed'

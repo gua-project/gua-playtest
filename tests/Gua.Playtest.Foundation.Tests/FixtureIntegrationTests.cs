@@ -153,7 +153,7 @@ public sealed partial class FixtureIntegrationTests
             limits[name] = pinned[name]!.GetValue<int>();
         environment["permissions"]!["actionIds"] = new JsonArray("click");
         var check = JsonNode.Parse(File.ReadAllBytes(scenario))!["goal"]!["success"]!["read"]!.DeepClone();
-        environment["permissions"]!["reads"] = new JsonArray([check, .. ScriptedUiExplore.PublicReads("purchase")]);
+        environment["permissions"]!["reads"] = new JsonArray([check, .. PlayerUiExplore.PublicReads("purchase")]);
         if (run.Id == "load-shop") environment["fixture"] = new JsonObject { ["fixtureId"] = "shop-checkpoint" };
         environment["trace"]!["savePolicy"] = "always";
         environment["trace"]!["captureMode"] = "streaming";

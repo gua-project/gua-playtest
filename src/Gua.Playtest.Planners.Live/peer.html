@@ -1,0 +1,107 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Gua Playtest media peer</title>
+<script>
+"use strict";
+// A private, short-lived media adapter. No API credential or tool protocol here.
+// The only video source is the authenticated Runner's Player viewport.
+const socket = new WebSocket("ws://" + location.host + "/peer", location.hash.slice(1));
+history.replaceState(null, "", "/");
+const peer = new RTCPeerConnection();
+const events = peer.createDataChannel("oai-events");
+const audio = new AudioContext();
+const silent = audio.createMediaStreamDestination();
+const zero = audio.createConstantSource();
+zero.offset.value = 0;
+zero.connect(silent);
+zero.start();
+peer.addTrack(silent.stream.getAudioTracks()[0], silent.stream);
+const video = peer.addTransceiver("video", { direction: "sendonly" });
+const canvas = document.createElement("canvas");
+const draw = canvas.getContext("2d", { alpha: false });
+let track, timer, closed = false;
+
+function stopVideo() {
+    clearInterval(timer);
+    track?.stop();
+    track = undefined;
+}
+function close() {
+    if (closed) return;
+    closed = true;
+    stopVideo();
+    silent.stream.getTracks().forEach(t => t.stop());
+    audio.close();
+    peer.close();
+    socket.close();
+    window.close();
+}
+socket.onclose = socket.onerror = events.onclose = events.onerror = close;
+peer.onconnectionstatechange = () => {
+    if (["failed", "disconnected", "closed"].includes(peer.connectionState)) close();
+};
+events.onmessage = ({data}) => {
+    const event = JSON.parse(data);
+    if (event.type === "session.started") socket.send("started");
+    if (event.type === "session.closed" || event.type === "error") close();
+};
+socket.onopen = async () => {
+    try {
+        await audio.resume();
+        const codecs = RTCRtpSender.getCapabilities("video").codecs.filter(c => c.mimeType.toLowerCase() === "video/h264");
+        if (!codecs.length) throw Error();
+        video.setCodecPreferences(codecs);
+        await peer.setLocalDescription(await peer.createOffer());
+        for (let n = 0; n < 100 && peer.iceGatheringState !== "complete"; ++n)
+            await new Promise(resolve => setTimeout(resolve, 20));
+        socket.send(peer.localDescription.sdp);
+    } catch { close(); }
+};
+async function sent() {
+    const stats = await video.sender.getStats();
+    let frames = 0, bytes = 0;
+    for (const s of stats.values()) {
+        if (s.type === "outbound-rtp" && s.kind === "video") {
+            frames += s.framesEncoded || 0;
+            bytes += s.bytesSent || 0;
+        }
+    }
+    return { frames, bytes };
+}
+socket.onmessage = async ({data}) => {
+    try {
+        if (typeof data === "string") {
+            if (data === "stop") { stopVideo(); return; }
+            await peer.setRemoteDescription({ type: "answer", sdp: data });
+            return;
+        }
+        stopVideo();
+        const image = await createImageBitmap(data);
+        if (closed || image.width > 1920 || image.height > 1080) throw Error();
+        canvas.width = image.width;
+        canvas.height = image.height;
+        draw.drawImage(image, 0, 0);
+        image.close();
+        // Never forward the original PNG container or its metadata to the backend.
+        const jpeg = canvas.toDataURL("image/jpeg", 0.85);
+        const baseline = await sent();
+        track = canvas.captureStream(0).getVideoTracks()[0];
+        await video.sender.replaceTrack(track);
+        const refresh = () => {
+            draw.drawImage(canvas, 0, 0);
+            track.requestFrame();
+        };
+        refresh();
+        timer = setInterval(refresh, 250);
+        for (let n = 0; n < 80; ++n) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+            const now = await sent();
+            if (now.frames >= baseline.frames + 2 && now.bytes > baseline.bytes) {
+                socket.send(JSON.stringify({ ...now, jpeg }));
+                return;
+            }
+        }
+        throw Error();
+    } catch { close(); }
+};
+</script>

@@ -1,0 +1,125 @@
+{
+  "kind": "scenario",
+  "schemaVersion": 1,
+  "scenarioId": "live.star",
+  "definitionVersion": "v1",
+  "name": "星を3回選ぶ",
+  "goal": {
+    "objective": "Click STAR three times. It stays on the same side for two clicks, then swaps sides. Choose left or right from the current game image, one click per request.",
+    "success": {
+      "kind": "assertion",
+      "read": {
+        "target": {
+          "source": "ui",
+          "selector": {
+            "id": {
+              "value": "score"
+            }
+          }
+        },
+        "region": "standard",
+        "field": "text",
+        "valueType": {
+          "type": "string"
+        }
+      },
+      "quantifier": "one",
+      "operator": "equals",
+      "expected": {
+        "type": "string",
+        "value": "3"
+      }
+    }
+  },
+  "constraints": {
+    "maxActions": 6,
+    "maxDurationMilliseconds": 45000,
+    "allowedActionIds": [
+      "click"
+    ]
+  },
+  "setup": {
+    "kind": "assertion",
+    "read": {
+      "target": {
+        "source": "ui",
+        "selector": {
+          "id": {
+            "value": "score"
+          }
+        }
+      },
+      "region": "standard",
+      "field": "text",
+      "valueType": {
+        "type": "string"
+      }
+    },
+    "quantifier": "one",
+    "operator": "equals",
+    "expected": {
+      "type": "string",
+      "value": "0"
+    }
+  },
+  "checkpoints": [
+    {
+      "id": "count-1",
+      "name": "1 回目の正解",
+      "useForStagnation": true,
+      "condition": {
+        "kind": "assertion",
+        "read": {
+          "target": {
+            "source": "ui",
+            "selector": {
+              "id": {
+                "value": "score"
+              }
+            }
+          },
+          "region": "standard",
+          "field": "text",
+          "valueType": {
+            "type": "string"
+          }
+        },
+        "quantifier": "one",
+        "operator": "equals",
+        "expected": {
+          "type": "string",
+          "value": "1"
+        }
+      }
+    },
+    {
+      "id": "count-2",
+      "name": "2 回目の正解",
+      "useForStagnation": true,
+      "condition": {
+        "kind": "assertion",
+        "read": {
+          "target": {
+            "source": "ui",
+            "selector": {
+              "id": {
+                "value": "score"
+              }
+            }
+          },
+          "region": "standard",
+          "field": "text",
+          "valueType": {
+            "type": "string"
+          }
+        },
+        "quantifier": "one",
+        "operator": "equals",
+        "expected": {
+          "type": "string",
+          "value": "2"
+        }
+      }
+    }
+  ]
+}
