@@ -28,7 +28,7 @@ internal static class LocalReport
                 result = JsonSerializer.SerializeToElement(run.Result, Json),
                 details = run.Details.Select(d => new { d.Kind, d.State, report = dashboard ? d.Report : null })
             },
-            detail.GoalVerified, detail.CheckpointState,
+            detail.GoalVerified, detail.GoalUnreadable, detail.CheckpointState,
             checkpoints = detail.Checkpoints.Select((point, i) => new
             {
                 order = i + 1, point.Label.Name, point.Label.Description,
@@ -52,7 +52,8 @@ internal static class LocalReport
         if (json) return await CommandOutput.WriteAsync(output, diagnostics, true, "CommandSucceeded", "SavedRunRead", 0, data);
         var run = review.Run;
         await output.WriteLineAsync($"{run.Review?.ScenarioName ?? run.ScenarioId}  {run.RunId}");
-        var verified = review.GoalVerified switch { true => "成立を確認", false => "成立未確認", null => "確認記録なし" };
+        var verified = review.GoalUnreadable ? "確認記録の照合失敗" :
+            review.GoalVerified switch { true => "成立を確認", false => "成立未確認", null => "確認記録なし" };
         await output.WriteLineAsync($"{run.Review?.GoalName ?? "Goal"}［{verified}］");
         if (run.Review?.GoalDescription is { } description) await output.WriteLineAsync(description);
         await output.WriteLineAsync($"Run  {run.State}  {run.Result?.Reason}");

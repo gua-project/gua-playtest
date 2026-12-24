@@ -44,7 +44,7 @@ export function syntheticRun(runs, sample, dest) {
     primary.result.exitCode = fail ? 1 : 0;
     primary.result.cause.reason = reason;
     primary.result.message = 'Synthetic browser test';
-    completion.goalVerified = !fail;
+    completion.goalVerified = !fail && status !== 'goal-mismatch';
     result.postProcessing = {complete:!incomplete,reasons:incomplete ? ['ArtifactFailed'] : []};
     completion.postProcessing = incomplete ? [{reason:'ArtifactFailed'}] : [];
     write(file('primary'),{...primary,runId});

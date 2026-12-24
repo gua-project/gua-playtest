@@ -251,6 +251,18 @@ try {
   await page.goto(pathToFileURL(videoReport).href);
   await seek('synthetic-standalone');
   await checkHiddenId();
+  synthetic.change('goal-mismatch');
+  await page.goto(url);
+  await row('sample.start').waitFor();
+  await page.selectOption('#build',success.build);
+  await checkLatest('Passed');
+  await row('sample.start').locator('.view').click();
+  await page.getByText('最終目標 · 確認記録の照合失敗').waitFor();
+  assert.match(await page.locator('.goal').innerText(),/Passed.*GoalSatisfied/);
+  assert.equal(await point.count(),3);
+  await page.click('#back');
+  synthetic.change('Failed');
+  await checkLatest('Failed');
   // Keep the latest Failed document valid, but too large for the default index.
   appendFileSync(join(synthetic.folder,'run.json'),' '.repeat(1024*1024));
   await page.goto(url);
@@ -264,7 +276,7 @@ try {
   assert.deepEqual(inventory(runs),before);
   assert.deepEqual(errors,[]);
   const evidence = {browser:browser.version(),cliSha256:digest(cli),runs:oracle,checkedFiles:Object.keys(before).length,
-    reportSha256:digest(html),readOnly:true,errors,synthetic:{...video,states:['Unsettled','exit11','Failed','Missing','IndexIncomplete']}};
+    reportSha256:digest(html),readOnly:true,errors,synthetic:{...video,states:['Unsettled','exit11','Failed','Missing','GoalUnreadable','IndexIncomplete']}};
   writeFileSync(join(out,'browser.json'),JSON.stringify(evidence,null,2));
   console.log('Browser checks passed',out);
 } finally {

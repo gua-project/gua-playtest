@@ -43,11 +43,16 @@ Runner statuses are displayed without rescoring. `Unrun` means no matching Run
 in a complete index; `Unsettled` means a Run has no final result. Invalid or
 inaccessible results are `ResultUnreadable`. Unreadable Run metadata is
 `RunUnreadable`, with its independently readable saved result retained in detail.
+An unreadable Run header can hide a newer Run. The index reports
+`RunMetadataUnreadable` and withholds the latest and unrun claims until a
+successful refresh. A readable legacy header lacking an identity remains
+unknown and cannot supply a match.
 `PassedPostProcessingIncomplete` shows Passed and incomplete mandatory
 postprocessing together. It corresponds to exit 11 rather than normal completion.
 The latest Run uses its saved start timestamp, never a later cleanup completion
 time or a filesystem modification date. Equal start timestamps and multiple Runs with unknown ordering show
-`LatestUnknown`; earlier Passed results cannot hide later failures.
+`LatestUnknown`. Both `LatestUnknown` and `IndexIncomplete` leave `Latest` empty.
+Earlier Passed results cannot hide later failures.
 
 Trace and Recording show independent receipt states: `NotExecuted`,
 `OmittedOnSuccess`, `CaptureFailed`, `SaveFailed`, `Saved`, `Missing` or

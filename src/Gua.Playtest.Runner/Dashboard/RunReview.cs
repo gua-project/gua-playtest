@@ -8,14 +8,36 @@ namespace Gua.Playtest.Runner.Dashboard;
 
 internal sealed record ReviewedCheckpoint(CheckpointLabel Label, CheckpointResult Evidence);
 internal sealed record RunReview(DashboardRun Run, string CheckpointState, ReviewedCheckpoint[] Checkpoints,
-    VideoReview Video, bool? GoalVerified = null);
+    VideoReview Video, bool? GoalVerified = null, bool GoalUnreadable = false);
 
 public sealed partial class DashboardIndex
 {
     // The list, Cloud summary and Plan reader never materialize this private evidence.
     private sealed record ReviewSource(string Directory, DashboardRun Run, RunIdentity? Identity, string? CopyHash,
         CheckpointLabel[]? Labels, ReviewReceipt Receipt, string? BuildSha256);
-    private readonly record struct ReviewReceipt(JsonElement? Checkpoints, bool? GoalVerified);
+    private readonly record struct ReviewReceipt(JsonElement? Checkpoints, bool? GoalVerified, bool GoalUnreadable)
+    {
+        internal static ReviewReceipt Read(JsonElement completion, ResultDocument? result)
+        {
+            JsonElement? points = completion.TryGetProperty("checkpoints", out var saved) ? saved.Clone() : null;
+            if (!completion.TryGetProperty("goalVerified", out var flag) || flag.ValueKind == JsonValueKind.Null)
+                return new(points, null, false);
+            // Only flag contradictions. A later failure or cancellation may
+            // win arbitration after the machine has confirmed the Goal.
+            if (flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return new(points, null, true);
+            var confirmed = flag.GetBoolean();
+            var inconsistent = result?.Status switch
+            {
+                ResultStatus.Passed => !confirmed,
+                ResultStatus.Unverified => true,
+                ResultStatus.Failed => confirmed && result.Reason is
+                    nameof(RunReason.SuccessUnconfirmed) or nameof(RunReason.GoalImpossible),
+                _ => false
+            };
+            return inconsistent ? new(points, null, true) : new(points, confirmed, false);
+        }
+    }
     private Dictionary<string, ReviewSource> reviews = new(StringComparer.Ordinal);
 
     internal static async ValueTask<RunReview> ReadStoredReviewAsync(string directory, string[] allowedRoots,
@@ -45,7 +67,7 @@ public sealed partial class DashboardIndex
         var (state, points) = reader.ReadCheckpoints(source, token);
         var video = readVideo ? reader.ReadVideo(source, points, includeVideo, token) : new VideoReview("NotRequested");
         token.ThrowIfCancellationRequested();
-        return new(source.Run, state, points, video, source.Receipt.GoalVerified);
+        return new(source.Run, state, points, video, source.Receipt.GoalVerified, source.Receipt.GoalUnreadable);
     }
 
     private (string State, ReviewedCheckpoint[] Items) ReadCheckpoints(ReviewSource source, CancellationToken token)

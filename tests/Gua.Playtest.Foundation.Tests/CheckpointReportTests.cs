@@ -381,14 +381,7 @@ public sealed partial class CheckpointReportTests : IDisposable
         {
             var text = pointFile.ToJsonString();
             if (problem == "duplicate-field") text = text.Insert(1, "\"schemaVersion\":1,");
-            var bytes = Encoding.UTF8.GetBytes(text);
-            File.WriteAllBytes(path, bytes);
-            // Recompute the receipt to isolate structural and cross-Run validation from hashing.
-            var completion = Path.Combine(store.DirectoryPath, "completion.json");
-            var json = JsonNode.Parse(await File.ReadAllBytesAsync(completion))!;
-            json["checkpoints"]!["bytes"] = bytes.Length;
-            json["checkpoints"]!["sha256"] = Hash(bytes);
-            File.WriteAllText(completion, json.ToJsonString());
+            ReplaceArchive(store, text);
         }
         var review = await Review(store);
         Assert.Equal(problem == "missing" ? "Missing" : "Unreadable", review.CheckpointState);
@@ -399,6 +392,53 @@ public sealed partial class CheckpointReportTests : IDisposable
             "--approve-sharing", store.RunId, "--reviewed-for-secrets", "--qa-checkpoint", "A");
         Assert.Equal(2, qa.Exit);
         Assert.DoesNotContain("playtestProgress", qa.Text);
+    }
+
+    // Recompute the receipt to isolate structural and cross-Run validation from hashing.
+    private static void ReplaceArchive(RunArtifactStore store, string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        File.WriteAllBytes(Path.Combine(store.DirectoryPath, "checkpoints.json"), bytes);
+        var completion = Path.Combine(store.DirectoryPath, "completion.json");
+        var json = JsonNode.Parse(File.ReadAllBytes(completion))!;
+        json["checkpoints"]!["bytes"] = bytes.Length;
+        json["checkpoints"]!["sha256"] = Hash(bytes);
+        File.WriteAllText(completion, json.ToJsonString());
+    }
+
+    [Theory]
+    [InlineData(false, 40, 290, false)]
+    [InlineData(false, 40, 40, false)]
+    [InlineData(true, 40, 120, false)]
+    [InlineData(false, 213, 290, true)]
+    [InlineData(true, 40, 211, true)]
+    [InlineData(false, 260, 290, true)]
+    public async Task TruncationOnlyOmitsReachesAtOrAfterTheLastRetainedReach(bool keepFirst, int first, int last, bool valid)
+    {
+        var evidence = Evidence();
+        var retained = keepFirst ? 31 : 32;
+        evidence[0] = evidence[0] with
+        {
+            Reaches = Enumerable.Range(0, retained).Select(i => new CheckpointReach(Ms(151 + 2*i), Ms(151 + 2*i),
+                false, 6 + 2*i, 1, ["a"], false)).ToArray(),
+            FirstConfirmedAt = Ms(151), LastConfirmedAt = Ms(149 + 2*retained), ReachCount = retained
+        };
+        var store = Save(evidence);
+        var archive = JsonNode.Parse(File.ReadAllBytes(Path.Combine(store.DirectoryPath, "checkpoints.json")))!;
+        var c = archive["checkpoints"]![2]!;
+        if (!keepFirst) c["reaches"] = new JsonArray();
+        c["firstConfirmedAt"] = JsonValue.Create(Ms(first));
+        c["lastConfirmedAt"] = JsonValue.Create(Ms(last));
+        c["reachCount"] = first == last ? 1 : 2;
+        ReplaceArchive(store, archive.ToJsonString());
+        var detail = await Review(store);
+        Assert.Equal("Passed", detail.Run.State);
+        Assert.Equal(valid ? "Saved" : "Unreadable", detail.CheckpointState);
+        var qa = await Report(true, "--allow-root", root, "--run", store.DirectoryPath,
+            "--approve-sharing", store.RunId, "--reviewed-for-secrets", "--qa-checkpoint", "C");
+        Assert.Equal(valid ? 0 : 2, qa.Exit);
+        if (valid) Assert.Contains("\"historyOmitted\":true", qa.Text);
+        else Assert.DoesNotContain("playtestProgress", qa.Text);
     }
 
     [Fact]
@@ -458,6 +498,42 @@ public sealed partial class CheckpointReportTests : IDisposable
         var review = await Review(Save(evidence));
         Assert.Equal("Saved", review.CheckpointState);
         Assert.True(review.Checkpoints[0].Evidence.Reaches[1].ActionReferenceIncomplete);
+    }
+
+    [Fact]
+    public async Task InconsistentGoalEvidenceDoesNotHideTheResultOrOtherDetails()
+    {
+        var store = Save();
+        var completionPath = Path.Combine(store.DirectoryPath, "completion.json");
+        var resultPath = Path.Combine(store.DirectoryPath, "result.json");
+        var completion = JsonNode.Parse(File.ReadAllBytes(completionPath))!;
+        var result = JsonNode.Parse(File.ReadAllBytes(resultPath))!;
+        string[] args = ["--allow-root", root, "--run", store.DirectoryPath];
+        async Task Check(string status, string reason, JsonNode? verified, string expected, bool invalid = false)
+        {
+            completion["goalVerified"] = verified;
+            result["status"] = status;
+            result["reason"] = reason;
+            if (status != "Passed") completion["artifacts"]![0]!["state"] = "NotExecuted";
+            File.WriteAllText(completionPath, completion.ToJsonString());
+            File.WriteAllText(resultPath, result.ToJsonString());
+            var text = await Report(false, args);
+            Assert.Equal(0, text.Exit);
+            Assert.Contains($"村に帰還［{expected}］", text.Text);
+            Assert.Contains($"Run  {status}  {reason}", text.Text);
+            var json = JsonNode.Parse((await Report(true, args)).Text)!["details"]!;
+            Assert.Equal("Saved", json["checkpointState"]!.GetValue<string>());
+            Assert.Equal(invalid, json["goalUnreadable"]!.GetValue<bool>());
+            if (invalid || verified is null) Assert.Null(json["goalVerified"]);
+            else Assert.Equal(verified.GetValue<bool>(), json["goalVerified"]!.GetValue<bool>());
+        }
+        await Check("Passed", "GoalSatisfied", false, "確認記録の照合失敗", true);
+        await Check("Passed", "GoalSatisfied", "True", "確認記録の照合失敗", true);
+        await Check("Passed", "GoalSatisfied", null, "確認記録なし");
+        await Check("Unverified", "ExplorationFinished", true, "確認記録の照合失敗", true);
+        await Check("Failed", "SuccessUnconfirmed", true, "確認記録の照合失敗", true);
+        await Check("Failed", "ActionFailed", true, "成立を確認");
+        await Check("Failed", "ActionFailed", false, "成立未確認");
     }
 
     [Fact]

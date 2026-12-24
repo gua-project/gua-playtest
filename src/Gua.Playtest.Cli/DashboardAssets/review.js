@@ -65,7 +65,8 @@ function renderReview(container, detail, embeddedVideo) {
   section.append(el('p', (run.scenarioId || 'ID 不明') + '  ·  ' + (run.definitionVersion || '版不明') +
     '  ·  ' + date(run.startedAt), 'sub'));
   const goal = el('div', undefined, 'goal');
-  const verified = detail.goalVerified === true ? '成立を確認' : detail.goalVerified === false ? '成立未確認' : '確認記録なし';
+  const verified = detail.goalUnreadable ? '確認記録の照合失敗' :
+    detail.goalVerified === true ? '成立を確認' : detail.goalVerified === false ? '成立未確認' : '確認記録なし';
   goal.append(el('small', '最終目標 · ' + verified), el('h3', review?.goalName || '最終目標'));
   if (review?.goalDescription) goal.append(el('p', review.goalDescription, 'description'));
   // The Runner's result is authoritative, including failures unrelated to the Goal.

@@ -207,13 +207,55 @@ public sealed class DashboardTests : IDisposable
     }
 
     [Fact]
+    public async Task UnreadableMetadataBlocksLatestAndUnrunUntilRefreshEvenWithAnIndependentResult()
+    {
+        Save();
+        var latest = Save(ResultStatus.Failed, day: 2);
+        var path = Path.Combine(latest.DirectoryPath, "run.json");
+        var original = File.ReadAllBytes(path);
+        var index = Index();
+        async Task Unavailable()
+        {
+            var partial = await index.ReadAsync();
+            var saved = Assert.Single(partial.Runs, r => r.RunId == latest.RunId);
+            Assert.Equal("RunUnreadable", saved.State);
+            Assert.Equal(ResultStatus.Failed, saved.Result!.Status);
+            Assert.All(DashboardIndex.Select(partial, "buildA", EnvironmentHash), item =>
+            {
+                Assert.Equal("IndexIncomplete", item.State);
+                Assert.Null(item.Latest);
+            });
+            Assert.Contains("RunMetadataUnreadable", partial.Warnings);
+        }
+        // Windows denies sharing at open. The native Unix regular-file reader
+        // does not share this advisory lock. Missing and broken cases run everywhere.
+        if (OperatingSystem.IsWindows())
+        {
+            using var locked = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            await Unavailable();
+        }
+        File.WriteAllText(path, "{}");
+        await Unavailable();
+        File.Delete(path);
+        await Unavailable();
+        File.WriteAllBytes(path, original);
+        var complete = await index.ReadAsync();
+        Assert.Empty(complete.Warnings);
+        var rows = DashboardIndex.Select(complete, "buildA", EnvironmentHash);
+        Assert.Equal(["Failed", "Unrun"], rows.Select(x => x.State));
+        Assert.Equal(latest.RunId, rows[0].Latest!.RunId);
+    }
+
+    [Fact]
     public async Task Unknown_start_does_not_hide_ordering_uncertainty()
     {
         var store = Save(); Save(ResultStatus.Failed, 2);
         var file = Path.Combine(store.DirectoryPath, "run.json");
         var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(file))!.AsObject(); json.Remove("startedAt");
         File.WriteAllText(file, json.ToJsonString());
-        Assert.Equal("LatestUnknown", DashboardIndex.Select(await Index().ReadAsync(), "buildA", EnvironmentHash)[0].State);
+        var latest = DashboardIndex.Select(await Index().ReadAsync(), "buildA", EnvironmentHash)[0];
+        Assert.Equal("LatestUnknown", latest.State);
+        Assert.Null(latest.Latest);
     }
     [Fact]
     public async Task Explicit_filesystem_root_authorizes_existing_descendants()

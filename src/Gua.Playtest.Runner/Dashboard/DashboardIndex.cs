@@ -42,7 +42,7 @@ public sealed partial class DashboardIndex
     private readonly HashSet<string> validationRoots = new(StringComparer.Ordinal);
     private Dictionary<string, (string Directory, ArtifactFileReference File, FileIdentity Identity, ArtifactFileReference[] Files)> reports = [];
     private long remaining;
-    private bool metadataTooLarge;
+    private readonly HashSet<string> metadataWarnings = new(StringComparer.Ordinal);
     private sealed class FileLimitExceededException : IOException;
     private readonly Dictionary<FileIdentity, string> admittedHashes = [];
     internal Func<string, IEnumerable<string>, CancellationToken, ValueTask<StaticValidationReport>> ValidateContract { get; init; }
@@ -130,7 +130,7 @@ public sealed partial class DashboardIndex
             catch (OperationCanceledException) { throw; }
             catch (Exception e) when (ReadFailure(e)) { warnings.Add("ArtifactRootUnreadable"); }
         }
-        if (metadataTooLarge) warnings.Add("RunMetadataTooLarge");
+        warnings.AddRange(metadataWarnings);
         return new("Ready", scenarios, runs, warnings, truncated || remaining < 0);
     }
     public static IReadOnlyList<DashboardSelection> Select(DashboardSnapshot snapshot, string buildId, string environmentSha256)
@@ -145,7 +145,7 @@ public sealed partial class DashboardIndex
             if (candidates.Length > 1 && (latest?.StartedAt is null ||
                 candidates.Count(r => r.StartedAt == latest?.StartedAt) > 1)) state = "LatestUnknown";
             if (snapshot.Truncated || snapshot.Warnings.Count != 0) state = "IndexIncomplete";
-            return new DashboardSelection(s, latest, state);
+            return new DashboardSelection(s, state == latest?.State ? latest : null, state);
         }).ToArray();
 
     /// <summary>Read the known local Run's metadata and result with the dashboard's path, identity and byte checks.</summary>
@@ -282,9 +282,10 @@ public sealed partial class DashboardIndex
         catch (OperationCanceledException) { throw; }
         catch (Exception e) when (ReadFailure(e))
         {
-            // A valid Run excluded only by this reader's byte limit may be
-            // newer than any identified Run. Detail limits are independent.
-            metadataTooLarge |= e is FileLimitExceededException;
+            // A locked, missing, corrupt or oversized Run can hide the latest
+            // failure. Valid legacy headers without an identity never reach
+            // this catch. Independent result and detail reads still proceed.
+            metadataWarnings.Add(e is FileLimitExceededException ? "RunMetadataTooLarge" : "RunMetadataUnreadable");
             metadataState = "RunUnreadable";
         }
         ResultDocument? result = null; var state = "Unsettled";
@@ -402,9 +403,7 @@ public sealed partial class DashboardIndex
                     details.Add(new(receipt.Kind.ToString(), e is FileNotFoundException or DirectoryNotFoundException ? "Missing" : "Unreadable"));
                 }
             }
-            reviewReceipt = new(completion.TryGetProperty("checkpoints", out var savedPoints) ? savedPoints.Clone() : null,
-                completion.TryGetProperty("goalVerified", out var verified) && verified.ValueKind is JsonValueKind.True or JsonValueKind.False
-                    ? verified.GetBoolean() : null);
+            reviewReceipt = ReviewReceipt.Read(completion, result);
             return details;
         }
         catch (Exception e) when (ReadFailure(e))

@@ -186,7 +186,18 @@ internal sealed record CheckpointArchive(int SchemaVersion, string RunId, RunIde
         }
         // RunLimits allows at least 32 entries. The two separate histories
         // share the same cap, so either truncated one fixes that cap for both.
-        if (Checkpoints.Any(p => p.HistoryTruncated)) Require(history >= 32 && history >= losses);
+        if (Checkpoints.Any(p => p.HistoryTruncated))
+        {
+            Require(history >= 32 && history >= losses);
+            // All definitions consume one prefix of the observation stream.
+            // A tie does not tell us which of two occurrences came first.
+            var cutoff = Checkpoints.SelectMany(p => p.Reaches).Max(r => r.RunElapsed);
+            foreach (var point in Checkpoints.Where(p => p.HistoryTruncated))
+            {
+                Require(point.LastConfirmedAt >= cutoff);
+                if (!point.InitiallyReached && point.Reaches.Count == 0) Require(point.FirstConfirmedAt >= cutoff);
+            }
+        }
         if (Checkpoints.Any(p => p.LossHistoryTruncated)) Require(losses >= 32 && losses >= history);
         // The monitor visits definitions in order. A final interrupted capture
         // can stop partway, but every earlier capture reached all definitions.
