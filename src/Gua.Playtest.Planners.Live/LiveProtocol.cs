@@ -45,7 +45,7 @@ internal static class LiveProtocol
     internal static object UpdateTools(LiveInput input, string eventId) => new
     {
         type = "session.update", event_id = eventId,
-        session = new { delegation = new { responses = new { tools = Tools(input) } } }
+        session = new { delegation = new { type = "responses", responses = new { tools = Tools(input) } } }
     };
 
     internal static object Session(LiveInput input) => new

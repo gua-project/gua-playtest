@@ -222,6 +222,12 @@ public sealed class LivePlanner
                 {
                     "responses_validation_failed" => "BackendConfiguration",
                     "tool_outputs_required" or "function_call_outputs_required" => "MissingResult",
+                    "immutable_field_update" => "ImmutableSetting",
+                    "invalid_request_error" or "invalid_request" => "InvalidCommand",
+                    "invalid_event" or "invalid_event_type" => "RejectedEvent",
+                    "invalid_value" or "invalid_parameter" => "InvalidSetting",
+                    "missing_required_parameter" => "MissingSetting",
+                    _ when updating is not null => "UpdateRejected",
                     _ => "ServiceError"
                 });
                 break;

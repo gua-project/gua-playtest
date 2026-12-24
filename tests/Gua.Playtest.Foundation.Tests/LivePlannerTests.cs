@@ -172,6 +172,7 @@ public sealed partial class LivePlannerTests
         Assert.Equal(3, settings.Length);
         for (var index = 0; index < settings.Length; index++)
         {
+            Assert.Equal("responses", settings[index].GetProperty("delegation").Text("type"));
             var schema = settings[index].GetProperty("delegation").GetProperty("responses").GetProperty("tools")[0]
                 .GetProperty("parameters").GetProperty("properties");
             Assert.Equal(Input().RunId, Assert.Single(schema.GetProperty("runId").GetProperty("enum").EnumerateArray()).GetString());
