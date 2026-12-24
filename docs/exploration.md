@@ -21,7 +21,11 @@ terminates as unconfirmed; recording that evidence grants no dispatch permission
 OnGoal closes the unsent suffix. `ExploreDispatchClosedByGoalException` signals
 that owner decision before the next send callback runs. A trusted work adapter
 stops sending and confirms only the actual prefix and neutral input cleanup
-before returning Completed; other failures remain Failed or Unconfirmed.
+before returning Completed. Other failures remain Failed or Unconfirmed.
+If the dispatch guard rejects a suffix after a send, no new Planner turn
+can start. The owner continues monitoring the executor through its cleanup
+receipt, subject to the original deadline, cancellation and terminal evidence.
+The sent prefix remains unconfirmed even if Goal arrives during cleanup.
 `Completed` requires a confirmed result and neutral owned inputs. A missing or
 uncertain receipt terminates through the existing failure rules. Worker callbacks
 must be short and synchronous. Elapsed waits use the authoritative condition

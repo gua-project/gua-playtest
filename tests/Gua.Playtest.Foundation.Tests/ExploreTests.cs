@@ -814,7 +814,8 @@ public sealed class ExploreTests
             return Finish();
         });
         var done = await s.Execute(planner, new TimedExploreWork(timing.PlayAsync)).AsTask().WaitAsync(TimeSpan.FromSeconds(6));
-        Assert.Equal(1, host.Begins); Assert.Equal(1, host.Ends);
+        Assert.Equal(1, host.Begins);
+        Assert.Equal(1, host.Ends);
         Assert.NotNull(timing.LastResult);
         Assert.True(timing.LastResult.NeutralConfirmed); Assert.True(timing.LastResult.CleanupSucceeded);
         Assert.Equal(mode switch { "approved" => 3, "goal" or "partial" => 1, _ => 0 }, host.Sends);
@@ -836,6 +837,7 @@ public sealed class ExploreTests
                 break;
             case "partial":
                 Assert.False(done); Assert.Equal(RunReason.ActionUnconfirmed, s.Run.Primary!.Cause.Reason);
+                AssertPartialCleanup(host);
                 Assert.Equal(PlannerFeedbackCode.PartialExecution, s.Gate.Feedback[^1].Code);
                 break;
             case "goal":
@@ -843,6 +845,88 @@ public sealed class ExploreTests
                 Assert.Equal(1, host.Releases); Assert.Equal(1, host.CleanupReceipts);
                 break;
         }
+    }
+
+    private static void AssertPartialCleanup(ReplayTests.SimulationHost host)
+    {
+        // Gua never polls between same-offset sends. An outstanding ordinary
+        // receipt at refusal requires a second neutralization after it settles.
+        Assert.Equal(1, host.OrdinaryReceipts);
+        Assert.Equal(2, host.Releases);
+        Assert.Equal(2, host.CleanupReceipts);
+    }
+
+    [Theory]
+    [InlineData("receipt")]
+    [InlineData("timeout")]
+    [InlineData("cancel")]
+    public async Task RefusedSegmentStillMonitorsTheOriginalWindowUntilCleanupOrInterruption(string stop)
+    {
+        var s = new Setup();
+        using var cancel = new CancellationTokenSource();
+        var host = new ReplayTests.SimulationHost { OnSend = () => s.Authority.CurrentTarget = false };
+        var timing = s.Authority.Timing = new GuaTimedExplore(host, new(1000, 0, 1000, GuaSegmentClock.Simulation, false, false));
+        var planner = new Planner(_ => Scheduled());
+        var settling = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var receiptReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deliver = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async ValueTask<ReplayReceipt> Playback(JsonObject proposal, IReplayCalls calls, CancellationToken token)
+        {
+            var result = await timing.PlayAsync(proposal, calls, token);
+            receiptReady.TrySetResult();
+            await deliver.Task;
+            return result;
+        }
+        s.Feed.WaitOverride = token =>
+        {
+            if (s.Gate.Feedback.LastOrDefault()?.Code == PlannerFeedbackCode.TargetInvalid)
+                settling.TrySetResult(s.Run.NextRealEvaluationAt);
+            return new(Task.Delay(Timeout.Infinite, token));
+        };
+        var driver = s.Execute(planner, new TimedExploreWork(Playback), cancel.Token).AsTask();
+        try
+        {
+            var first = await Task.WhenAny(driver, settling.Task).WaitAsync(TimeSpan.FromSeconds(6));
+            Assert.Same(settling.Task, first);
+            Assert.Equal(TimeSpan.FromMilliseconds(1000), await settling.Task);
+            await receiptReady.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            Assert.False(driver.IsCompleted);
+            Assert.Equal(1, host.Sends); Assert.Equal(1, host.Ends);
+            AssertPartialCleanup(host);
+            if (stop == "timeout") s.Clock.At(1000);
+            else if (stop == "cancel") cancel.Cancel();
+            else deliver.TrySetResult();
+            Assert.False(await driver.WaitAsync(TimeSpan.FromSeconds(6)));
+            Assert.Contains(s.Run.Events, e => e.Reason == RunReason.ActionUnconfirmed);
+            if (stop == "timeout") Assert.Contains(s.Run.Events, e => e.Reason == RunReason.WaitExpired);
+            if (stop == "cancel") Assert.Contains(s.Run.Events, e => e.Reason == RunReason.Cancelled);
+            Assert.Equal(PlannerFeedbackCode.PartialExecution, s.Gate.Feedback[^1].Code);
+            Assert.Single(planner.Inputs);
+            Assert.Equal(new BudgetSnapshot(1, 0, 1, 1, 0), s.Run.Budget.Snapshot);
+        }
+        finally { deliver.TrySetResult(); }
+    }
+
+    [Fact]
+    public async Task GoalDuringRejectedSuffixCannotConfirmThePartialSegment()
+    {
+        var s = new Setup(success: true);
+        var request = s.Gate.Begin(s.Feed.Frame().Public)!;
+        var reply = await new Planner(_ => Scheduled()).DecideAsync(request.CopyInput(), default);
+        var decision = Assert.IsType<ApprovedDecision>(s.Gate.Adopt(request, reply.CompletedJson!).Approved);
+        Assert.Equal(PlannerFeedbackCode.Approved, decision.BeginDispatch(0));
+        decision.ConfirmSent(0);
+        s.Authority.CurrentTarget = false;
+        Assert.Equal(PlannerFeedbackCode.TargetInvalid, decision.BeginDispatch(1));
+        Assert.Equal([DeliveryState.Sent, DeliveryState.NotSent, DeliveryState.NotSent], decision.Deliveries);
+        Assert.Null(s.Gate.Begin(s.Feed.Frame().Public));
+        s.Authority.CurrentTarget = true;
+        Assert.Equal(PlannerFeedbackCode.ResponseClosed, decision.BeginDispatch(1));
+        Assert.Null(s.Run.Evaluate(Unit(true), s.Clock.Elapsed));
+        Assert.True(decision.DispatchClosedByGoal);
+        Assert.False(decision.ConfirmResult());
+        Assert.Equal(PlannerFeedbackCode.PartialExecution, decision.Complete());
+        Assert.Equal(RunReason.ActionUnconfirmed, s.Run.Evaluate()!.Cause.Reason);
     }
 
     [Theory]

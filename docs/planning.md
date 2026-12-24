@@ -111,10 +111,12 @@ the callback only revokes the lease, never mutates the Run or interrupts a backe
 The serialized dispatch owner arbitrates cancellation before invoking transport.
 Callbacks do not block on host checks. References are weak and completion
 unregisters without joining callbacks, so a long-lived caller source cannot retain completed Runs.
-`ConfirmSent` changes evidence without charging twice;
-`ConfirmResult` checks #6's finite result deadline. The operation-level result
-cannot be confirmed until every reserved input has
-crossed dispatch, preserving ActionUnconfirmed when a segment stops partially.
+`ConfirmSent` changes evidence without charging twice.
+`ConfirmResult` checks #6's finite result deadline and requires dispatch of
+every input except a suffix closed by OnGoal. If authority refuses an input
+after dispatch has started, the reservation releases the unsent suffix
+immediately. The original deadline still bounds settlement and input release.
+A later Goal cannot confirm this partial execution or reopen dispatch.
 `Complete` distinguishes
 NotSent, SentUnconfirmed, PartialExecution and Confirmed. Uncertain/partial work
 closes new Planner requests even before the arbiter receives ActionUnconfirmed;

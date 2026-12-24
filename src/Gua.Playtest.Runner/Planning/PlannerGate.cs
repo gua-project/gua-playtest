@@ -310,6 +310,7 @@ public sealed class ApprovedDecision
     private readonly JsonObject decision;
     private readonly ProjectedPlannerState basis;
     private PlannerFeedbackCode? completion;
+    private bool dispatchRefused;
     private int nextDispatchIndex;
     private readonly CancellationToken dispatchCancellation;
     private readonly CancellationTokenRegistration cancellationRegistration;
@@ -370,9 +371,11 @@ public sealed class ApprovedDecision
             catch (Exception exception) { code = gate.FailHost(exception); }
             finally { Interlocked.CompareExchange(ref dispatchState, 0, 2); }
         }
-        // Revoke the unsent suffix immediately, retaining the existing deadline
-        // through the post-work capture. No fresh approval can overlap the join.
-        if (index == 0 && code is not (PlannerFeedbackCode.HostFailure or PlannerFeedbackCode.ResponseClosed))
+        // Revoke the suffix now. Keep the original deadline while the executor
+        // settles any sent prefix and releases held inputs. Closing here would
+        // publish ActionUnconfirmed before the executor can return its receipt.
+        dispatchRefused = true;
+        if (code is not (PlannerFeedbackCode.HostFailure or PlannerFeedbackCode.ResponseClosed))
             operation.Actions!.CancelUnsent();
         else { operation.Complete(); cancellationRegistration.Unregister(); }
         if (Deliveries.Any(x => x is DeliveryState.Sent or DeliveryState.Uncertain) && !operation.ResultConfirmed)
@@ -388,7 +391,8 @@ public sealed class ApprovedDecision
     public void ConfirmSent(int index) => operation.Actions!.ConfirmSent(index);
     public void RecordUnconfirmedSend(int index) => operation.RecordUnconfirmedSend(index);
     public bool DispatchClosedByGoal => operation.DispatchClosedByGoal;
-    public bool ConfirmResult() => Deliveries.All(x => x is DeliveryState.Sent or DeliveryState.Uncertain ||
+    // A later Goal cannot turn an authority refusal into a Goal-truncated success.
+    public bool ConfirmResult() => !dispatchRefused && Deliveries.All(x => x is DeliveryState.Sent or DeliveryState.Uncertain ||
             x == DeliveryState.NotSent && operation.DispatchClosedByGoal)
         && operation.ConfirmResult();
     public PlannerFeedbackCode Complete()

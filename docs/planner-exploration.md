@@ -128,6 +128,7 @@ Windows のリモート接続は順序・時計精度を保証できないため
 順序を保証するホストでは [GuaTimedExplore](../src/Gua.Playtest.GuaIntegration/GuaTimedExplore.cs) の `CheckClock` と `CheckInputBoundary` を、ホストの対象・権限・型・現在の定義の検査と併用する。
 [TimedExploreWork](../src/Gua.Playtest.Runner/Exploration/TimedExploreWork.cs) に `PlayAsync` を渡すと、Runner が全入力を一括予約し、Gua の既存スケジューラが各送信と解除を扱う。
 3操作の区間は3操作・1行動・1判断。シミュレーション時刻でも実時間の実行期限を守る。途中で停止すれば未送信の残りを抑止する。
+送信開始後に権限や対象の再検査で拒否された場合、未送信分の予約をすぐに解放する。元の期限と取消を監視しながら入力解除の結果を待ち、その間に目標が成立しても `PartialExecution` として停止する。
 Replay は固定した Plan に従い、探索の回復を使わない。
 
 実 Codex とゲームの接続には [OPEN-09](03-open-decisions.md#open-09-planner実行隔離と接続契約) の OS 別隔離検証が残る。
@@ -158,4 +159,5 @@ Replay は固定した Plan に従い、探索の回復を使わない。
 | AT-STALL-002 | `BestValueDoesNotResurrectAcrossRecoveryOrRuntimeReplacementAndSmallChangesAccumulate` で HP の往復は1回だけ改善。`ScenarioCheckpointProgressIsOptInOnceAndPrivateThroughRecovery` で初期成立・再取得を加算しない。 |
 | AT-STALL-003 | `ImprovingAttackIsNotRepetitionAndMissingSituationBreaksComparison`、`ComparableOscillationIncludesSituationAndWholeOperationSequence`、`IncompleteProgressCannotCertifyAComparableRepetitionEvenWhenTheSituationIsUnchanged` で正常攻撃・往復・欠損を区別する。 |
 | AT-STALL-004、AT-BUDGET-001 | `WholeWaitFinishesBeforePlannerReportedRecoveryCanStart` で499 ms では次判断なし。`GuaSchedulerRunsOnlyTheApprovedSegmentWithNeutralCleanup` で3操作・1行動と解除、`RefusalAfterPartOfASegmentKeepsTerminalFeedbackAndNeverReplans` で部分実行時の停止を確認する。 |
+| AT-ACTION-004、AT-STALL-004 | `RefusedSegmentStillMonitorsTheOriginalWindowUntilCleanupOrInterruption` で途中拒否後の解除結果を遅らせ、結果到着・期限・取消での終了を検査する。`GoalDuringRejectedSuffixCannotConfirmThePartialSegment` で待機中の目標成立による誤確認と再送を防ぐ。 |
 | AT-STALL-005、AT-STALL-006 | `AlternateRouteCanImproveButCannotRefundRecoveryForTheNextStall` で4判断中2回を回復に消費し、改善後も予算を復活させない。台本試験で非公開指標の非漏えい・理由・出所を照合。`Purchase_replays_the_explored_goal_and_never_retries_a_lost_response` で別 Run の Replay が失敗を保存し、再試行しない。 |
