@@ -70,6 +70,24 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     $runtime = @('--allow-root', $root, '--allow-root', (Split-Path $dotnet -Parent), '--environment', $environmentPath,
         '--executable', $dotnet, '--executable-sha256', $hash, '--working-directory', $directory, '--output-root', $directory,
         '--argument', $hostDll, '--argument', 'scripted-ui-click-host')
+    $proposals = Join-Path $directory 'decisions.json'
+    @{
+        schemaVersion = 1
+        decisions = @(
+            @{ kind = 'reset' }
+            @{ kind = 'wait'; durationMilliseconds = 60 }
+            @{ kind = 'finish'; report = 'stuck' }
+            @{ kind = 'execute'; mode = 'single'; action = @{
+                kind = 'ui'; selector = @{ id = @{ value = 'start' } }; operation = 'click'
+            } }
+        )
+    } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $proposals -Encoding utf8NoBOM
+    $turns = Assert-Cli $Command (@('explore','--scenario',$scenarioPath,'--target-id','start','--planner-script',$proposals) +
+        $runtime + @('--argument', "$directory/turns")) 0 'GoalSatisfied' -PassThru
+    if ($turns.plannerRequests -ne 4 -or $turns.actions -ne 1 -or $turns.exploration.recoveryDecisions -ne 1 -or
+        ($turns.exploration.feedback.code -join ',') -ne 'OutputInvalid,Approved,Confirmed,Approved,Confirmed,Approved,Confirmed') {
+        throw 'Expected one refused proposal, a complete wait, a stall report and one recovery click'
+    }
     $explore = Assert-Cli $Command (@('scripted-explore-run','--scenario',$scenarioPath,'--target-id','start') +
         $runtime + @('--argument', "$directory/explore")) 0 'GoalSatisfied' -PassThru
     $created = Assert-Cli $Command @('plan','create','--managed-root',$managed,'--allow-root',$directory,
@@ -94,7 +112,7 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
             throw 'Replay progress or pinned evidence mismatch'
         }
     }
-    foreach ($phase in @('explore','trial','adopted')) {
+    foreach ($phase in @('turns','explore','trial','adopted')) {
         if ((Get-Content -Raw -LiteralPath "$directory/$phase.clicks") -ne '1') { throw 'Expected exactly one real click' }
     }
 }

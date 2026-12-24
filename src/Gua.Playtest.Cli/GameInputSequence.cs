@@ -12,6 +12,10 @@ internal sealed record GameInputSequence(GameInputVerb Verb, string[] Targets)
     internal const string Semantic = "--press-action";
     internal const string Keyboard = "--press-key";
     internal const string Refusal = "GameInputNotPermitted";
+    internal static bool ValidTarget(string target, bool raw) => target.Length is >= 1 and <= 127 && (raw
+        ? target.All(char.IsAsciiLetterOrDigit)
+        : target != GuardedGameInput.PhysicalKeyAction && char.IsAsciiLetterLower(target[0]) &&
+          target.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '-' or '_' or '.'));
 
     internal static GameInputSequence Resolve(ScenarioDocument scenario, EnvironmentDocument environment,
         Dictionary<string, List<string>> options)
@@ -19,10 +23,7 @@ internal sealed record GameInputSequence(GameInputVerb Verb, string[] Targets)
         bool raw = options.ContainsKey(Keyboard);
         var targets = options.GetValueOrDefault(raw ? Keyboard : Semantic);
         if (raw == options.ContainsKey(Semantic) || targets is not { Count: >= 1 and <= 64 } ||
-            targets.Any(t => t.Length is < 1 or > 127 || (raw
-                ? !t.All(char.IsAsciiLetterOrDigit)
-                : t == GuardedGameInput.PhysicalKeyAction || !char.IsAsciiLetterLower(t[0]) ||
-                  !t.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '-' or '_' or '.'))))
+            targets.Any(t => !ValidTarget(t, raw)))
             throw new InvalidDataException("RuntimeArgumentsInvalid");
         var policy = EffectiveExecution.Resolve(scenario, environment);
         if (environment.Profile is not ("Player" or "Debug") || environment.Navigation is not null ||

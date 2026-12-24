@@ -16,13 +16,16 @@ public sealed class PlannerGate
     private readonly string runId, objective;
     private readonly PlannerCheckpoint[]? checkpoints;
     private readonly ResourceLimits limits;
-    private sealed class RunPlannerState
+    private sealed class RunPlannerState(string id, ResourceLimits effective)
     {
+        public readonly string RunId = id;
+        public readonly ResourceLimits Limits = effective;
         public readonly string RequestNamespace = Guid.NewGuid().ToString("N");
         public long Sequence;
         public PlannerRequest? Active;
         public bool UnsafeToContinue, RecoveryRetry;
         public readonly Queue<PlannerDecisionReference> Feedback = new();
+        public long OmittedFeedback;
     }
     private static readonly ConditionalWeakTable<RunSession, RunPlannerState> States = new();
     private readonly RunPlannerState shared;
@@ -46,7 +49,23 @@ public sealed class PlannerGate
             limits.CleanupTimeoutMilliseconds != run.Limits.CleanupTimeout.TotalMilliseconds ||
             limits.RecoveryDecisionLimit != run.Limits.RecoveryDecisions)
             throw new ArgumentException("EffectiveLimitsMismatch");
-        shared = States.GetValue(run, static _ => new());
+        shared = States.GetValue(run, _ => new(runId, limits));
+        if (shared.RunId != runId || shared.Limits != limits)
+            throw new ArgumentException("PlannerRunMismatch");
+    }
+
+    /// <summary>Bounded host evidence, including the last result when dispatch cannot be retried.</summary>
+    public IReadOnlyList<PlannerDecisionReference> Feedback
+    { get { lock (shared.Feedback) return shared.Feedback.ToArray(); } }
+    public long OmittedFeedback
+    { get { lock (shared.Feedback) return shared.OmittedFeedback; } }
+    internal bool Matches(RunSession session, ResourceLimits effective) => ReferenceEquals(run, session) && limits == effective;
+    internal PlannerRequest? LastRequest => shared.Active;
+    internal long Requests => run.Budget.Snapshot.Decisions;
+    internal bool RequiresResynchronization()
+    {
+        try { return !shared.UnsafeToContinue && authority.RequiresResynchronization; }
+        catch (Exception exception) { FailHost(exception); return false; }
     }
 
     public PlannerRequest? Begin(ProjectedPlannerState state, bool recovering = false)
@@ -56,7 +75,7 @@ public sealed class PlannerGate
         catch (Exception exception) { FailHost(exception); return null; }
         var basis = Copy(state);
         // Public observation reads must be a subset of the independently approved projection scope.
-        if (basis.Observation["reads"] is not JsonArray reads || reads.Any(x => x?["read"] is not JsonObject read ||
+        if (basis.Observation["reads"] is not JsonArray reads || reads.Any(x => x is not JsonObject entry || entry["read"] is not JsonObject read ||
             !basis.PublicReads.Any(allowed => JsonNode.DeepEquals(allowed, read))))
             throw new ArgumentException("ObservationOutsidePublicScope");
         var requestId = "decision-" + shared.RequestNamespace + "-" + checked(++shared.Sequence).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -72,12 +91,13 @@ public sealed class PlannerGate
             ["durationMilliseconds"] = Math.Max(0, (long)(run.RunningOrigin!.Value + run.Limits.MaxDuration - clock.Elapsed).TotalMilliseconds)
         };
         var input = new PlannerInputDocument(runId, requestId, basis.ObservationId, objective, limits,
-            remaining, basis.Observation, basis.ActionDefinitions, shared.Feedback.Select(x => new JsonObject
+            remaining, basis.Observation, basis.ActionDefinitions, Feedback.Select(x => new JsonObject
             { ["code"] = x.Code.ToString(), ["relatedDecisionRequestId"] = x.DecisionRequestId }).ToArray())
             { Checkpoints = checkpoints };
         // Reject malformed UTF-16 before the JSON writer could substitute a replacement character.
         if (checkpoints?.Any(point => point is null || !ScenarioReview.IsValidLabel(point.Name)) == true ||
-            !PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(input)), "plannerInput").IsValid)
+            !PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(input)), "plannerInput").IsValid ||
+            !PublicProjectionValid(basis))
             throw new ArgumentException("ProjectedPlannerInputInvalid");
         var permit = run.RequestPlanner(recovering);
         if (permit is null) return null;
@@ -86,11 +106,34 @@ public sealed class PlannerGate
         return shared.Active;
     }
 
+    private bool PublicProjectionValid(ProjectedPlannerState state)
+    {
+        // Only the Player connection is admitted here. A schema-valid Debug map or
+        // a catalog from another session is not public authority for this capture.
+        var observation = state.Observation;
+        var definitions = state.ActionDefinitions;
+        var actions = definitions["actions"]!.AsArray();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        return observation["profile"]!.GetValue<string>() == "Player" &&
+            observation["sources"]!.AsArray().All(source => JsonNode.DeepEquals(source!["sessionEpoch"], definitions["sessionEpoch"])) &&
+            observation["reads"]!.AsArray().Count <= limits.MaxObservationNodes && actions.Count <= limits.MaxObservationNodes &&
+            Encoding.UTF8.GetByteCount(observation.ToJsonString()) <= limits.MaxObservationBytes &&
+            Encoding.UTF8.GetByteCount(definitions.ToJsonString()) <= limits.MaxObservationBytes &&
+            actions.All(action => action!["agentExposure"]?.GetValue<string>() != "private" &&
+                ids.Add(action["id"]!.GetValue<string>()));
+    }
+
     public PlannerAdoption Adopt(PlannerRequest request, byte[] completedJson, CancellationToken cancellationToken = default)
     {
         if (!ReferenceEquals(request.Owner, this) || !ReferenceEquals(shared.Active, request) || request.Closed ||
             run.State != ExecutionState.Running)
             return new(PlannerFeedbackCode.ResponseClosed);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            ArbitrateCancellation();
+            Interrupt(request);
+            return new(PlannerFeedbackCode.ResponseClosed);
+        }
         if (clock.Elapsed >= request.Deadline) return Reject(request, PlannerFeedbackCode.ResponseClosed);
         // Parsing partial fragments is not supported; every completed invalid proposal is consumed once.
         var parsed = PlannerExchange.Validate(completedJson, "plannerDecision");
@@ -109,9 +152,17 @@ public sealed class PlannerGate
         if (window > run.Limits.WaitTimeout || window <= TimeSpan.Zero)
             return Reject(request, PlannerFeedbackCode.BudgetDenied);
         // Even finish takes an approved finite final observation opportunity; it never establishes success.
-        var segmentWindow = decision["segment"] is JsonObject segment && segment["clock"]?.GetValue<int>() != 1
-            ? SegmentWindow.FromOffsets(segment["inputs"]![0]!["offsetMilliseconds"]!.GetValue<long>(),
-                segment["durationMilliseconds"]!.GetValue<long>()) : default;
+        var segmentWindow = default(SegmentWindow);
+        if (decision["segment"] is JsonObject segment)
+        {
+            if (segment["clock"]?.GetValue<int>() != 1)
+                segmentWindow = SegmentWindow.FromOffsets(segment["inputs"]![0]!["offsetMilliseconds"]!.GetValue<long>(),
+                    segment["durationMilliseconds"]!.GetValue<long>());
+            segmentWindow = segmentWindow with
+            {
+                ExecutionTimeout = TimeSpan.FromMilliseconds(segment["executionTimeoutMilliseconds"]!.GetValue<long>())
+            };
+        }
         var operation = kind == "wait" && decision["durationMilliseconds"] is { } elapsed
             ? request.Permit.ApproveElapsedWait(TimeSpan.FromMilliseconds(elapsed.GetValue<long>()), run.Limits.WaitTimeout)
             : request.Permit.Approve(count, window, segmentWindow);
@@ -144,6 +195,20 @@ public sealed class PlannerGate
         { request.Closed = true; request.Permit.CompleteWithoutOperation(); }
     }
 
+    internal void Interrupt(PlannerRequest request)
+    {
+        if (request.Closed) return; // An adoption (including a rejection) already recorded its own result.
+        Cancel(request);
+        Record(request, run.Primary?.Cause.Reason switch
+        {
+            RunReason.PlannerTimeout => PlannerFeedbackCode.PlannerTimeout,
+            RunReason.PlannerUsageLimit => PlannerFeedbackCode.PlannerUsageLimit,
+            RunReason.PlannerConnectionFailure => PlannerFeedbackCode.PlannerConnectionFailure,
+            RunReason.PlannerOutputInvalid => PlannerFeedbackCode.OutputInvalid,
+            _ => PlannerFeedbackCode.ResponseClosed
+        });
+    }
+
     private PlannerAdoption Reject(PlannerRequest request, PlannerFeedbackCode code)
     {
         var expired = run.State == ExecutionState.Running && clock.Elapsed >= request.Deadline;
@@ -167,7 +232,8 @@ public sealed class PlannerGate
             if (requireNeutral && !authority.InputsNeutral) return PlannerFeedbackCode.InputsNotNeutral;
             if (decision["reads"] is JsonArray reads && reads.Any(x => !basis.PublicReads.Any(y => JsonNode.DeepEquals(x, y))))
                 return PlannerFeedbackCode.PermissionDenied;
-            if (decision["condition"] is JsonObject condition && !basis.PublicWaitConditions.Any(x => JsonNode.DeepEquals(x, condition)))
+            if (decision["condition"] is JsonObject condition &&
+                (!basis.PublicWaitConditions.Any(x => JsonNode.DeepEquals(x, condition)) || !PublicLeaves(condition, basis.PublicReads)))
                 return PlannerFeedbackCode.PermissionDenied;
             // Each trusted check sees its own copy; an adapter cannot rewrite the approved payload through this API.
             if (!authority.CheckPermissions(Clone(decision))) return PlannerFeedbackCode.PermissionDenied;
@@ -178,7 +244,8 @@ public sealed class PlannerGate
             if (!authority.CheckInputBoundary(Clone(decision))) return PlannerFeedbackCode.InputBoundaryInvalid;
             if (decision["segment"] is JsonObject segment &&
                 (segment["durationMilliseconds"]!.GetValue<long>() > limits.MaxSegmentMilliseconds ||
-                segment["durationMilliseconds"]!.GetValue<long>() > segment["executionTimeoutMilliseconds"]!.GetValue<long>() ||
+                segment["durationMilliseconds"]!.GetValue<long>() + segment["maxLatenessMilliseconds"]!.GetValue<long>() >=
+                    segment["executionTimeoutMilliseconds"]!.GetValue<long>() ||
                 segment["maxLatenessMilliseconds"]!.GetValue<long>() > limits.MaxLatenessMilliseconds ||
                 segment["executionTimeoutMilliseconds"]!.GetValue<long>() > run.Limits.ActionTimeout.TotalMilliseconds ||
                 segment["cleanupTimeoutMilliseconds"]!.GetValue<long>() > run.Limits.CleanupTimeout.TotalMilliseconds))
@@ -190,6 +257,14 @@ public sealed class PlannerGate
             return FailHost(exception);
         }
     }
+    private static bool PublicLeaves(JsonNode condition, JsonObject[] reads) => condition["kind"]!.GetValue<string>() switch
+    {
+        "all" or "any" => condition["conditions"]!.AsArray().All(child => PublicLeaves(child!, reads)),
+        "time" => PublicLeaves(condition["condition"]!, reads),
+        "assertion" => reads.Any(read => JsonNode.DeepEquals(read, condition["read"])),
+        "targets" => reads.Any(read => JsonNode.DeepEquals(read["target"], condition["target"])),
+        _ => false
+    };
     internal PlannerFeedbackCode FailHost(Exception exception)
     {
         run.RecordException(exception); shared.UnsafeToContinue = true;
@@ -205,8 +280,15 @@ public sealed class PlannerGate
         => Record(new(runId, request.DecisionRequestId, request.Basis.ObservationId, code));
     internal PlannerDecisionReference Record(PlannerDecisionReference item)
     {
-        shared.Feedback.Enqueue(item);
-        while (shared.Feedback.Count > Math.Min(1000, run.Limits.MaxEvidenceItems)) shared.Feedback.Dequeue();
+        lock (shared.Feedback)
+        {
+            shared.Feedback.Enqueue(item);
+            while (shared.Feedback.Count > Math.Min(1000, run.Limits.MaxEvidenceItems))
+            {
+                shared.Feedback.Dequeue();
+                shared.OmittedFeedback++;
+            }
+        }
         return item;
     }
     internal void StopAfterUnconfirmedDispatch() => shared.UnsafeToContinue = true;
@@ -252,13 +334,14 @@ public sealed class ApprovedDecision
     public TimeSpan ResultDeadline => operation.ResultDeadline;
     public JsonObject CopyDecision() => (JsonObject)decision.DeepClone();
     public IReadOnlyList<DeliveryState> Deliveries => operation.Actions?.Deliveries ?? Array.Empty<DeliveryState>();
-    public PlannerFeedbackCode BeginDispatch(int index)
+    public PlannerFeedbackCode BeginDispatch(int index) => BeginDispatch(index, null);
+    internal PlannerFeedbackCode BeginDispatch(int index, Action? verifySchedule)
     {
         if (completion.HasValue || index != nextDispatchIndex || index < 0 || index >= Deliveries.Count || Deliveries[index] != DeliveryState.Reserved)
             return PlannerFeedbackCode.ResponseClosed;
         if (CancellationRefused()) return PlannerFeedbackCode.ResponseClosed;
         // Neutrality is required for a new decision, not between inputs of an already approved segment.
-        var code = gate.Validate(decision, basis, requireNeutral: false);
+        var code = gate.Validate(decision, basis, requireNeutral: index == 0);
         if (code == PlannerFeedbackCode.Approved)
         {
             if (CancellationRefused()) return PlannerFeedbackCode.ResponseClosed;
@@ -269,13 +352,29 @@ public sealed class ApprovedDecision
                 CancellationRefused();
                 return PlannerFeedbackCode.ResponseClosed;
             }
-            try { operation.BeginDispatch(index); nextDispatchIndex++; return code; }
+            // Gua may reject this exact offset after the independent authority
+            // probes. Preserve its scheduler exception for the Gua executor.
+            bool scheduleRefused = false;
+            try
+            {
+                operation.BeginDispatch(index, verifySchedule is null ? null : () =>
+                {
+                    try { verifySchedule(); }
+                    catch { scheduleRefused = true; throw; }
+                });
+                nextDispatchIndex++; return code;
+            }
+            catch when (scheduleRefused) { throw; }
             catch (RunFailureException failure) when (failure.Cause.Origin == RunOrigin.Budget) { code = PlannerFeedbackCode.BudgetDenied; }
             catch (InvalidOperationException) { code = PlannerFeedbackCode.ResponseClosed; }
             catch (Exception exception) { code = gate.FailHost(exception); }
             finally { Interlocked.CompareExchange(ref dispatchState, 0, 2); }
         }
-        operation.Complete(); cancellationRegistration.Unregister();
+        // Revoke the unsent suffix immediately, retaining the existing deadline
+        // through the post-work capture. No fresh approval can overlap the join.
+        if (index == 0 && code is not (PlannerFeedbackCode.HostFailure or PlannerFeedbackCode.ResponseClosed))
+            operation.Actions!.CancelUnsent();
+        else { operation.Complete(); cancellationRegistration.Unregister(); }
         if (Deliveries.Any(x => x is DeliveryState.Sent or DeliveryState.Uncertain) && !operation.ResultConfirmed)
             gate.StopAfterUnconfirmedDispatch();
         gate.Record(Reference with { Code = code }); return code;

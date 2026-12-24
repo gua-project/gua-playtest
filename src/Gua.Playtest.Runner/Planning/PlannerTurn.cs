@@ -1,4 +1,5 @@
 using Gua.Playtest.Core;
+using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Execution;
 
 namespace Gua.Playtest.Runner.Planning;
@@ -16,7 +17,8 @@ public static class PlannerTurn
         IPlanner<Core.Contracts.PlannerInputDocument, PlannerReply> planner,
         Func<CancellationToken, ValueTask<bool>> releaseOwnedInputs, CancellationToken cancellationToken = default)
     {
-        if (!gate.Owns(run, request)) throw new ArgumentException("PlannerRequestOwnerMismatch");
+        if (!gate.Owns(run, request) || request.ResponseConfirmed || !request.TryStartTurn())
+            throw new ArgumentException("PlannerRequestOwnerMismatch");
         realClock = run.AuthoritativeRealClock;
         conditionClock = run.AuthoritativeConditionClock;
         // Do not let RunMonitor cancel the actual Planner before owner-scoped input release.
@@ -27,7 +29,7 @@ public static class PlannerTurn
             try
             {
                 var result = await RunMonitor.AwaitAsync(run, realClock, conditionClock, feed,
-                    _ => ProposeAsync(planner, request, plannerCancellation.Token), Events, cancellationToken,
+                    _ => ProposeAsync(planner, request.CopyInput(), plannerCancellation.Token), Events, cancellationToken,
                     reply => { if (reply.Status == PlannerReplyStatus.Completed) gate.ConfirmResponse(request); }).ConfigureAwait(false);
                 if (result.Completed)
                 {
@@ -68,27 +70,44 @@ public static class PlannerTurn
                     releaseOwnedInputs, CancellationToken.None, run.RecordException).ConfigureAwait(false);
             }
             catch (Exception exception) { run.RecordException(exception); /* Driver maps false to postprocessing evidence. */ }
-            gate.Cancel(request);
+            gate.Interrupt(request);
             return new(adoption, true, released);
         }
         finally
         {
-            try { plannerCancellation.Cancel(); }
-            catch (Exception exception) { run.RecordException(exception); }
+            // Cancellation is a notification, never permission for a hung provider
+            // callback to retain the owner. Observe late faults without reopening the Run.
+            var interrupt = plannerCancellation.CancelAsync();
+            try { await interrupt.WaitAsync(run.Limits.CleanupTimeout).ConfigureAwait(false); }
+            catch (Exception exception)
+            {
+                run.RecordException(interrupt.Exception ?? exception);
+                _ = interrupt.ContinueWith(task => _ = task.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
         }
     }
 
-    private static async ValueTask<PlannerReply> ProposeAsync(
-        IPlanner<Core.Contracts.PlannerInputDocument, PlannerReply> planner, PlannerRequest request, CancellationToken token)
+    private static ValueTask<PlannerReply> ProposeAsync(
+        IPlanner<PlannerInputDocument, PlannerReply> planner, PlannerInputDocument input, CancellationToken token)
+        // Even a provider that blocks before returning its ValueTask must leave
+        // the serialized owner free to observe failure, stop and deadlines.
+        => new(Task.Run(async () =>
     {
         try
         {
-            var reply = await planner.DecideAsync(request.CopyInput(), token).ConfigureAwait(false);
-            return Enum.IsDefined(reply.Status) ? reply : new(PlannerReplyStatus.OutputInvalid);
+            token.ThrowIfCancellationRequested();
+            var reply = await planner.DecideAsync(input, token).ConfigureAwait(false);
+            if (reply is null || !Enum.IsDefined(reply.Status)) return new PlannerReply(PlannerReplyStatus.OutputInvalid);
+            // The backend may reuse its buffer during the post-response observation
+            // join. Freeze only a bounded, complete reply, never a partial stream.
+            if (reply.Status != PlannerReplyStatus.Completed) return new(reply.Status);
+            return new(reply.Status, reply.CompletedJson is { Length: <= PlannerExchange.MaxBytes } bytes
+                ? (byte[])bytes.Clone() : []);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch { return new(PlannerReplyStatus.ConnectionFailure); }
-    }
+    }, token));
 
     public static IReadOnlyList<RunEvent> Events(PlannerReply reply) => reply.Status switch
     {

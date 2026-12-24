@@ -17,6 +17,9 @@ internal static class AuthoringFiles
     };
 
     internal static async Task<T> ReadAsync<T>(string authorizedPath, int limit, CancellationToken token)
+        => JsonSerializer.Deserialize<T>(await ReadBytesAsync(authorizedPath, limit, token), StrictJson) ?? throw new JsonException();
+
+    internal static async Task<byte[]> ReadBytesAsync(string authorizedPath, int limit, CancellationToken token)
     {
         using var file = File.OpenRead(authorizedPath);
         long length = file.Length;
@@ -24,7 +27,7 @@ internal static class AuthoringFiles
         var bytes = new byte[(int)length];
         await file.ReadExactlyAsync(bytes, token);
         if (file.ReadByte() != -1) throw new InvalidDataException();
-        return JsonSerializer.Deserialize<T>(bytes, StrictJson) ?? throw new JsonException();
+        return bytes;
     }
 
     // Publish only complete files. A failed batch can be safely resumed by init.

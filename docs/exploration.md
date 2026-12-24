@@ -1,5 +1,8 @@
 # Explore orchestration
 
+[Windows scripted Explore](planner-exploration.md) is a runnable composition
+of the driver with public Player reads, private progress and bounded recovery.
+
 `ExploreDriver.ExecuteRunningAsync` composes inside the existing `RunExecutor`
 execute callback, after its certified Running boundary. Supply the existing
 `RunSession`, `PlannerGate`, Planner, cleanup owner and authoritative initial
@@ -79,7 +82,10 @@ runtime identity replacement do not reset history.
 The trusted host may supply a comparable semantic situation. Exclude volatile
 revision, frame, animation and runtime identity from that projection. Repetition
 compares the whole approved action and its before/after situation, including
-repeated multi-action routes. Missing or oversized situations break comparability.
+repeated multi-action routes. Missing, empty, partially null or oversized
+situations break comparability. With a progress definition, any missing sample
+also breaks that sequence and the no-progress streak, even if the final sample
+is present. Without definitions, explicit comparable situations remain usable.
 History retains at most 1,000 action boundaries; a larger configured repeat
 threshold cannot be established within this history. Progress reads are bounded
 and contract validated. Private values, milestone definitions and metric scores

@@ -1963,7 +1963,7 @@ public sealed class ReplayTests
         Assert.Equal(exit, result.Run.ExitCode); Assert.Equal(0, result.Progress.DispatchedSteps);
         if (mode is "sync" or "async" or "typed" or "clock") Assert.Contains(result.Run.Exceptions, e => e.Type == typeof(IOException).FullName);
     }
-    private sealed class SimulationHost : IGuaTimedSegmentHost
+    internal sealed class SimulationHost : IGuaTimedSegmentHost
     {
         public Exception? CapabilityFault { get; set; }
         public Action? OnPlaybackCapability { get; set; }

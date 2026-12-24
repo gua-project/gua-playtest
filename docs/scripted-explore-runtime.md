@@ -1,5 +1,9 @@
 # Player UI scripted Explore
 
+For multiple decisions, public reads and waits, button presses and recovery
+examples see [explore --planner-script](planner-exploration.md). This page
+describes the single-click Recording command.
+
 `scripted-explore-run` composes the existing PlannerGate and ExploreDriver with
 a built-in deterministic script. The script proposes one explicit UI click
 and never retries it. Later requests report `cannotProceed`, except that a

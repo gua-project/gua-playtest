@@ -282,6 +282,28 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
         }
     }
 
+    // Close the bounded script history at the same boundary as the action waits.
+    // An already published click has one approval reference. Never create a
+    // second decision for its final outcome or copy arbitrary proposal payloads.
+    internal void RecordExploreFeedback(IReadOnlyList<PlannerDecisionReference> feedback, long omitted)
+    {
+        lock (gate)
+        {
+            var recorded = decisions.Select(item => item.DecisionId).ToHashSet(StringComparer.Ordinal);
+            foreach (var group in feedback.GroupBy(item => item.DecisionRequestId, StringComparer.Ordinal))
+            {
+                var step = Trace.BeginStep(GuaTraceStepKind.Mark, "Planner decision feedback");
+                if (string.IsNullOrEmpty(step)) { captureFailed = true; return; }
+                if (recorded.Add(group.Key)) captureFailed |= !RecordPlannerDecision(step, group.Last());
+                captureFailed |= !Trace.RecordStructural(step, "planner.feedback", JsonSerializer.SerializeToElement(new
+                {
+                    decisionId = group.Key, codes = group.Select(item => item.Code.ToString()).ToArray(), omittedFeedback = omitted
+                }));
+                Trace.EndStep(step, GuaTraceOutcome.Passed);
+            }
+        }
+    }
+
     /// <summary>Use directly as RunExecutor's pre-cleanup confirmation hook with its fresh token.</summary>
     public ValueTask<bool> ConfirmPrimaryAsync(RunSnapshot snapshot, CancellationToken token)
     {
