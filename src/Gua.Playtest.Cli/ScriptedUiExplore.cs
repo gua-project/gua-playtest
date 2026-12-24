@@ -97,11 +97,22 @@ internal sealed partial class ScriptedUiExplore : IExploreResynchronizingFeed, I
         {
             token.ThrowIfCancellationRequested();
             if (Volatile.Read(ref released) != 0) throw new InvalidOperationException("ExplorePublicSourceClosed");
-            latest = CapturePublic(); token.ThrowIfCancellationRequested(); return true;
+            latest = CapturePublic().Projection; token.ThrowIfCancellationRequested(); return true;
         }
     }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default));
 
-    private ProjectedPlannerState CapturePublic(bool resubscribe = false)
+    internal readonly record struct PublicSample(ProjectedPlannerState Projection, TimeSpan? CapturedAt)
+    {
+        internal ExploreObservation Combine(RunObservation judgement, ProgressObservation progress, PublicWait? wait)
+        {
+            // The private feed can complete after a public within boundary.
+            // Only the Run owner confirms the result against its real deadline.
+            if (CapturedAt is { } at) wait?.Observe(Projection, at);
+            return new(judgement, Projection, progress);
+        }
+    }
+
+    private PublicSample CapturePublic(bool resubscribe = false)
     {
         lock (resources)
         {
@@ -119,12 +130,13 @@ internal sealed partial class ScriptedUiExplore : IExploreResynchronizingFeed, I
             finally { Volatile.Write(ref activeRead, null); }
         }
     }
-    private ProjectedPlannerState CapturePublic(BridgeObservations publicSource)
+    private PublicSample CapturePublic(BridgeObservations publicSource)
     {
         verify();
         // Values belong to one immutable native tree bracketed by actual
         // source/profile/epoch checks, rather than separate per-field RPCs.
         var snapshot = publicSource.ReadPlayerSnapshot(reads);
+        var capturedAt = clock.Elapsed;
         using var metadata = publicSource.CreateGuardedUiClick();
         var definitionsJson = metadata.GetGameInputActionsJson();
         if (Encoding.UTF8.GetByteCount(definitionsJson) > maxBytes ||
@@ -152,7 +164,7 @@ internal sealed partial class ScriptedUiExplore : IExploreResynchronizingFeed, I
         var observation = ProjectPublic(id, snapshot, reads);
         verify();
         recordPublic(id, snapshot);
-        return new(id, observation, definitions, reads.Select(x => (JsonObject)x.DeepClone()).ToArray(), program?.Waits ?? []);
+        return new(new(id, observation, definitions, reads.Select(x => (JsonObject)x.DeepClone()).ToArray(), program?.Waits ?? []), capturedAt);
     }
 
     internal static JsonObject ProjectPublic(string id, UiSnapshotReads snapshot, JsonObject[] reads)
@@ -192,20 +204,19 @@ internal sealed partial class ScriptedUiExplore : IExploreResynchronizingFeed, I
 
     private async ValueTask<ExploreObservation> CaptureAsync(CancellationToken token, bool full)
     {
-        var projection = await Task.Factory.StartNew(() =>
+        var sample = await Task.Factory.StartNew(() =>
         {
             // An obsolete capture token is not permission to destroy this Run's
             // public connection. SDK calls are finite; the owner joins before reuse.
             token.ThrowIfCancellationRequested();
             // The guarded channel may still be inside a synchronous send or poll.
             // Do not acquire its lock to decide whether to capture public state.
-            var value = settling ? StaleWhileSettling(latest!) : CapturePublic(full);
+            var value = settling ? new PublicSample(StaleWhileSettling(latest!), null) : CapturePublic(full);
             token.ThrowIfCancellationRequested(); return value;
         }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
         var observation = await Feed.CaptureAsync(token).ConfigureAwait(false);
-        latest = projection;
-        Volatile.Read(ref activeWait)?.Observe(projection, observation.CapturedAt);
-        return Frame(observation, projection);
+        latest = sample.Projection;
+        return Frame(observation, sample);
     }
     internal static ProjectedPlannerState StaleWhileSettling(ProjectedPlannerState original)
     {
@@ -254,11 +265,12 @@ internal sealed partial class ScriptedUiExplore : IExploreResynchronizingFeed, I
         }
     }
     public ValueTask WaitForChangeAsync(CancellationToken token) => Feed.WaitForChangeAsync(token);
-    private ExploreObservation Frame(RunObservation observation, ProjectedPlannerState projection)
-        => new(observation, projection, program is not null
+    private ExploreObservation Frame(RunObservation observation, PublicSample sample)
+        => sample.Combine(observation, program is not null
             ? judgement().LatestProgress ?? throw new InvalidOperationException("ExploreProgressMissing")
             : new(observation.CapturedAt,
-            new Dictionary<string, Runner.Conditions.ConditionObservationUnit>(), new Dictionary<string, Runner.Conditions.ConditionLeafObservation>()));
+            new Dictionary<string, Runner.Conditions.ConditionObservationUnit>(), new Dictionary<string, Runner.Conditions.ConditionLeafObservation>()),
+            Volatile.Read(ref activeWait));
 
     internal ValueTask<bool> ExecuteAsync(RunSession run, PreparedHost prepared, ResourceLimits limits,
         string runId, string publicObjective, PlannerCheckpoint[]? publicCheckpoints,
@@ -268,7 +280,7 @@ internal sealed partial class ScriptedUiExplore : IExploreResynchronizingFeed, I
         var planner = new Script(program?.Proposals.Decisions ?? [clickDecision!], program is null && !hasSuccess);
         var gate = plannerGate = new PlannerGate(run, clock, this, runId, publicObjective, limits, publicCheckpoints);
         return ExploreDriver.ExecuteRunningAsync(run, gate, planner, this, new Work(this, run.Limits.WaitTimeout),
-            progress, limits, Frame(prepared.Boundary.InitialObservation, latest!),
+            progress, limits, Frame(prepared.Boundary.InitialObservation, new(latest!, null)),
             _ => ValueTask.FromResult(true), cleanup, caller, summary => lastProgress = summary);
     }
 

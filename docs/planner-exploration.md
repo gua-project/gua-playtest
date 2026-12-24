@@ -42,6 +42,7 @@ gua-playtest explore --json
 各要素は [PlannerDecision](schemas/planner-decision.schema.json) の `decision` 本体。Run・要求・観測の ID は Runner が発行し、台本アダプターが応答に付ける。
 `--explore-policy` は信頼する実行者の別ファイル。省略時は追加の読み取り・待機条件・指標・比較項目を設定しない。
 各ファイルは許可ルート内で最大 4 MiB、深さ64、50,000ノード。重複キー、不正な外枠、未許可の設定は起動前に拒否する。
+実行条件には台本と設定をそれぞれ秘匿処理して計算した SHA-256 を記録する。全文のノード数を Trace のイベント数に算入しない。保存する要約や Trace には引き続き Environment の保存上限が適用される。
 各提案の未知の制御項目や複数の操作種別は判断時に拒否し、未送信なら残りの判断予算内で次へ進む。台本の末尾では `finish / cannotProceed` を報告する。先頭に戻ることはない。
 
 | 指定 | 許可される操作と条件 |
@@ -77,6 +78,7 @@ Goal・Setup・[Checkpoint](scenario-checkpoints.md) の採点と Planner 公開
 
 - `publicReads` は操作前提に追加する公開 read。指定がなく UI の許可もない場合は実際の時刻と取得元を持つ空の読み取り範囲になる。
 - `publicWaitConditions` は実行者が公開した条件だけを登録する。複合条件の全枝が公開 read を使う必要がある。対象検索は同じ selector の `id` 読み取りを必要とする。欠損・省略から対象の不存在を推定しない。連続履歴が必要な正の保持時間は使用できない。
+- 待機条件の `withinMilliseconds` は公開 UI の取得時刻で判定する。後続の採点が遅れても、期限ちょうどに取得した値は時間条件を満たせる。ただし待機自体の実時間上限までに結果を確認できなければ `WaitExpired` になる。
 - `metrics` の各要素は安定した `id`、数値の `read`、`direction`（`minimize` または `maximize`）、正の有限値 `minImprovement` を持つ。最良値から閾値以上の改善だけを記録する。
 - `situationReads` は反復を比較するための値。フレーム、アニメーション、実行時 ID などの変化を進捗に使わない。`id` と `parentId` は拒否する。指標と状況比較の項目は公開 read と重複させない。
 
@@ -147,8 +149,10 @@ Replay は固定した Plan に従い、探索の回復を使わない。
 | AT-PLANNER-003、AT-OBS-006 | `LostPublicBaselineIsRebuiltBeforeReplanningAndDoesNotGrantAnAction` と `AFailedResubscriptionHasOneFiniteWindowAndNeverReopensTheOldRequest` で再取得失敗時の追加判断は0。`ProjectionPreservesCompletenessAndNoInventedValue` と `ARealEmptyCollectionRemainsAvailableAndHasAnExplicitZeroLength` で欠損と空の値を区別。[実接続](../tests/Gua.Playtest.Bridge.Tests/RealBridgeTests.cs) の `GetterFailureGapAndResetAreNotEmptySuccessAndResubscribeDoesNotRestoreHistory` で履歴を復元しない。 |
 | AT-PLANNER-004、AT-PLANNER-005、AT-CLOCK-005 | `MultipleKindsAndUnboundedOrPrivilegedCommandsConsumeOnlyOneDecision`、`PartialMalformedAndDuplicateKeysDoNotExecute`、`GuaRejectsAnOpenHoldOrUnsupportedClockBeforeAnyReservation`、`ProposedExecutionTimeoutHasAnExclusiveRealDeadlineEvenOnSimulationTime` で複数種別・不完全応答・区間外保持・時間超過を禁止。[対象の再検証](../tests/Gua.Playtest.Foundation.Tests/ScriptedExploreRuntimeTests.cs) で revision が変わっても有効な同じ対象なら許す。 |
 | AT-PLANNER-006、AT-ASSERT-010 | `AListedWaitStillRequiresAllItsNestedReadsToBePublic` と `PlannerPolicyBindsPublicConditionsAndPrivateMetricsBeforeLaunch` で非公開の枝や同一項目の別表記を拒否。非公開条件の有無は `PermissionDenied` から区別できない。 |
+| AT-PLANNER-004、AT-CLOCK-005 | `PublicWaitUsesItsOwnCaptureButCannotExtendTheRealDeadline` で100 msでの取得と101 msでの取得を区別し、非公開観測の遅れによって実時間上限が延びないことも確認する。 |
 | AT-PLANNER-007 | `UnresponsivePlannerClosesAuthorityReleasesThenCancelsAndIgnoresLateReply`、`BlockingBackendCannotHoldTheOwnerAtEntryOrDuringInterrupt` で同期停止や中断通知の停止を含め、解除順・期限・遅延後の未送信を確認する。 |
 | AT-PLANNER-009 | [CodexProtocolTests](../tests/Gua.Playtest.Foundation.Tests/CodexProtocolTests.cs) の `RedactionPrecedesSendingGameTextAndDoesNotBecomeInstructions` は模擬通信。[ArtifactTests](../tests/Gua.Playtest.Foundation.Tests/ArtifactTests.cs) と台本試験で保存時の秘匿を検査する。実 Provider は OPEN-09。 |
+| AT-PLANNER-009、AT-PLANNER-010 | `PlannerDigestsRedactBeforeHashingWithoutRaisingWriterLimits` で秘匿対象だけが異なる入力のハッシュが一致し、保存上限が維持されることを確認する。台本試験の `long-script` と `long-invalid` では有効な1,000件の先頭で終了し、長い不正提案は未送信で再判断する。 |
 | AT-INPUT-001、AT-INPUT-003、AT-GOAL-003 | `PlannerScriptRunsOnlyApprovedTurnsOnTheGuardedPlayerHost` で未承認設定は起動0件、時刻保証のない区間は送信0件、許可された Gua 操作だけを消費。[実接続](../tests/Gua.Playtest.Bridge.Tests/RealBridgeTests.cs) の `NativeGuardRechecksMapAtConsumptionAfterSuccessfulEnqueue` で定義変更時の消費を拒否。[準備試験](../tests/Gua.Playtest.Foundation.Tests/ObservationRuntimeTests.cs) の `A_fixture_load_is_authorized_once_and_never_proves_the_precondition` で初期条件を別に検査する。旧クライアント全体の互換性は対象外。 |
 | AT-STALL-001、AT-GOAL-002 | `UndefinedAndMissingProgressAreUnknownNotZeroAndRevisionAnimationIsNotProgress` と `PlannerFinishNeverGradesMachineGoal` で指標なし、未検証終了と Goal 成立を分離する。[1クリック試験](../tests/Gua.Playtest.Foundation.Tests/ScriptedExploreRuntimeTests.cs) の `objective-only` と `objective-no-click` で同じ終了5でも確認済みクリック後の終了と回復予算切れの原因を区別する。 |
 | AT-STALL-002 | `BestValueDoesNotResurrectAcrossRecoveryOrRuntimeReplacementAndSmallChangesAccumulate` で HP の往復は1回だけ改善。`ScenarioCheckpointProgressIsOptInOnceAndPrivateThroughRecovery` で初期成立・再取得を加算しない。 |

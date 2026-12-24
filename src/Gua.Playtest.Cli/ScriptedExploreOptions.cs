@@ -31,7 +31,8 @@ internal sealed class ScriptedExploreOptions
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true, MaxDepth = 64
+        RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true, MaxDepth = PlannerExchange.MaxDepth,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
     private readonly Policy policy;
@@ -142,12 +143,12 @@ internal sealed class ScriptedExploreOptions
         _ => false
     };
 
-    internal void Describe(JsonObject configuration, PersistenceRedactor redactor, ArtifactLimits limits)
+    internal void Describe(JsonObject configuration, PersistenceRedactor redactor)
     {
         string Digest(object value)
         {
-            var copy = redactor.RedactDocument(JsonSerializer.SerializeToElement(value, Binding), limits);
-            return Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(copy)));
+            var copy = redactor.RedactPlannerInput(JsonSerializer.SerializeToElement(value, Binding));
+            return Convert.ToHexStringLower(SHA256.HashData(System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(copy)));
         }
         // Keep raw proposals and private progress definitions out of runtime copies and diagnostics.
         configuration["plannerScriptSha256"] = Digest(Proposals);

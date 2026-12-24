@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using Gua.Playtest.Cli;
 using Gua.Playtest.Core;
 using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.Core.Contracts;
@@ -74,6 +75,48 @@ public sealed class ExploreTests
             hp.HasValue ? new Dictionary<string, ConditionLeafObservation> { ["hp"] = new("scope", true,
                 [new(identity, "{\"type\":\"number\",\"value\":" + hp.Value.ToString("R", CultureInfo.InvariantCulture) + "}")]) } : new Dictionary<string, ConditionLeafObservation>(), situation);
     private static ProgressDefinitions Metric(double improvement = 10) => new([], [new("hp", Read(), MetricDirection.Minimize, improvement, new(100, 1024))]);
+
+    [Theory]
+    [InlineData(90, 130, true)]
+    [InlineData(100, 130, true)]
+    [InlineData(101, 130, false)]
+    [InlineData(100, 1000, true)]
+    public void PublicWaitUsesItsOwnCaptureButCannotExtendTheRealDeadline(int publicMs, int privateMs, bool satisfied)
+    {
+        var s = new Setup();
+        var approval = s.Run.ApproveObservation(TimeSpan.FromSeconds(1))!;
+        var condition = PreparedCondition.Create(new JsonObject
+        {
+            ["kind"] = "time", ["withinMilliseconds"] = 100,
+            ["condition"] = new JsonObject
+            {
+                ["kind"] = "assertion", ["read"] = Read("bool"), ["quantifier"] = "one", ["operator"] = "equals",
+                ["expected"] = new JsonObject { ["type"] = "bool", ["value"] = true }
+            }
+        }, new(100, 1024));
+        var wait = new ScriptedUiExplore.PublicWait(condition, condition.Start(s.Clock));
+        s.Clock.At(publicMs);
+        var projection = s.Feed.Frame().Public;
+        projection.Observation["reads"] = new JsonArray(new JsonObject
+        {
+            ["read"] = Read("bool"), ["status"] = "available",
+            ["value"] = new JsonObject { ["type"] = "bool", ["value"] = true }
+        });
+        var sample = new ScriptedUiExplore.PublicSample(projection, s.Clock.Elapsed);
+        s.Clock.At(privateMs);
+        var judgement = s.Feed.Frame();
+        var frame = sample.Combine(judgement.Run, judgement.Progress, wait);
+        Assert.Same(judgement.Run, frame.Run);
+        Assert.Equal(s.Clock.Elapsed, frame.Progress.CapturedAt);
+        Assert.Equal(satisfied, wait.Result.Task.IsCompletedSuccessfully);
+        if (satisfied && privateMs < 1000) Assert.True(approval.ConfirmResult());
+        else
+        {
+            s.Clock.At(1000);
+            Assert.False(approval.ConfirmResult());
+            Assert.Equal(RunReason.WaitExpired, s.Run.Evaluate()!.Cause.Reason);
+        }
+    }
 
     [Fact]
     public void BestValueDoesNotResurrectAcrossRecoveryOrRuntimeReplacementAndSmallChangesAccumulate()

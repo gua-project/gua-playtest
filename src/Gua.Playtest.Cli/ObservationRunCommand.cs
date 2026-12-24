@@ -111,7 +111,7 @@ internal static class ObservationRunCommand
             {
                 var configured = JsonNode.Parse(runtimeConfiguration.GetRawText())!.AsObject();
                 configured["driver"] = driverName; configured["planner"] = scriptedTurns ? "scripted" : "scripted-one-ui-click";
-                program?.Describe(configured, redactor, artifactLimits);
+                program?.Describe(configured, redactor);
                 configured["publicObservationProfile"] = "Player";
                 runtimeConfiguration = redactor.RedactDocument(JsonSerializer.SerializeToElement(configured), artifactLimits);
             }

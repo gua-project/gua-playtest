@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Gua.Playtest.Cli;
 using Gua.Playtest.Core.Contracts;
+using Gua.Playtest.Runner.Artifacts;
 using Gua.Testing;
 using Xunit;
 
@@ -8,6 +9,36 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed partial class ObservationRuntimeTests
 {
+    [Fact]
+    public async Task PlannerDigestsRedactBeforeHashingWithoutRaisingWriterLimits()
+    {
+        var fixtures = Path.Combine(Repository, "fixtures", "contracts");
+        var validator = StaticPathAuthority.Validator([fixtures]);
+        var scenario = Assert.IsType<ScenarioDocument>((await validator.ValidateFileAsync(Path.Combine(fixtures, "scenario.json"))).Document);
+        var environment = Assert.IsType<EnvironmentDocument>((await validator.ValidateFileAsync(Path.Combine(fixtures, "environment.json"))).Document);
+        scenario = scenario with { Goal = scenario.Goal with { Success = null } };
+        environment = environment with { Connection = environment.Connection with { Credential = null } };
+        var redactor = new PersistenceRedactor(["hidden-one", "hidden-two"], ["password"]);
+        var writer = new ArtifactLimits(65536, 524288, 1000, 16384);
+        string Digest(string secret, string password, string report)
+        {
+            JsonNode nested = new JsonObject { ["password"] = password, ["note"] = secret };
+            for (int i = 0; i < 60; ++i) nested = new JsonArray(nested);
+            var proposal = new JsonObject { ["kind"] = "finish", ["report"] = report, ["untrusted"] = nested };
+            var program = new ScriptedExploreOptions(new(1, [proposal]), new(1), scenario, environment, new(), new(100, 1024));
+            var configuration = new JsonObject();
+            program.Describe(configuration, redactor);
+            Assert.DoesNotContain(secret, configuration.ToJsonString());
+            Assert.DoesNotContain(password, configuration.ToJsonString());
+            Assert.Throws<ArtifactLimitException>(() => redactor.RedactDocument(
+                System.Text.Json.JsonSerializer.SerializeToElement(proposal), writer));
+            return configuration["plannerScriptSha256"]!.GetValue<string>();
+        }
+        var digest = Digest("hidden-one", "masked-one", "goalClaimed");
+        Assert.Equal(digest, Digest("hidden-two", "masked-two", "goalClaimed"));
+        Assert.NotEqual(digest, Digest("hidden-one", "masked-one", "stuck"));
+    }
+
     [Fact]
     public async Task PlannerPolicyBindsPublicConditionsAndPrivateMetricsBeforeLaunch()
     {
@@ -65,6 +96,8 @@ public sealed partial class ObservationRuntimeTests
     [InlineData("repeat", 1, 2)]
     [InlineData("metric", 1, 1)]
     [InlineData("zero-scope", 5, 0)]
+    [InlineData("long-script", 5, 0)]
+    [InlineData("long-invalid", 0, 1)]
     [InlineData("private-wait", 2, 0)]
     [InlineData("unauthorized", 2, 0)]
     [InlineData("duplicate", 2, 0)]
@@ -142,6 +175,20 @@ public sealed partial class ObservationRuntimeTests
             proposals.Add(JsonNode.Parse("""{"kind":"execute","mode":"single","action":{"kind":"raw","input":{"offsetMilliseconds":0,"kind":2,"operation":1,"target":"KeyJ"}}}"""));
             proposals.Add(Click());
         }
+        else if (mode == "long-script")
+        {
+            limits["traceMaxEvents"] = 1000;
+            scenario["goal"]!.AsObject().Remove("success");
+            for (var i = 0; i < 1000; i++)
+                proposals.Add(new JsonObject { ["kind"] = "finish", ["report"] = "goalClaimed" });
+        }
+        else if (mode == "long-invalid")
+        {
+            var invalid = Click();
+            invalid["memo"] = new string('x', 65537);
+            proposals.Add(invalid);
+            proposals.Add(Click());
+        }
         else if (mode == "zero-scope")
         {
             scenario["goal"]!.AsObject().Remove("success");
@@ -167,7 +214,7 @@ public sealed partial class ObservationRuntimeTests
             ? """{"schemaVersion":1,"decisions":[{"kind":"finish","kind":"execute"}]}"""
             : new JsonObject { ["schemaVersion"] = 1, ["decisions"] = proposals }.ToJsonString());
         var options = new List<string> { "--planner-script", FileAt("proposals"), "--explore-policy", FileAt("policy") };
-        if (mode != "zero-scope") options.AddRange(["--target-id", "start"]);
+        if (mode is not ("zero-scope" or "long-script")) options.AddRange(["--target-id", "start"]);
         if (mode == "input") options.AddRange(["--allow-button", "move", "--allow-key", "KeyJ"]);
         using var output = new StringWriter();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -231,6 +278,16 @@ public sealed partial class ObservationRuntimeTests
             case "zero-scope":
                 Assert.Equal("ExplorationFinished", result["code"]!.GetValue<string>());
                 Assert.Equal(["PermissionDenied", "Approved", "Confirmed"], feedback);
+                break;
+            case "long-script":
+                Assert.Equal("ExplorationFinished", result["code"]!.GetValue<string>());
+                Assert.Equal(1, details["decisions"]!.GetValue<int>());
+                Assert.Equal(["Approved", "Confirmed"], feedback);
+                break;
+            case "long-invalid":
+                Assert.Equal("GoalSatisfied", result["code"]!.GetValue<string>());
+                Assert.Equal(2, details["decisions"]!.GetValue<int>());
+                Assert.Equal(["OutputInvalid", "Approved", "Confirmed"], feedback);
                 break;
         }
     }
