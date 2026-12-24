@@ -88,6 +88,9 @@ internal sealed record CheckpointArchive(int SchemaVersion, string RunId, RunIde
         Require(SchemaVersion == 1 && RunId == runId && Identity == identity && ScenarioCopySha256 == copyHash &&
             Checkpoints.Length is > 0 and <= 100 && Checkpoints.Length == definitions.Length);
         int history = 0, losses = 0;
+        // The simpler BeginRunning() adapter has no certified initial capture.
+        // Its observation #1 can be a normal, counted reach.
+        var hasInitialCapture = Checkpoints.Any(point => point?.Initial is not null);
         var captures = new SortedDictionary<long, (TimeSpan Real, TimeSpan Condition, bool Confirmation)>();
         var actions = new Dictionary<long, (long? Number, bool Incomplete)>();
         void Capture(long number, TimeSpan time, TimeSpan condition, bool confirmation)
@@ -121,17 +124,21 @@ internal sealed record CheckpointArchive(int SchemaVersion, string RunId, RunIde
             Require(point.FirstConfirmedAt.HasValue == reached && point.LastConfirmedAt.HasValue == reached &&
                 (!reached || point.FirstConfirmedAt >= TimeSpan.Zero && point.LastConfirmedAt >= point.FirstConfirmedAt));
             if (!point.InitiallyReached && point.ReachCount == 1) Require(point.FirstConfirmedAt == point.LastConfirmedAt);
-            var arrivals = new HashSet<long>();
+            // A cursor gap alone can coexist with True or False. Unavailable
+            // observations cannot count as a reach or re-arm another reach.
+            var unavailable = point.Losses.Where(item => item is { Missing: true } or { UnknownCode: not null })
+                .Select(item => item.ObservationNumber).ToHashSet();
             long previous = 0;
             if (point.Initial is { } initial)
             {
                 Require(initial.RunElapsed == TimeSpan.Zero && initial.ConditionElapsed == TimeSpan.Zero &&
-                    initial.ObservationNumber == 1 && initial.PreviousActionNumber is null);
+                    initial.ObservationNumber == 1 && initial.PreviousActionNumber is null &&
+                    !initial.ActionReferenceIncomplete && !initial.UsesConfirmationTime);
                 Reach(initial);
             }
             foreach (var reach in point.Reaches)
             {
-                if (reach is null || reach.ObservationNumber <= 1) throw new InvalidDataException();
+                if (reach is null || hasInitialCapture && reach.ObservationNumber == 1) throw new InvalidDataException();
                 Reach(reach);
             }
             void Reach(CheckpointReach reach)
@@ -144,7 +151,15 @@ internal sealed record CheckpointArchive(int SchemaVersion, string RunId, RunIde
                 Capture(reach.ObservationNumber, reach.RunElapsed, reach.ConditionElapsed, reach.UsesConfirmationTime);
                 var action = (reach.PreviousActionNumber, reach.ActionReferenceIncomplete);
                 if (!actions.TryAdd(reach.ObservationNumber, action)) Require(actions[reach.ObservationNumber] == action);
-                arrivals.Add(reach.ObservationNumber);
+                Require(!unavailable.Contains(reach.ObservationNumber));
+                if (previous != 0)
+                {
+                    // Only reject an impossible history. False samples themselves
+                    // are not persisted. Walk the bounded losses, never an ordinal range.
+                    var candidate = previous + 1;
+                    while (unavailable.Contains(candidate)) candidate++;
+                    Require(candidate < reach.ObservationNumber);
+                }
                 previous = reach.ObservationNumber;
             }
             if (reached && !point.HistoryTruncated)
@@ -155,8 +170,6 @@ internal sealed record CheckpointArchive(int SchemaVersion, string RunId, RunIde
                 if (item is null) throw new InvalidDataException();
                 Require(item.ObservationNumber > previous && (item.Missing || item.Gap || item.UnknownCode.HasValue) &&
                     (!item.Missing || !item.Gap && item.UnknownCode is null));
-                // A cursor gap alone can coexist with a latched True. Missing/Unknown cannot.
-                if (item.Missing || item.UnknownCode.HasValue) Require(!arrivals.Contains(item.ObservationNumber));
                 Capture(item.ObservationNumber, item.RunElapsed, item.ConditionElapsed, item.UsesConfirmationTime);
                 previous = item.ObservationNumber;
             }
@@ -171,11 +184,41 @@ internal sealed record CheckpointArchive(int SchemaVersion, string RunId, RunIde
                 Require(point.MissingSamples == missing && point.UnknownSamples == unknown && point.HadGap == gap &&
                     point.LastUnknownCode == point.Losses.LastOrDefault(item => item.UnknownCode.HasValue)?.UnknownCode);
         }
+        // RunLimits allows at least 32 entries. The two separate histories
+        // share the same cap, so either truncated one fixes that cap for both.
+        if (Checkpoints.Any(p => p.HistoryTruncated)) Require(history >= 32 && history >= losses);
+        if (Checkpoints.Any(p => p.LossHistoryTruncated)) Require(losses >= 32 && losses >= history);
+        // The monitor visits definitions in order. A final interrupted capture
+        // can stop partway, but every earlier capture reached all definitions.
+        long processed = Math.Max(0, captures.Keys.LastOrDefault() - 1);
+        for (var index = Checkpoints.Length - 1; index >= 0; index--)
+        {
+            var point = Checkpoints[index];
+            if (point.Status == CheckpointStatus.NotEvaluated)
+            {
+                Require(point.MissingSamples >= processed);
+                for (int i = 0; i < point.Losses.Count; i++)
+                    Require(point.Losses[i].Missing && point.Losses[i].ObservationNumber == i + 1);
+                processed = point.MissingSamples;
+            }
+            else
+            {
+                processed = Math.Max(processed, point.Reaches.LastOrDefault()?.ObservationNumber ?? 1);
+                processed = Math.Max(processed, point.Losses.LastOrDefault()?.ObservationNumber ?? 1);
+            }
+        }
         TimeSpan last = default, lastCondition = default;
-        foreach (var pair in captures.Values)
+        long lastAction = 0;
+        foreach (var (number, pair) in captures)
         {
             Require(pair.Real >= last && pair.Condition >= lastCondition);
             last = pair.Real; lastCondition = pair.Condition;
+            if (actions.TryGetValue(number, out var action) && !action.Incomplete)
+            {
+                var ordinal = action.Number ?? 0;
+                Require(ordinal >= lastAction);
+                lastAction = ordinal;
+            }
         }
     }
 

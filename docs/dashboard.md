@@ -69,7 +69,10 @@ navigation; the iframe sandbox blocks navigation of the dashboard window.
 The list represents registered Scenario execution, not coverage of all game
 features or a guarantee of game quality. Partial indexing cannot certify either
 the latest result or absence of Runs: `IndexIncomplete` remains explicit after
-an artifact-root failure or an indexing limit.
+an artifact-root failure or an indexing limit. If `run.json` or a required
+reference exceeds the file budget, `RunMetadataTooLarge` blocks a latest or
+unrun claim even when another Run fits the limit. An oversized attachment alone
+does not invalidate a known target.
 
 ## Host integration
 

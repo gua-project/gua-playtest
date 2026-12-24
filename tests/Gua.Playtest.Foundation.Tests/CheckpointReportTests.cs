@@ -8,8 +8,10 @@ using Gua.Playtest.Cli;
 using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Artifacts;
+using Gua.Playtest.Runner.Conditions;
 using Gua.Playtest.Runner.Dashboard;
 using Gua.Playtest.Runner.Execution;
+using Gua.Playtest.Runner.Exploration;
 using Xunit;
 
 namespace Gua.Playtest.Foundation.Tests;
@@ -32,11 +34,12 @@ public sealed partial class CheckpointReportTests : IDisposable
         static CheckpointReach Reach(int time, int number, int? action = null) =>
             new(Ms(time), Ms(time), false, number, action, ["state-" + number, "private-echo"], false);
         return [
-            new("A", CheckpointStatus.Reached, null, Ms(75), Ms(135), 2, [Reach(75, 3, 1), Reach(135, 5, 2)],
+            // #4 is unknown. #5 can establish False before the next reach.
+            new("A", CheckpointStatus.Reached, null, Ms(75), Ms(135), 2, [Reach(75, 3, 1), Reach(135, 6, 2)],
                 0, 1, EvaluationCode.Gap, true, [new(Ms(100), Ms(100), false, 4, false, true, EvaluationCode.Gap)], 0),
             new("B", CheckpointStatus.InitiallyReached, Reach(0, 1), Ms(0), Ms(0), 0, [], 0, 0, null, false, [], 0),
             new("C", CheckpointStatus.Reached, null, Ms(40), Ms(40), 1, [Reach(40, 2)], 0, 0, null, false, [], 0),
-            new("D", CheckpointStatus.NotEvaluated, null, null, null, 0, [], 1, 0, null, false,
+            new("D", CheckpointStatus.Indeterminate, null, null, null, 0, [], 1, 0, null, false,
                 [new(Ms(0), Ms(0), false, 1, true, false, null)], 0),
             new("E", CheckpointStatus.Indeterminate, null, null, null, 0, [], 0, 1, EvaluationCode.Stale, false,
                 [new(Ms(40), Ms(40), false, 2, false, false, EvaluationCode.Stale)], 0),
@@ -44,16 +47,17 @@ public sealed partial class CheckpointReportTests : IDisposable
         ];
     }
 
-    private static byte[] Scenario(string name)
+    private static byte[] Scenario(string name) => Encoding.UTF8.GetBytes(ContractJson.Serialize(Definition(name)));
+
+    private static ScenarioDocument Definition(string name)
     {
         var condition = JsonNode.Parse("""{"kind":"targets","operator":"exists","target":{"source":"world"}}""")!.AsObject();
-        var scenario = new ScenarioDocument("chests", "v1", name,
+        return new ScenarioDocument("chests", "v1", name,
             new("PRIVATE_OBJECTIVE", condition, null) { Name = "村に帰還", Description = "最終地点" }, new(5000, 10, null), null)
         {
             Checkpoints = Evidence().Select((item, i) => new ScenarioCheckpointDefinition(item.Id,
                 "宝箱" + item.Id + "取得", condition, i == 0 ? Injection : "private-echo", ExposeToPlanner: true)).ToArray()
         };
-        return Encoding.UTF8.GetBytes(ContractJson.Serialize(scenario));
     }
 
     private void Register(string name = "宝箱回収")
@@ -66,7 +70,8 @@ public sealed partial class CheckpointReportTests : IDisposable
     }
 
     private RunArtifactStore Save(CheckpointResult[]? evidence = null, bool collision = false, bool legacy = false,
-        bool fail = false, ArtifactLimits? limits = null, string[]? sensitive = null, bool replace = false)
+        bool fail = false, ArtifactLimits? limits = null, string[]? sensitive = null, bool replace = false,
+        RunSnapshot? captured = null)
     {
         Register();
         var bytes = Scenario("宝箱回収");
@@ -75,10 +80,10 @@ public sealed partial class CheckpointReportTests : IDisposable
         var identity = new RunIdentity("chests", "v1", Hash(bytes), Build, EnvironmentHash);
         Assert.True(store.BeginPreparation(new("player", [], new Dictionary<string, string>(),
             [new("scenario",scenario.RootElement)], identity, DateTimeOffset.UtcNow)).Saved);
-        var snapshot = new RunSnapshot(Passed, [], []) { Checkpoints = evidence ?? Evidence(), GoalVerified = true };
+        var snapshot = captured ?? new RunSnapshot(Passed, [], []) { Checkpoints = evidence ?? Evidence(), GoalVerified = true };
         Assert.True((legacy ? store.ConfirmPrimary(Passed, [], [], []) : store.ConfirmPrimary(snapshot, [], [])).Saved);
         if (collision) File.WriteAllText(Path.Combine(store.DirectoryPath, "checkpoints.json"), "other");
-        var outcome = new RunOutcome(Passed, [], [], [])
+        var outcome = new RunOutcome(snapshot.Primary, snapshot.Events, [], snapshot.Exceptions)
             { Checkpoints = legacy ? [] : replace ? Evidence() : snapshot.Checkpoints };
         var result = store.Complete(outcome, [new(ArtifactKind.Trace, ArtifactState.OmittedOnSuccess),
             new(ArtifactKind.Recording, ArtifactState.NotExecuted)], [], DateTimeOffset.UtcNow);
@@ -98,6 +103,35 @@ public sealed partial class CheckpointReportTests : IDisposable
         var exit = await CliApplication.ExecuteAsync(json ? ["report", "--json", ..args] : ["report", ..args],
             output, diagnostics, CancellationToken.None);
         return (exit, output.ToString());
+    }
+
+    [Fact]
+    public async Task SimpleAdapterFirstSampleIsANormalReachWithObservationOne()
+    {
+        var definition = Definition("宝箱回収");
+        var options = new AssertionOptions(100, 1024);
+        var definitions = ProgressDefinitions.FromScenarioCheckpoints(definition, options);
+        var clock = new FakeClock();
+        var session = new RunSession(new(Ms(5000), Ms(2000), Ms(1000), Ms(1000), Ms(1000), Ms(1000), 10, 10, 2, 32),
+            clock, clock, PreparedCondition.Create(definition.Goal.Success!, options), scenarioProgress: definitions);
+        session.BeginPreparation();
+        session.BeginRunning();
+        await clock.DelayAsync(Ms(5), default);
+        var unit = new ConditionObservationUnit([KeyValuePair.Create("$",
+            new ConditionLeafObservation("scope", true, [new("chest", """{"type":"bool","value":true}""")], true))]);
+        var observed = new CheckpointObservation(definition.Checkpoints!.Select(p => new CheckpointUnit(p.Id, unit, ["state-1"])));
+        Assert.Equal(ResultStatus.Passed, session.Evaluate(unit, clock.Elapsed, checkpoints: observed)!.Status);
+        var captured = session.CapturePrimary();
+        Assert.All(captured.Checkpoints, p =>
+        {
+            Assert.Null(p.Initial);
+            Assert.Equal(CheckpointStatus.Reached, p.Status);
+            Assert.Equal(1, Assert.Single(p.Reaches).ObservationNumber);
+        });
+        var detail = await Review(Save(captured: captured));
+        Assert.Equal("Saved", detail.CheckpointState);
+        Assert.Equal("Passed", detail.Run.State);
+        Assert.All(detail.Checkpoints, p => Assert.Equal(Ms(5), p.Evidence.FirstConfirmedAt));
     }
 
     [Fact]
@@ -121,7 +155,7 @@ public sealed partial class CheckpointReportTests : IDisposable
         Assert.Equal("Saved", detail.CheckpointState);
         Assert.Equal(["A","B","C","D","E","F"], detail.Checkpoints.Select(c => c.Label.Id));
         Assert.Equal([CheckpointStatus.Reached, CheckpointStatus.InitiallyReached, CheckpointStatus.Reached,
-            CheckpointStatus.NotEvaluated, CheckpointStatus.Indeterminate, CheckpointStatus.NotReached],
+            CheckpointStatus.Indeterminate, CheckpointStatus.Indeterminate, CheckpointStatus.NotReached],
             detail.Checkpoints.Select(c => c.Evidence.Status));
         var a = detail.Checkpoints[0];
         Assert.Equal(Injection, a.Label.Description);
@@ -134,7 +168,7 @@ public sealed partial class CheckpointReportTests : IDisposable
         Assert.Equal(Ms(135), a.Evidence.LastConfirmedAt);
         Assert.Equal(2, a.Evidence.ReachCount);
         Assert.Equal(2, a.Evidence.Reaches[1].PreviousActionNumber);
-        Assert.Equal("state-5", Assert.Single(a.Evidence.Reaches[1].TraceObservationIds));
+        Assert.Equal("state-6", Assert.Single(a.Evidence.Reaches[1].TraceObservationIds));
         Assert.True(a.Evidence.Reaches[1].TraceReferencesIncomplete);
         Assert.Equal(EvaluationCode.Gap, Assert.Single(a.Evidence.Losses).UnknownCode);
         var bytes = await File.ReadAllBytesAsync(Path.Combine(store.DirectoryPath, "checkpoints.json"));
@@ -154,7 +188,7 @@ public sealed partial class CheckpointReportTests : IDisposable
                     effectiveEnvironmentSha256 = EnvironmentHash, postProcessingComplete = true,
                     checkpoints = detail.Checkpoints, video = detail.Video } }), 0);
         var body = Encoding.UTF8.GetString(projected);
-        foreach (var marker in new[] { "checkpoints", "Checkpoint", "playtestProgress", "video", "state-5", "onerror", "PRIVATE" })
+        foreach (var marker in new[] { "checkpoints", "Checkpoint", "playtestProgress", "video", "state-6", "onerror", "PRIVATE" })
             Assert.DoesNotContain(marker, body);
     }
 
@@ -170,7 +204,7 @@ public sealed partial class CheckpointReportTests : IDisposable
         Assert.Contains("村に帰還", text.Text);
         Assert.Contains("成立を確認", text.Text);
         Assert.Contains("初回 75 ms  最終 135 ms", text.Text);
-        Assert.Contains("2 回目  観測 #5  135 ms  Action #2  Game State state-5", text.Text);
+        Assert.Contains("2 回目  観測 #6  135 ms  Action #2  Game State state-6", text.Text);
         var result = await Report(true, [..args, "--output", html]);
         Assert.Equal(0, result.Exit);
         using var parsed = JsonDocument.Parse(result.Text);
@@ -213,6 +247,19 @@ public sealed partial class CheckpointReportTests : IDisposable
     [InlineData("different-action")]
     [InlineData("different-action-incomplete")]
     [InlineData("truncated-single-reach")]
+    [InlineData("adjacent-reach")]
+    [InlineData("unknown-between")]
+    [InlineData("missing-between")]
+    [InlineData("adjacent-initial")]
+    [InlineData("initial-collision")]
+    [InlineData("initial-action-missing")]
+    [InlineData("initial-confirmation")]
+    [InlineData("action-reversed")]
+    [InlineData("action-disappeared")]
+    [InlineData("premature-truncation")]
+    [InlineData("premature-loss-truncation")]
+    [InlineData("short-missing-history")]
+    [InlineData("nonconsecutive-missing")]
     [InlineData("negative-count")]
     [InlineData("invalid-time")]
     [InlineData("null-item")]
@@ -223,6 +270,7 @@ public sealed partial class CheckpointReportTests : IDisposable
         var path = Path.Combine(store.DirectoryPath, "checkpoints.json");
         var pointFile = JsonNode.Parse(await File.ReadAllBytesAsync(path))!;
         var a = pointFile["checkpoints"]![0]!;
+        var b = pointFile["checkpoints"]![1]!;
         var c = pointFile["checkpoints"]![2]!;
         switch (problem)
         {
@@ -272,6 +320,59 @@ public sealed partial class CheckpointReportTests : IDisposable
                 c["reaches"] = new JsonArray();
                 c["lastConfirmedAt"] = JsonValue.Create(Ms(41));
                 break;
+            case "adjacent-reach":
+                a["reaches"]![1]!["observationNumber"] = 4;
+                a["losses"]![0]!["observationNumber"] = 2;
+                a["losses"]![0]!["runElapsed"] = JsonValue.Create(Ms(40));
+                a["losses"]![0]!["conditionElapsed"] = JsonValue.Create(Ms(40));
+                break;
+            case "unknown-between":
+            case "missing-between":
+                a["reaches"]![1]!["observationNumber"] = 5;
+                if (problem == "missing-between")
+                {
+                    a["losses"]![0]!["missing"] = true;
+                    a["losses"]![0]!["gap"] = false;
+                    a["losses"]![0]!["unknownCode"] = null;
+                    a["unknownSamples"] = 0;
+                    a["lastUnknownCode"] = null;
+                    a["hadGap"] = false;
+                    a["missingSamples"] = 1;
+                }
+                break;
+            case "adjacent-initial":
+                b["reachCount"] = 1;
+                b["reaches"] = c["reaches"]!.DeepClone();
+                b["lastConfirmedAt"] = c["lastConfirmedAt"]!.DeepClone();
+                break;
+            case "initial-collision":
+                c["reaches"] = new JsonArray(b["initial"]!.DeepClone());
+                c["firstConfirmedAt"] = JsonValue.Create(Ms(0));
+                c["lastConfirmedAt"] = JsonValue.Create(Ms(0));
+                break;
+            case "initial-action-missing": b["initial"]!["actionReferenceIncomplete"] = true; break;
+            case "initial-confirmation":
+                b["initial"]!["usesConfirmationTime"] = true;
+                pointFile["checkpoints"]![3]!["losses"]![0]!["usesConfirmationTime"] = true;
+                break;
+            case "action-reversed": c["reaches"]![0]!["previousActionNumber"] = 2; break;
+            case "action-disappeared": a["reaches"]![1]!["previousActionNumber"] = null; break;
+            case "premature-truncation": c["reaches"] = new JsonArray(); break;
+            case "premature-loss-truncation":
+                a["losses"] = new JsonArray();
+                a["omittedLosses"] = 1;
+                break;
+            case "short-missing-history":
+            case "nonconsecutive-missing":
+                var d = pointFile["checkpoints"]![3]!;
+                d["status"] = "NotEvaluated";
+                if (problem == "nonconsecutive-missing")
+                {
+                    d["losses"]![0]!["observationNumber"] = 2;
+                    d["losses"]![0]!["runElapsed"] = JsonValue.Create(Ms(40));
+                    d["losses"]![0]!["conditionElapsed"] = JsonValue.Create(Ms(40));
+                }
+                break;
             case "negative-count": pointFile["checkpoints"]![0]!["reachCount"] = -1; break;
             case "invalid-time": pointFile["checkpoints"]![0]!["lastConfirmedAt"] = "00:00:00"; break;
             case "null-item": pointFile["checkpoints"]![2] = null; break;
@@ -298,6 +399,65 @@ public sealed partial class CheckpointReportTests : IDisposable
             "--approve-sharing", store.RunId, "--reviewed-for-secrets", "--qa-checkpoint", "A");
         Assert.Equal(2, qa.Exit);
         Assert.DoesNotContain("playtestProgress", qa.Text);
+    }
+
+    [Fact]
+    public async Task InterruptedCaptureCanLeaveLaterDefinitionsUnevaluated()
+    {
+        var original = Evidence();
+        var evidence = original.Select(p => new CheckpointResult(p.Id, CheckpointStatus.NotEvaluated,
+            null, null, null, 0, [], 0, 0, null, false, [], 0)).ToArray();
+        evidence[0] = original[3] with { Id = "A", Status = CheckpointStatus.NotEvaluated };
+        evidence[1] = original[1];
+        var detail = await Review(Save(evidence));
+        Assert.Equal("Saved", detail.CheckpointState);
+        Assert.Equal(1, detail.Checkpoints[0].Evidence.MissingSamples);
+        Assert.Equal(CheckpointStatus.InitiallyReached, detail.Checkpoints[1].Evidence.Status);
+        Assert.All(detail.Checkpoints.Skip(2), p => Assert.Equal(CheckpointStatus.NotEvaluated, p.Evidence.Status));
+    }
+
+    [Theory]
+    [InlineData(31, 30, true)]
+    [InlineData(30, 30, false)]
+    [InlineData(32, 30, false)]
+    [InlineData(31, 31, false)]
+    public async Task BothTruncatedHistoriesUseTheSameRunLimit(int reaches, int losses, bool valid)
+    {
+        var evidence = Evidence();
+        // C contributes one retained reach. A and D each contribute one loss.
+        evidence[0] = evidence[0] with
+        {
+            Reaches = Enumerable.Range(0, reaches).Select(i => new CheckpointReach(Ms(151 + 2*i), Ms(151 + 2*i),
+                false, 6 + 2*i, 1, ["a"], false)).ToArray(),
+            FirstConfirmedAt = Ms(151), LastConfirmedAt = Ms(151 + 2*reaches), ReachCount = reaches + 1
+        };
+        var e = evidence[4];
+        evidence[4] = e with
+        {
+            Losses = [e.Losses[0], ..Enumerable.Range(0, losses - 1).Select(i => new CheckpointLoss(
+                Ms(152 + 2*i), Ms(152 + 2*i), false, 7 + 2*i, false, false, EvaluationCode.Stale))],
+            UnknownSamples = losses + 1, OmittedLosses = 1
+        };
+        var detail = await Review(Save(evidence, fail: !valid));
+        Assert.Equal(valid ? "Saved" : "SaveFailed", detail.CheckpointState);
+        if (valid)
+        {
+            Assert.Equal(1, detail.Checkpoints[0].Evidence.OmittedReaches);
+            Assert.Equal(1, detail.Checkpoints[4].Evidence.OmittedLosses);
+        }
+    }
+
+    [Fact]
+    public async Task AGapCanIncludeFalseAndAnUncertainActionDoesNotResetConfirmedHistory()
+    {
+        var evidence = Evidence();
+        var a = evidence[0];
+        var second = a.Reaches[1] with { ObservationNumber = 5, PreviousActionNumber = null, ActionReferenceIncomplete = true };
+        evidence[0] = a with { UnknownSamples = 0, LastUnknownCode = null,
+            Losses = [a.Losses[0] with { UnknownCode = null }], Reaches = [a.Reaches[0], second] };
+        var review = await Review(Save(evidence));
+        Assert.Equal("Saved", review.CheckpointState);
+        Assert.True(review.Checkpoints[0].Evidence.Reaches[1].ActionReferenceIncomplete);
     }
 
     [Fact]
@@ -382,7 +542,7 @@ public sealed partial class CheckpointReportTests : IDisposable
         crowded[0] = crowded[0] with
         {
             Reaches = Enumerable.Range(1, 80).Select(i => new CheckpointReach(Ms(i + 150), Ms(i + 150),
-                false, i + 5, 1, ["a"], false)).ToArray(),
+                false, i * 2 + 4, 1, ["a"], false)).ToArray(),
             FirstConfirmedAt = Ms(151), LastConfirmedAt = Ms(230), ReachCount = 80
         };
         var small = Save(crowded, limits:new(12000, 20000, 10000, 1000), fail:true);

@@ -189,6 +189,24 @@ public sealed class DashboardTests : IDisposable
         Assert.All(DashboardIndex.Select(unreadable, "buildA", EnvironmentHash), x => Assert.Equal("IndexIncomplete", x.State));
     }
     [Fact]
+    public async Task AnOversizedRunHeaderPreventsClaimsAboutLatestAndUnrunUntilTheBudgetAllowsIt()
+    {
+        Save();
+        var failed = Save(ResultStatus.Failed, day: 2);
+        var header = Path.Combine(failed.DirectoryPath, "run.json");
+        File.AppendAllText(header, new string(' ', 4096));
+        var limited = await Index(new(MaxFileBytes: 4096)).ReadAsync();
+        Assert.Equal("Ready", limited.RegistryState);
+        var newest = Assert.Single(limited.Runs, r => r.RunId == failed.RunId);
+        Assert.Equal("RunUnreadable", newest.State);
+        Assert.Equal(ResultStatus.Failed, newest.Result!.Status);
+        Assert.All(DashboardIndex.Select(limited, "buildA", EnvironmentHash), x => Assert.Equal("IndexIncomplete", x.State));
+        Assert.Contains("RunMetadataTooLarge", limited.Warnings);
+        var complete = await Index(new(MaxFileBytes: 8192)).ReadAsync();
+        Assert.Equal(["Failed", "Unrun"], DashboardIndex.Select(complete, "buildA", EnvironmentHash).Select(x => x.State));
+    }
+
+    [Fact]
     public async Task Unknown_start_does_not_hide_ordering_uncertainty()
     {
         var store = Save(); Save(ResultStatus.Failed, 2);

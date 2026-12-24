@@ -42,6 +42,8 @@ public sealed partial class DashboardIndex
     private readonly HashSet<string> validationRoots = new(StringComparer.Ordinal);
     private Dictionary<string, (string Directory, ArtifactFileReference File, FileIdentity Identity, ArtifactFileReference[] Files)> reports = [];
     private long remaining;
+    private bool metadataTooLarge;
+    private sealed class FileLimitExceededException : IOException;
     private readonly Dictionary<FileIdentity, string> admittedHashes = [];
     internal Func<string, IEnumerable<string>, CancellationToken, ValueTask<StaticValidationReport>> ValidateContract { get; init; }
         = static (path, roots, token) => new StaticContractValidator(roots).ValidateFileAsync(path, token);
@@ -128,6 +130,7 @@ public sealed partial class DashboardIndex
             catch (OperationCanceledException) { throw; }
             catch (Exception e) when (ReadFailure(e)) { warnings.Add("ArtifactRootUnreadable"); }
         }
+        if (metadataTooLarge) warnings.Add("RunMetadataTooLarge");
         return new("Ready", scenarios, runs, warnings, truncated || remaining < 0);
     }
     public static IReadOnlyList<DashboardSelection> Select(DashboardSnapshot snapshot, string buildId, string environmentSha256)
@@ -277,7 +280,13 @@ public sealed partial class DashboardIndex
             else throw new InvalidDataException();
         }
         catch (OperationCanceledException) { throw; }
-        catch (Exception e) when (ReadFailure(e)) { metadataState = "RunUnreadable"; }
+        catch (Exception e) when (ReadFailure(e))
+        {
+            // A valid Run excluded only by this reader's byte limit may be
+            // newer than any identified Run. Detail limits are independent.
+            metadataTooLarge |= e is FileLimitExceededException;
+            metadataState = "RunUnreadable";
+        }
         ResultDocument? result = null; var state = "Unsettled";
         try
         {
@@ -520,7 +529,7 @@ public sealed partial class DashboardIndex
     {
         CheckAllowed(path); var stream = FileIdentity.OpenRegular(path).Stream;
         if (stream.Length <= (maxBytes ?? limits.MaxFileBytes)) return stream;
-        stream.Dispose(); throw new InvalidDataException();
+        stream.Dispose(); throw new FileLimitExceededException();
     }
     private static string LocalPath(string path, string? directory = null)
     {

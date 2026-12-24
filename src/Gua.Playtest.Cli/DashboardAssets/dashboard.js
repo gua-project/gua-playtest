@@ -204,7 +204,8 @@ async function load(refresh = false) {
     $('updated').textContent = '取得 ' + new Date().toLocaleTimeString('ja-JP');
     const unknown = snapshot.runs.filter(r => !r.scenarioSha256).length;
     $('notice').textContent = (snapshot.truncated ? '索引の上限に達しました。' : '') +
-      (snapshot.warnings.length ? '一部の保存先を読み取れません。' : '') +
+      (snapshot.warnings.includes('RunMetadataTooLarge') ? '一部の Run 情報がファイルの上限を超えました。--max-file-bytes を確認してください。' : '') +
+      (snapshot.warnings.includes('ArtifactRootUnreadable') ? '一部の保存先を読み取れません。' : '') +
       (snapshot.truncated || snapshot.warnings.length ? '最新結果と未実行の判定は保留しています。' : '') +
       (unknown ? '対象を照合できない記録が ' + unknown + ' 件あります。「すべての Run」で確認してください。' : '');
     if (state.run && snapshot.runs.some(r => r.key === state.run)) showHistory(state.scenario,state.run);

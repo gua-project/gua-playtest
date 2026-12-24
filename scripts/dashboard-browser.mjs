@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
-import {readFileSync, readdirSync, mkdirSync, writeFileSync} from 'node:fs';
+import {readFileSync, readdirSync, mkdirSync, writeFileSync, appendFileSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {createRequire} from 'node:module';
 import {join, resolve} from 'node:path';
@@ -251,10 +251,20 @@ try {
   await page.goto(pathToFileURL(videoReport).href);
   await seek('synthetic-standalone');
   await checkHiddenId();
+  // Keep the latest Failed document valid, but too large for the default index.
+  appendFileSync(join(synthetic.folder,'run.json'),' '.repeat(1024*1024));
+  await page.goto(url);
+  await row('sample.start').waitFor();
+  await page.selectOption('#build',success.build);
+  await page.click('#refresh');
+  await page.locator('#notice').filter({hasText:'--max-file-bytes'}).waitFor();
+  assert.deepEqual(await page.locator('#scenarios tr .badge').allTextContents(),Array(3).fill('索引が不完全です'));
+  assert.equal(await page.locator('#scenarios .run-id').count(),0);
+  await shot('limited');
   assert.deepEqual(inventory(runs),before);
   assert.deepEqual(errors,[]);
   const evidence = {browser:browser.version(),cliSha256:digest(cli),runs:oracle,checkedFiles:Object.keys(before).length,
-    reportSha256:digest(html),readOnly:true,errors,synthetic:{...video,states:['Unsettled','exit11','Failed','Missing']}};
+    reportSha256:digest(html),readOnly:true,errors,synthetic:{...video,states:['Unsettled','exit11','Failed','Missing','IndexIncomplete']}};
   writeFileSync(join(out,'browser.json'),JSON.stringify(evidence,null,2));
   console.log('Browser checks passed',out);
 } finally {
