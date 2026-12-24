@@ -135,5 +135,6 @@ Run matching uses `(scenarioId, definitionVersion, scenarioSha256, buildId, envi
 | OPEN-10 | Explicit finite limits and documented locations | #6/#12/#15 |
 | OPEN-12 | Model/schema names and actual Issue mapping | #15/#17 |
 | DASH-001..004 | Registry, identities, roots and update contract | #9/#15/#26/#17/#18 |
+| DASH-005..006 | [Bound private progress](artifacts.md#チェックポイントの保存), [local report and synchronized video](dashboard.md), [QA projection](cli.md#qa-用の項目を選ぶ) | #9/#26/#92/#99/#113/#114/#115 |
 
 Static fixtures and unit tests are evidence for forms and paths only. Explore/Replay shared-Goal scoring, actual host/version capabilities, full adoption and browser/distribution acceptance remain linked integration obligations, not claims made by static tests.

@@ -30,6 +30,25 @@ Use the final [execution contract](execution.md) for validated clock authority, 
 
 The host-owned `PlannerDecisionReference` maps `DecisionRequestId` to `DecisionReference.DecisionId`, `BasedOnObservationId` to `ObservationId`, and the defined `Code` enum name to `ReasonCode`. The #15 execution owner must require `Reference.RunId == store.RunId` and obtain any action identifier from approved Gua payloads; this storage record does not itself grant proposal or dispatch authority. Raw rationale, expected criteria and artifact metadata never enter Planner projections. The real provider/guard/Trace acceptance conditions below remain open.
 
+## チェックポイントの保存
+
+実行時は `ConfirmPrimary(RunSnapshot, ...)` が確定した [Checkpoint の記録](scenario-checkpoints.md) を留め、`Complete` が同じリストと保存した Scenario を照合します。定義がなければ新しいファイルは作りません。従来の `PrimaryResult` だけを受け取る入口から記録を復元することもありません。
+
+| 保存先 | 内容 |
+| --- | --- |
+| `run.json` | 秘密処理済みの固定コピーに当時の名前、説明と定義順があります。元のバイト列とコピーのハッシュは別々に照合します。 |
+| `checkpoints.json` | `schemaVersion: 1`、`runId`、5 項目の `identity`、`scenarioCopySha256`、定義順の `checkpoints`。[CheckpointResult](../src/Gua.Playtest.Runner/Execution/CheckpointEvidence.cs) の格納フィールドを camelCase、列挙値を名前、時間を .NET の不変形式の TimeSpan 文字列で保存します。派生プロパティ、条件式、生の観測値は含みません。 |
+| `completion.json` | 任意の `checkpoints` に `state: Saved` とバイト数 `bytes`、SHA-256 `sha256` を保存します。保存失敗時は `state: SaveFailed` を記録し、後処理に `ArtifactFailed` を加えます。Trace と操作 Recording の 2 つの受領記録は変わりません。 |
+
+同じ `completion.json` の任意の `goalVerified` は、成功条件がある場合に Runner が確定した成立確認の有無です。
+後続操作の失敗などにより、成立を確認済みでも主結果が Failed になる場合があります。旧記録や成功条件がない場合は未記録です。表示側は値を推定しません。
+
+ID と観測参照は保存前に秘密処理します。参照の欠落は明記し、秘匿した ID で映像を同期したり QA に共有したりしません。保存には既存のファイル・Run 合計・項目数・文字数の上限を適用し、完了記録と最終結果のための容量を先に確認します。ファイル衝突時も上書きしません。失敗しても主結果は維持し、必須後処理未達の Passed は終了 11 です。最終結果自体が保存できなければ未確定のままです。
+
+[読取側](../src/Gua.Playtest.Runner/Dashboard/RunReview.cs)は完了記録が指定した長さとハッシュ、版、Run、両ハッシュ、ビルド・環境、定義の数・順・ID、回数と時刻の整合性を確認します。
+未宣言のファイルは採用しません。定義なしは `NotDefined`、受領記録がない旧 Run は `Legacy`、保存済みファイルの欠損は `Missing`、照合失敗は `Unreadable`、完了記録の破損は `CompletionUnreadable` です。
+個別の記録は [ローカルレポート](dashboard.md)で読みます。判定、Plan の採用権限、通常の Cloud サマリーには使いません。
+
 ## Gua-owned receipts and safety
 
 ### Trusted Gua writer composition

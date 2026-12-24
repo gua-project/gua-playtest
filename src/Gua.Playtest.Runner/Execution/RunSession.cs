@@ -1289,7 +1289,7 @@ public sealed class RunSession
     {
         Require(ExecutionState.Completing);
         return new(Primary!, Array.AsReadOnly(events.ToArray()), Array.AsReadOnly(exceptions.ToArray()))
-            { Checkpoints = frozenCheckpoints };
+            { Checkpoints = frozenCheckpoints, GoalVerified = success is null ? null : frozenGoalVerified };
     }
     private RunPhase Phase => State is ExecutionState.Created or ExecutionState.Preparing ? RunPhase.Preparation : RunPhase.Execution;
     private void Require(ExecutionState expected) { if (State != expected) throw new InvalidOperationException("RunStateInvalid"); }

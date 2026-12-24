@@ -72,6 +72,22 @@ internal static class RunReportConsumptionAssertions
             Assert.DoesNotContain("REVIEW_CHECKPOINT", viaHttp.GetRawText());
             Assert.False(review.TryGetProperty("objective", out _));
             Assert.False(review.TryGetProperty("success", out _));
+            if (details.TryGetProperty("checkpoints", out var executed) && executed.GetArrayLength() > 0)
+            {
+                using var local = JsonDocument.Parse(await client.GetStringAsync("/api/runs/" + run.Key));
+                Assert.Equal("Saved", local.RootElement.GetProperty("checkpointState").GetString());
+                var savedPoints = local.RootElement.GetProperty("checkpoints");
+                Assert.Equal(executed.GetArrayLength(), savedPoints.GetArrayLength());
+                var definitions = definition.GetProperty("checkpoints");
+                for (int i = 0; i < savedPoints.GetArrayLength(); i++)
+                {
+                    Assert.Equal(i + 1, savedPoints[i].GetProperty("order").GetInt32());
+                    Assert.Equal(definitions[i].GetProperty("name").GetString(), savedPoints[i].GetProperty("name").GetString());
+                    if (definitions[i].TryGetProperty("description", out var explanation))
+                        Assert.Equal(explanation.GetString(), savedPoints[i].GetProperty("description").GetString());
+                    Assert.True(JsonElement.DeepEquals(executed[i], savedPoints[i].GetProperty("evidence")));
+                }
+            }
             var link = Assert.Single(viaHttp.GetProperty("details").EnumerateArray(),
                 item => item.TryGetProperty("report", out var value) && value.ValueKind == JsonValueKind.String)
                 .GetProperty("report").GetString()!;

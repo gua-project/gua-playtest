@@ -64,6 +64,21 @@ dotnet run --project src/Gua.Playtest.Cli -- doctor --json --native
 dotnet run --project src/Gua.Playtest.Cli -- dashboard --json --registry registry.json --artifact-root ./runs --allow-root . --port 9000
 ```
 
+### 保存した Run を振り返る
+
+[ダッシュボード](docs/dashboard.md)を起動し、標準エラー出力の URL を開く。
+ゲームビルドと実効環境を選ぶと、登録したシナリオの最新結果と未実行の項目が分かる。
+「履歴」から過去の Run を選び、最終目標、チェックポイントの到達、保存された Gua Trace Viewer を確認できる。
+単体の Run はゲーム、AI、Cloud を起動せずに読める。
+
+```powershell
+gua-playtest report --allow-root . --run ./runs/<Run-ID>
+gua-playtest report --allow-root . --run ./runs/<Run-ID> --output ./review.html
+```
+
+HTML には非公開の表示情報と、対応する索引がある場合は映像も含む。ローカルで保管し、
+共有する項目は[専用の JSON 出力](docs/cli.md#保存済みの-trace-と-run-を読む)で選ぶ。
+
 ### Scenario を書いて検証する
 
 配布 CLI だけで[購入テストのひな形を作り、プロジェクト全体を検証](docs/authoring.md#init)できる。

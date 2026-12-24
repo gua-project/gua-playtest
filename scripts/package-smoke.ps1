@@ -53,6 +53,9 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     finally { $reservation.Stop() }
     $scenario = Get-Content -Raw -LiteralPath (Join-Path $contractRoot 'scenario.json') | ConvertFrom-Json
     $scenario.goal.success.read.target.selector = @{ id = @{ value = 'start' } }
+    $scenario | Add-Member -NotePropertyName checkpoints -NotePropertyValue @(
+        @{id='checked'; name='Check the start box'; condition=$scenario.goal.success}
+    )
     $scenario | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $scenarioPath -Encoding utf8NoBOM
     $environment = Get-Content -Raw -LiteralPath (Join-Path $contractRoot 'environment.json') | ConvertFrom-Json
     $environment.buildId = 'sha256-' + $hash
@@ -72,6 +75,15 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
         '--argument', $hostDll, '--argument', 'scripted-ui-click-host')
     $explore = Assert-Cli $Command (@('scripted-explore-run','--scenario',$scenarioPath,'--target-id','start') +
         $runtime + @('--argument', "$directory/explore")) 0 'GoalSatisfied' -PassThru
+    $reportPath = Join-Path $directory 'checkpoints.html'
+    $review = Assert-Cli $Command @('report','--allow-root',$directory,'--run',$explore.artifactDirectory,
+        '--output',$reportPath) 0 'SavedRunRead' -PassThru
+    if ($review.run.runId -cne $explore.runId -or !$review.goalVerified -or $review.checkpointState -cne 'Saved' -or
+        $review.run.result.status -cne 'Passed' -or $review.video.state -cne 'NotRecorded' -or
+        $review.checkpoints.Count -ne 1 -or $review.checkpoints[0].name -cne 'Check the start box' -or
+        $review.checkpoints[0].evidence.status -cne 'Reached' -or
+        $review.checkpoints[0].evidence.firstConfirmedMilliseconds -ne $explore.checkpoints[0].firstConfirmedMilliseconds -or
+        (Get-Content -LiteralPath $reportPath -Raw) -notmatch 'Check the start box') { throw 'Saved Run report mismatch' }
     $created = Assert-Cli $Command @('plan','create','--managed-root',$managed,'--allow-root',$directory,
         '--scenario',$scenarioPath,'--from-run',$explore.artifactDirectory,'--timing','conditionSynchronized') 0 'PlanCandidateCreated' -PassThru
     $inputs = @('--managed-root',$managed,'--plan',$created.plan)
@@ -134,7 +146,7 @@ function Assert-PackagedDashboard([string]$Command, [string]$Label) {
         $ready = $readyTask.GetAwaiter().GetResult()
         if ($ready -ne "http://127.0.0.1:$port/") { throw 'Dashboard readiness did not use the explicit loopback port' }
         $client.BaseAddress = [Uri]::new($ready)
-        foreach ($route in @('/', '/dashboard.js', '/dashboard.css')) {
+        foreach ($route in @('/', '/dashboard.js', '/review.js', '/dashboard.css')) {
             $body = $client.GetStringAsync($route).GetAwaiter().GetResult()
             if ([string]::IsNullOrEmpty($body)) { throw 'Packaged Dashboard asset missing' }
         }

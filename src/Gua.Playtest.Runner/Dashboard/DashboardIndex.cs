@@ -33,7 +33,7 @@ public sealed record DashboardSnapshot(string RegistryState, IReadOnlyList<Dashb
 public sealed record DashboardSelection(DashboardScenario Scenario, DashboardRun? Latest, string State);
 
 /// <summary>Explicit, bounded, read-only snapshot. Paths and raw metadata never enter browser JSON.</summary>
-public sealed class DashboardIndex
+public sealed partial class DashboardIndex
 {
     private readonly string registry;
     private readonly string[] roots;
@@ -69,6 +69,7 @@ public sealed class DashboardIndex
         var snapshot = await pending.ReadCoreAsync(token);
         token.ThrowIfCancellationRequested();
         reports = pending.reports;
+        reviews = pending.reviews;
         return snapshot;
     }
     private async ValueTask<DashboardSnapshot> ReadCoreAsync(CancellationToken token)
@@ -169,7 +170,7 @@ public sealed class DashboardIndex
         var run = await index.ReadRunAsync(directory, index.RunKey(directory), token, includeDetails: false);
         if (run.Result is null || run.ScenarioId != scenario.ScenarioId || run.DefinitionVersion != scenario.DefinitionVersion ||
             run.ScenarioSha256 != scenarioSha256) throw new InvalidDataException("RunScenarioMismatch");
-        var details = index.ReadDetails(directory, run.Key, run.Result, token, out var recording);
+        var details = index.ReadDetails(directory, run.Key, run.Result, token, out var recording, out _);
         if (recording is not { FileName: "recording/recording.json" } ||
             !details.Any(d => d is { Kind: "Recording", State: "Saved" }))
             throw new InvalidDataException("SavedRecordingRequired");
@@ -181,6 +182,9 @@ public sealed class DashboardIndex
         var runId = Path.GetFileName(directory);
         RunIdentity? identity = null; string? scenarioId = null; DateTimeOffset? started = null;
         ScenarioReview? review = null;
+        CheckpointLabel[]? labels = null;
+        string? scenarioCopyHash = null;
+        string? buildSha256 = null;
         var metadataState = "Ready";
         try
         {
@@ -198,10 +202,19 @@ public sealed class DashboardIndex
                 var settings = run.GetProperty("settings"); var versions = run.GetProperty("versions");
                 if (settings.ValueKind != JsonValueKind.Array || versions.ValueKind != JsonValueKind.Object)
                     throw new InvalidDataException();
+                bool buildSettingSeen = false;
                 foreach (var setting in settings.EnumerateArray())
+                {
                     if (Text(setting, "name") is null || Text(setting, "source") is null ||
                         !setting.TryGetProperty("value", out var value) ||
                         value.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)) throw new InvalidDataException();
+                    if (Text(setting, "name") == "gameExecutableSha256")
+                    {
+                        // An ambiguous binding only disables the video. Other evidence is independent.
+                        buildSha256 = buildSettingSeen ? string.Empty : value.GetString();
+                        buildSettingSeen = true;
+                    }
+                }
                 // Sensitive setting/version values are explicitly null in legitimate sanitized storage.
                 foreach (var version in versions.EnumerateObject())
                     if (version.Value.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)) throw new InvalidDataException();
@@ -209,7 +222,6 @@ public sealed class DashboardIndex
                 if (run.TryGetProperty("startedAt", out var at)) started = at.GetDateTimeOffset();
                 if (!run.TryGetProperty("inputs", out var inputs) || inputs.ValueKind != JsonValueKind.Array)
                     throw new InvalidDataException();
-                string? scenarioCopyHash = null;
                 foreach (var input in inputs.EnumerateArray())
                 {
                     if (Text(input, "name") is null || !Hash(Text(input, "sha256")) ||
@@ -234,8 +246,12 @@ public sealed class DashboardIndex
                             Text(copy, "definitionVersion") != identity.DefinitionVersion)) throw new InvalidDataException();
                         // Review the hash-checked, sanitized Run copy, never today's registry or the Planner objective.
                         if (identity is not null && includeDetails && copy.TryGetProperty("goal", out var goal))
+                        {
                             review = ScenarioReview.Create(Text(copy, "name"), Text(copy, "description"),
                                 Text(goal, "name"), Text(goal, "description"));
+                            try { labels = CheckpointLabel.Read(copy); }
+                            catch (Exception error) when (ReadFailure(error)) { labels = null; }
+                        }
                     }
                 }
                 if (identity is not null && scenarioCopyHash is null) throw new InvalidDataException();
@@ -277,18 +293,22 @@ public sealed class DashboardIndex
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception e) when (ReadFailure(e)) { state = e is FileNotFoundException ? "Unsettled" : "ResultUnreadable"; }
-        var details = includeDetails ? ReadDetails(directory, key, result, token, out _) : [];
+        ReviewReceipt reviewReceipt = default;
+        var details = includeDetails ? ReadDetails(directory, key, result, token, out _, out reviewReceipt) : [];
         if (metadataState == "RunUnreadable") { identity = null; scenarioId = null; state = "RunUnreadable"; }
         var displayedRunId = result?.RunId ?? (metadataState == "Ready" ? runId : "Unknown-" + key);
-        return new(key, displayedRunId, identity?.ScenarioId ?? scenarioId, identity?.DefinitionVersion, identity?.ScenarioSha256,
+        var entry = new DashboardRun(key, displayedRunId, identity?.ScenarioId ?? scenarioId, identity?.DefinitionVersion, identity?.ScenarioSha256,
             identity?.BuildId, identity?.EnvironmentSha256, started, state, result, details)
             { Review = identity is null ? null : review };
+        if (includeDetails) reviews.Add(key, new(directory, entry, identity, scenarioCopyHash, labels, reviewReceipt, buildSha256));
+        return entry;
     }
 
     private IReadOnlyList<DashboardDetail> ReadDetails(string directory, string key, ResultDocument? result, CancellationToken token,
-        out ArtifactFileReference? recording)
+        out ArtifactFileReference? recording, out ReviewReceipt reviewReceipt)
     {
         recording = null;
+        reviewReceipt = default;
         try
         {
             token.ThrowIfCancellationRequested();
@@ -349,7 +369,7 @@ public sealed class DashboardIndex
                         token.ThrowIfCancellationRequested();
                         using var stream = OpenReceipt(directory, entry); Charge(stream.Length);
                         ReceiptFileOpened?.Invoke(entry.FileName);
-                        var identity = FileIdentity.Read(stream.SafeFileHandle);
+                        var identity = FileIdentity.Read(stream.SafeFileHandle, singleLink: true);
                         if (!identities.Add(identity)) throw new ReceiptAliasException();
                         if (Convert.ToHexStringLower(SHA256.HashData(stream)) != entry.Sha256) throw new InvalidDataException();
                         if (receipt.Kind == ArtifactKind.Trace && entry.FileName.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
@@ -361,12 +381,15 @@ public sealed class DashboardIndex
                     if (receipt.Kind == ArtifactKind.Recording && entries.Length == 1) recording = entries[0];
                     details.Add(new(receipt.Kind.ToString(), "Saved", link));
                 }
-                catch (Exception e) when (ReadFailure(e) && e is not ReceiptAliasException)
+                catch (Exception e) when (ReadFailure(e) && e is not (ReceiptAliasException or ArtifactAliasException))
                 {
                     if (receipt.Kind == ArtifactKind.Trace) reports.Remove($"/reports/{key}");
-                    details.Add(new(receipt.Kind.ToString(), e is FileNotFoundException ? "Missing" : "Unreadable"));
+                    details.Add(new(receipt.Kind.ToString(), e is FileNotFoundException or DirectoryNotFoundException ? "Missing" : "Unreadable"));
                 }
             }
+            reviewReceipt = new(completion.TryGetProperty("checkpoints", out var savedPoints) ? savedPoints.Clone() : null,
+                completion.TryGetProperty("goalVerified", out var verified) && verified.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? verified.GetBoolean() : null);
             return details;
         }
         catch (Exception e) when (ReadFailure(e))
@@ -379,7 +402,7 @@ public sealed class DashboardIndex
         using var stream = OpenReceipt(reference.Directory, reference.File);
         ReportFileOpened?.Invoke(reference.File.FileName, token);
         token.ThrowIfCancellationRequested();
-        var identity = FileIdentity.Read(stream.SafeFileHandle);
+        var identity = FileIdentity.Read(stream.SafeFileHandle, singleLink: true);
         if (identity != reference.Identity || SummaryIdentities(reference.Directory, token).Contains(identity)) throw new InvalidDataException();
         foreach (var file in reference.Files.Where(f => f != reference.File))
         {
@@ -399,17 +422,20 @@ public sealed class DashboardIndex
     private FileStream OpenReceipt(string directory, ArtifactFileReference file)
     {
         ValidateReference(file);
+        // A valid receipt may exceed this viewer's budget. Refuse that detail
+        // without discarding the independent receipts and the checkpoint archive.
+        if (file.Bytes > limits.MaxFileBytes) throw new InvalidDataException();
         var stream = Open(Path.Combine(directory, Path.Combine(file.FileName.Split('/'))));
         if (stream.Length == file.Bytes) return stream;
         stream.Dispose(); throw new InvalidDataException();
     }
     private void ValidateReference(ArtifactFileReference file)
     {
-        if (file.FileName is null || file.FileName.Length > 1031 || file.Bytes <= 0 || file.Bytes > limits.MaxFileBytes ||
+        if (file.FileName is null || file.FileName.Length > 1031 || file.Bytes <= 0 ||
             !Hash(file.Sha256)) throw new InvalidDataException();
         var parts = file.FileName.Split('/');
         if (parts.Length > 8 || parts.Any(p => !Token(p) || p[^1] == '.') ||
-            new[] { "run.json", "primary.json", "completion.json", "result.json" }.Contains(parts[0], StringComparer.OrdinalIgnoreCase))
+            new[] { "run.json", "primary.json", "completion.json", "result.json", CheckpointArchive.FileName, "video" }.Contains(parts[0], StringComparer.OrdinalIgnoreCase))
             throw new InvalidDataException();
     }
     private JsonDocument ReadJson(string path)
@@ -484,10 +510,10 @@ public sealed class DashboardIndex
         }
         else if (node.ValueKind == JsonValueKind.Array) foreach (var item in node.EnumerateArray()) RejectDuplicates(item);
     }
-    private FileStream Open(string path)
+    private FileStream Open(string path, int? maxBytes = null)
     {
         CheckAllowed(path); var stream = FileIdentity.OpenRegular(path).Stream;
-        if (stream.Length <= limits.MaxFileBytes) return stream;
+        if (stream.Length <= (maxBytes ?? limits.MaxFileBytes)) return stream;
         stream.Dispose(); throw new InvalidDataException();
     }
     private static string LocalPath(string path, string? directory = null)

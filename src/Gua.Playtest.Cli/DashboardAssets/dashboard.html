@@ -1,16 +1,95 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Gua Playtest • Saved runs</title><link rel="stylesheet" href="/dashboard.css"><script src="/dashboard.js" defer></script></head>
-<body><header><span class="brand">GUA PLAYTEST</span><h1>Saved runs</h1><p>Registered Scenarios and saved Runner results. Read only.</p></header>
-<main><div id="notice" role="status" aria-live="polite">Loading saved artifacts…</div>
-<section class="filters" aria-label="Filters"><label>Game build<input id="build" list="builds" placeholder="Select or enter build"><datalist id="builds"></datalist></label>
-<label>Effective Environment<input id="environment" list="environments" placeholder="Select or enter SHA-256"><datalist id="environments"></datalist></label>
-<label>Scenario name<input id="search" type="search" placeholder="Search registered Scenarios"></label>
-<label>Result<select id="status"><option value="">All results</option><option>Unrun</option><option>Passed</option><option>PassedPostProcessingIncomplete</option><option>Failed</option><option>TimedOut</option><option>Aborted</option><option>Invalid</option><option>Unverified</option><option>Unsettled</option><option>ResultUnreadable</option><option>RunUnreadable</option><option>LatestUnknown</option><option>IndexIncomplete</option></select></label>
-<button id="refresh" type="button">Refresh artifacts</button></section>
-<section aria-labelledby="scenarios-heading"><h2 id="scenarios-heading">Registered Scenarios</h2><p id="scope">Choose a build and Environment to inspect the current definitions.</p>
-<div class="table-scroll"><table><thead><tr><th>Scenario</th><th>Latest result</th><th>Started</th><th>Run</th><th>History</th></tr></thead><tbody id="scenarios"></tbody></table></div></section>
-<section id="history-section" hidden><h2 id="history-heading">Run history</h2><p>History includes other builds, previous definitions and unknown identities. These do not verify the selected target.</p><div id="history"></div></section>
-<section id="run-section" hidden><h2>Run detail</h2><div id="run"></div></section>
-<details><summary>All indexed runs, including unknown or unregistered identities</summary><div id="all-runs"></div></details>
-<footer>This list describes registered Scenarios. It does not measure all game paths or guarantee game quality. Saved results are displayed without regrading.</footer></main></body></html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>テスト実施状況 · Gua Playtest</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/review.js" defer></script>
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <strong class="brand">
+        <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="#147761"/>
+          <path d="M23 10a9 9 0 1 0 1.6 8H17" stroke="white" stroke-width="3" stroke-linecap="round" fill="none"/>
+          <path d="M15 11.5 21 15l-6 3.5Z" fill="white"/>
+        </svg>Gua Playtest
+      </strong>
+      <nav aria-label="表示">
+        <button id="registered" aria-current="page">シナリオ</button>
+        <button id="indexed">すべての Run</button>
+      </nav>
+      <span class="local"><i></i>ローカル · 読み取り専用</span>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="heading">
+      <h1 id="page-title">テスト実施状況</h1>
+      <div class="actions">
+        <small id="updated"></small>
+        <button type="button" id="refresh">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 8a7 7 0 1 0-1.4 6.2M17 3v5h-5"/>
+          </svg>再読み込み
+        </button>
+      </div>
+    </div>
+    <div id="notice" role="status" aria-live="polite">成果物を読み込んでいます…</div>
+    <div id="overview" hidden>
+      <section class="target panel" aria-label="照合する対象">
+        <div><label for="build">ゲームビルド</label>
+          <select id="build"></select>
+          <input id="manual-build" aria-label="ビルド ID を入力" placeholder="ビルド ID" maxlength="128" hidden>
+        </div>
+        <div><label for="environment">実効 Environment <small>SHA-256</small></label>
+          <select id="environment"></select>
+          <input id="manual-environment" aria-label="実効 Environment を入力" placeholder="64 桁の SHA-256" maxlength="64" hidden>
+        </div>
+        <p id="scope"></p>
+      </section>
+      <div id="totals" aria-label="現在の定義の集計"></div>
+      <section aria-label="Registered Scenarios" class="panel listing">
+        <div class="toolbar">
+          <h2>登録シナリオ <span id="count"></span></h2>
+          <div class="filters">
+            <input id="search" type="search" placeholder="シナリオ名・ID で検索" aria-label="シナリオ名・ID で検索">
+            <select id="status" aria-label="結果で絞り込み">
+              <option value="">すべての結果</option><option>Unrun</option><option>Passed</option>
+              <option>PassedPostProcessingIncomplete</option><option>Failed</option><option>TimedOut</option>
+              <option>Aborted</option><option>Invalid</option><option>Unverified</option>
+              <option>Unsettled</option><option>ResultUnreadable</option><option>LatestUnknown</option><option>IndexIncomplete</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table><thead><tr><th>シナリオ</th><th>最新の結果</th><th>開始日時（ローカル）</th><th>Run ID</th><th>履歴</th></tr></thead>
+          <tbody id="scenarios"></tbody></table>
+        </div>
+      </section>
+    </div>
+    <section id="all-section" hidden>
+      <p>未登録のシナリオや識別情報がない Run も含みます。</p>
+      <div class="filters">
+        <input id="run-search" type="search" aria-label="Run を検索" placeholder="Run ID・シナリオ ID・ビルドで検索">
+        <select id="run-filter" aria-label="Run の結果で絞り込み"></select>
+      </div>
+      <div class="panel" id="all-runs"></div>
+    </section>
+    <section id="history-section" hidden>
+      <button type="button" id="back" class="back">← 一覧に戻る</button>
+      <div class="split">
+        <aside class="panel">
+          <h2 id="history-heading">実行履歴</h2>
+          <p id="history-note">過去の定義、別ビルド、別環境の Run を含みます。</p>
+          <div id="history"></div>
+        </aside>
+        <div id="run-section"><div id="run" aria-live="polite"></div></div>
+      </div>
+    </section>
+    <footer>登録シナリオの実施状況を示します。ゲーム全体の網羅率や品質を保証するものではありません。合否は保存済みの Runner 判定です。</footer>
+  </main>
+</body>
+</html>

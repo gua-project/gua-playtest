@@ -1,5 +1,24 @@
 # Saved-run dashboard
 
+## 保存した Run を開く
+
+1. 配布した ZIP を展開するか、.NET Tool をインストールします。ZIP の場合は以下の `gua-playtest` を展開先の `Gua.Playtest.Cli` に読み替えてください。Web のビルド、ゲーム、AI、Cloud は不要です。
+2. [登録一覧の例](../fixtures/contracts/registry.json)に合わせて手元の `registry.json` に対象を登録します。各 `scenarios[]` に `scenarioId`、`definitionVersion`、レジストリからの相対パス `file.path`、元ファイルの SHA-256（小文字）を `file.sha256` として設定します。PowerShell なら `(Get-FileHash ./scenario.json).Hash.ToLowerInvariant()` で計算できます。未実行も含めて登録してください。例の `artifactRoots` は `["."]` です。実際に一覧へ加える保存先はコマンドで指定します。
+3. 直下に Run ID ごとのディレクトリがある保存先を指定し、標準エラー出力に表示されたループバック URL をブラウザで開きます。空の保存先でも登録シナリオを確認できます。
+
+```powershell
+gua-playtest dashboard --registry ./registry.json --artifact-root ./runs --allow-root . --port 9000
+```
+
+初回は開始日時が新しい識別済み Run のビルドと実効 Environment が選ばれます。対象を切り替えると表示も変わります。まだ実行していない組み合わせには「別の値を入力…」を使います。環境には接続時の `effectiveEnvironmentSha256` を指定します。
+名前・ID と結果で絞り込み、Run ID または「履歴」から詳細へ進みます。過去の定義や別ビルドの結果は履歴に残ります。「すべての Run」には登録外・識別不明・読み取り不能の記録も含みます。ファイルの変更を反映するには「再読み込み」を押してください。終了は Ctrl+C です。
+
+詳細では最終目標と Run の主結果・理由を先に確認します。達成一覧の「定義順」は未評価や判定不能も含み、「到達順」は初期成立と記録済みの到達を観測順に並べます。同じ観測で成立した項目間の先後は分かりません。項目を開くと判定時刻、直前の操作番号、Game State 参照、欠測・省略を確認できます。Trace が省略された Run にも達成一覧を保存できます。
+
+共通 Viewer は保存済みの Trace に HTML が含まれる場合に開けます。単体 HTML の生成や QA へ渡す項目の選択は [report コマンド](cli.md#保存済みの-trace-と-run-を読む)を参照してください。操作 Recording、Trace、録画映像は別々の成果物です。
+
+## Registered population and history
+
 The dashboard reads an explicit `scenarioRegistry` and explicit artifact roots.
 Caller-supplied allowed roots remain the authority: registry paths cannot grant
 additional access. The registry is the Scenario population, including entries
@@ -58,7 +77,9 @@ The CLI composition owner resolves its explicit inputs and calls
 `DashboardIndex` takes the registry path, artifact roots, caller allowed roots
 and `DashboardLimits`. It indexes immediate Run directories only. Defaults bound
 the index to 1000 Runs, 10000 examined filesystem entries, 16 roots, 1 MiB per opened file and 32 MiB total index
-read bytes; configuration can lower these limits within hard ceilings.
+read bytes. The CLI accepts `--max-file-bytes` from 256 to 16777216.
+Detail reads have a fresh bounded budget. They do not consume the remaining
+index budget or put reach histories or video data in the list response.
 Registry validation uses the existing bounded static contract validator.
 JSON and YAML registry/Scenario references pass regular-file, no-link and byte
 admission before static reference validation. UI ordering uses fixed-width UTC
@@ -67,8 +88,9 @@ tick strings to preserve .NET's 100 ns precision and normalize timezone offsets.
 The server binds only `127.0.0.1` on an explicit port, serves generated assets
 embedded in the CLI assembly, rejects cross-origin and non-GET requests and
 provides no filesystem path endpoint. Assets require no Node/Web build step in
-the distribution. Startup and browser opening belong to the CLI composition
-owner; this module supplies no executable command or automatic browser launch.
+the distribution. The CLI prints the URL and leaves browser selection to the user.
+The address is local to the machine and has no per-user authentication.
+Use a trusted machine and keep the port private.
 
 The #9 adapter recognizes `kind: playtestRunStorage`, `storageVersion: 1`
 separately from public `RunDocument`. The execution owner may supply optional
@@ -109,3 +131,47 @@ another process with write access to that tree.
 Allowed roots use actual directory identities, including case-sensitive Windows
 directories. Summary and cross-receipt hard-link aliases are rejected; a missing
 or corrupt Recording does not remove an independently valid Trace report.
+
+## Run detail and video
+
+The dashboard uses `GET /api/runs/{key}` for the [bound checkpoint archive](artifacts.md#チェックポイントの保存).
+The key comes from this index. Requests cannot supply directories or file names.
+Only data fields enter the page via text nodes. Standalone HTML embeds escaped
+JSON, the fixed presentation script pinned by a CSP hash and, when present, video
+bytes. The Gua-generated Trace HTML continues to use its own sandboxed route.
+
+The optional [#99](https://github.com/gua-project/gua-playtest/issues/99)
+reader consumes a local `video/` directory. It does not capture the desktop or
+start a recorder. The compact manifest below is the local binding for the
+[QA timeline and track formats](https://github.com/gua-project/gua-qa/blob/7c4dd14f6a1fd8f63b08a58369445da7e3763b60/src/Gua.Reporting/PlaytestEvidence.cs).
+The file names are fixed. The producer must supply sanitized public tracks.
+See [the synthetic test producer](../scripts/dashboard-fixtures.mjs) for a complete example.
+
+| File | Required fields and binding |
+| --- | --- |
+| `manifest.json` | `schemaVersion: 1`, `runId`, `state`. For `Saved` or `Partial`, add `format` (`webm` or `mp4`), a `timeline` asset and optional `actions`, `states` assets. Each asset has a distinct nonempty UUID `artifactId`, positive `bytes` and lowercase `sha256`. |
+| `timeline.json` | Version 1, matching artifact ID, `identity`, `video` asset, `width`, `height`, positive `timeBaseNumerator` and `timeBaseDenominator`, and 1–36000 `frames`. Each frame has a zero-based presentation `number`, integer `pts`, measured `runUs` or null, and optional `gapBefore`. |
+| `movie.webm` or `movie.mp4` | Exact bytes of the referenced video. The reader checks length, digest and container signature. Playback requires browser codec support. |
+| `actions.json`, `states.json` | Version 1, matching artifact ID and identity, complete `timeline` asset and up to 8192 ordered `entries`. Action entries use `id`, `runUs`, `kind`, `name`. State entries use `id`, `runUs`, `values` with public token keys and bounded primitive values. |
+
+Identity includes `runId`, `scenarioId`, `definitionVersion`, `scenarioSha256`,
+`buildId`, `environmentSha256` and the actual `buildSha256` pinned during
+execution. The reader checks the whole chain, including track and movie digests,
+before exposing media. `GET /video/{key}/{digest}` checks it again. The manifest
+is limited to 4096 bytes. File and aggregate read limits also apply.
+
+Only measured monotonically increasing times within 24 hours are eligible.
+An initial occurrence has ordinal 0, subsequent occurrences start at 1.
+An exact match selects that frame. Between adjacent measured frames without
+a gap, the earlier frame is shown with its signed difference from the reach.
+There is no seek for a confirmation-only reach, a redacted ID, an unbounded
+interval or a gap. Presentation time uses PTS and its rational unit, independent
+of game ticks and nominal FPS. Related actions use `action-{dispatch ordinal}`
+and states use exact Trace observation IDs. Future or unrelated entries are excluded.
+
+No manifest gives `NotRecorded`. A status-only manifest distinguishes
+`NotRequested`, `Unsupported`, `CaptureFailed` and `SaveFailed`.
+A declared missing file gives `Missing`, a failed check gives `Unreadable`,
+and an unbound Run gives `Unbound`. None changes the saved verdict.
+The [acceptance procedure](dashboard-verification.md) separates synthetic
+recording checks from actual game execution and package checks.

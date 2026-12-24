@@ -12,7 +12,7 @@
 | [`explain`](authoring.md) | なし | 診断コードの意味と例を表示します。 |
 | [`schema export`](authoring.md) | なし | 補完用のスキーマ・設定・例を指定したローカルディレクトリに書き出します。 |
 | `doctor --native` | なし | インストール済みの Gua SDK のネイティブ配布物を検査します。 |
-| `report` | なし | 保存済み Trace を読み、必要に応じて HTML を出力します。終了 0 はレポート処理の成功です。Run の合否は保存した結果で確認します。 |
+| `report` | なし | 保存済み Trace または Run を読み、必要に応じて HTML を出力します。終了 0 はレポート処理の成功です。Run の合否は保存した結果で確認します。 |
 | [`cloud-auth forget`](#cloud-runner-の資格情報windows) | なし | Windows の共有登録資格情報を削除します。保存には `gua-qa cloud-auth store` を使います。 |
 | `profile add` / `headless --connect` | 登録時に Cloud を照合し、待ち受け時に許可済みの Job を実行 | [Job と Run の対応](#会員画面から-run-を元の-attempt-に紐付ける)を確認します。 |
 | `source-prepare` / `build` / [`pipeline`](#プレイテストパイプライン) | パイプラインでは指定されたゲームを実行 | ソース・ビルド失敗時には実行を開始しません。 |
@@ -41,10 +41,12 @@ validate [--diagnostics] --gua-schema <packaged-schema-name> <json-file>
 explain <diagnostic-code>
 schema export --output <local-directory>
 doctor --native
-dashboard --registry <file> --artifact-root <existing-directory> --allow-root <existing-directory> --port <1024..65535>
+dashboard --registry <file> --artifact-root <existing-directory> --allow-root <existing-directory> --port <1024..65535> [--max-file-bytes <256..16777216>]
 plan create --managed-root <private-root> --allow-root <input-root> --scenario <file> (--recording <file> | --from-run <run-directory>) --timing <recorded|conditionSynchronized>
 plan accept --managed-root <private-root> --plan <managed-plan.json> --trial <trial-id> --approve --approve-expectations
 report --allow-root <existing-directory> --trace <saved-trace-directory> [--output <new-html>]
+report --allow-root <existing-directory> --run <saved-run-directory> [--output <new.html>]
+report --allow-root <existing-directory> --run <saved-run-directory> --json --qa-checkpoint <id> [--qa-checkpoint <id> ...] --approve-sharing <run-id> --reviewed-for-secrets
 explore --allow-root <existing-directory> --scenario <file> --environment <file>
 replay --allow-root <existing-directory> --plan <file> --environment <file>
 ```
@@ -55,9 +57,34 @@ replay --allow-root <existing-directory> --plan <file> --environment <file>
 
 ## 保存済みの Trace と Run を読む
 
-`report` は `GuaTraceReader` で確定済みの Trace を読みます。読み取りエラーや未確定の Trace は拒否します。HTML は同梱の `GuaTraceReport` Viewer で生成します。出力先の親ディレクトリは存在し、許可範囲に入っている必要があります。Trace 内への出力は、大文字・小文字だけが異なる別名経由でも拒否します。既存ファイルへの上書きも拒否します。Trace の詳細形式は Gua が定義します。
+`report --trace` は `GuaTraceReader` で確定済みの Trace を読みます。読み取りエラーや未確定の Trace は拒否します。HTML は同梱の `GuaTraceReport` Viewer で生成します。出力先の親ディレクトリは存在し、許可範囲に入っている必要があります。Trace 内への出力は、大文字・小文字だけが異なる別名経由でも拒否します。既存ファイルへの上書きも拒否します。Trace の詳細形式は Gua が定義します。
+
+`report --run` では Run 自体のディレクトリを指定します。端末に判定と達成一覧を出し、`--json` なら `SavedRunRead` の `details` に `run`、`goalVerified`、`checkpointState`、`checkpoints` と `video` を返します。
+目標の成立を確認した Run でも、後続操作で失敗する場合があります。最終結果は `run.result` を参照します。
+各項目は保存時の `order`（1 始まり）、`name`、`description` と [実行時と同形式の evidence](scenario-checkpoints.md) を持ちます。
+`--output` は指定 Run 外かつ許可範囲内の既存ディレクトリへ新しい `.html` を 1 つ書きます。入力はファイルごとに最大 16 MiB、単体 HTML は最大 48 MiB です。
+録画がある場合は映像を埋め込みます。共通 Trace Viewer は別に開きます。
+`--trace` と `--run` は併用できません。保存済みの判定は読み取りの成功・失敗で変わりません。
+
+### QA 用の項目を選ぶ
+
+通常出力や HTML は非公開のローカル資料です。共有の対象と秘密値を確認した上で、同じ Run の ID と共有する各チェックポイントの ID を指定します。
+
+```powershell
+gua-playtest report --json --allow-root ./runs --run ./runs/abc123 --approve-sharing abc123 --reviewed-for-secrets --qa-checkpoint chest-a --qa-checkpoint chest-b
+```
+
+`PlaytestProgressPrepared` の `details.playtestProgress` だけが QA の `PlaytestProgressV1` に対応します。
+Run ID、Scenario ID・版・SHA-256、承認情報と選択項目の ID・元の定義順・判定・回数・時刻だけを含みます。表示文、条件、Action、状態、録画は含みません。
+QA の回数は初期成立を含み、時刻はマイクロ秒です。確認時刻、同一マイクロ秒、欠けた履歴、24 時間超は時刻を補わず件数のみを渡します。
+記録できる履歴が 128 件を超える場合は先頭 128 件を残します。一部または全部の到達を省くと `historyOmitted` が付きます。
+未確定の結果、照合失敗、重複・不明な ID、承認不足、HTML 指定、QA の件数・容量超過は拒否します。
+このコマンドは送信しません。既存 Cloud サマリーも変わりません。QA 側で同じ Run の 4 文書と照合してから共有してください。
+
+### ダッシュボードを開く
 
 `dashboard` は指定したループバックのポートで、保存済み Run の索引を読み取り専用で提供します。レジストリ、成果物のディレクトリ、許可範囲が必要です。成果物のルートや許可範囲を複数渡すには、それぞれのフラグを繰り返します。レジストリから成果物のルートを自動で追加することはありません。準備完了時の URL は標準エラー出力に表示します。中断時はサーバーを停止してから、終了 4 の最終結果を出します。
+1 ファイルの上限は既定で 1 MiB です。大きな録画などには `--max-file-bytes` を指定します。選択方法と読取制約は[ダッシュボード](dashboard.md)を参照してください。
 
 ## パスの許可範囲
 

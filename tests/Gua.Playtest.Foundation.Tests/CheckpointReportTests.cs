@@ -1,0 +1,381 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Gua.Playtest.Cli;
+using Gua.Playtest.Core.Assertions;
+using Gua.Playtest.Core.Contracts;
+using Gua.Playtest.Runner.Artifacts;
+using Gua.Playtest.Runner.Dashboard;
+using Gua.Playtest.Runner.Execution;
+using Xunit;
+
+namespace Gua.Playtest.Foundation.Tests;
+
+public sealed partial class CheckpointReportTests : IDisposable
+{
+    private readonly string root = Path.Combine(AppContext.BaseDirectory, "reviews-" + Guid.NewGuid().ToString("N"));
+    private string Runs => Path.Combine(root, "runs");
+    private string Registry => Path.Combine(root, "registry.json");
+    private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+    private static readonly string Build = "sha256-" + new string('a', 64);
+    private static readonly string EnvironmentHash = new('b', 64);
+    private static readonly ArtifactLimits Limits = new(1_048_576, 8_388_608, 10000, 65536);
+    private const string Injection = "</script><img src=x onerror=alert(1)>";
+    private static readonly PrimaryResult Passed = new(ResultStatus.Passed, new(RunReason.GoalSatisfied, RunPhase.Execution, RunOrigin.Condition));
+    private static TimeSpan Ms(int n) => TimeSpan.FromMilliseconds(n);
+
+    private static CheckpointResult[] Evidence()
+    {
+        static CheckpointReach Reach(int time, int number, int? action = null) =>
+            new(Ms(time), Ms(time), false, number, action, ["state-" + number, "private-echo"], false);
+        return [
+            new("A", CheckpointStatus.Reached, null, Ms(75), Ms(135), 2, [Reach(75, 3, 1), Reach(135, 5, 2)],
+                0, 1, EvaluationCode.Gap, true, [new(Ms(100), Ms(100), false, 4, false, true, EvaluationCode.Gap)], 0),
+            new("B", CheckpointStatus.InitiallyReached, Reach(0, 1), Ms(0), Ms(0), 0, [], 0, 0, null, false, [], 0),
+            new("C", CheckpointStatus.Reached, null, Ms(40), Ms(40), 1, [Reach(40, 2)], 0, 0, null, false, [], 0),
+            new("D", CheckpointStatus.NotEvaluated, null, null, null, 0, [], 1, 0, null, false,
+                [new(Ms(0), Ms(0), false, 1, true, false, null)], 0),
+            new("E", CheckpointStatus.Indeterminate, null, null, null, 0, [], 0, 1, EvaluationCode.Stale, false,
+                [new(Ms(40), Ms(40), false, 2, false, false, EvaluationCode.Stale)], 0),
+            new("F", CheckpointStatus.NotReached, null, null, null, 0, [], 0, 0, null, false, [], 0)
+        ];
+    }
+
+    private static byte[] Scenario(string name)
+    {
+        var condition = JsonNode.Parse("""{"kind":"targets","operator":"exists","target":{"source":"world"}}""")!.AsObject();
+        var scenario = new ScenarioDocument("chests", "v1", name,
+            new("PRIVATE_OBJECTIVE", condition, null) { Name = "村に帰還", Description = "最終地点" }, new(5000, 10, null), null)
+        {
+            Checkpoints = Evidence().Select((item, i) => new ScenarioCheckpointDefinition(item.Id,
+                "宝箱" + item.Id + "取得", condition, i == 0 ? Injection : "private-echo", ExposeToPlanner: true)).ToArray()
+        };
+        return Encoding.UTF8.GetBytes(ContractJson.Serialize(scenario));
+    }
+
+    private void Register(string name = "宝箱回収")
+    {
+        Directory.CreateDirectory(Runs);
+        var bytes = Scenario(name);
+        File.WriteAllBytes(Path.Combine(root, "scenario.json"), bytes);
+        File.WriteAllText(Registry, ContractJson.Serialize(new ScenarioRegistryDocument("registry",
+            [new("chests", "v1", new("scenario.json", Hash(bytes)))], ["runs"])));
+    }
+
+    private RunArtifactStore Save(CheckpointResult[]? evidence = null, bool collision = false, bool legacy = false,
+        bool fail = false, ArtifactLimits? limits = null, string[]? sensitive = null, bool replace = false)
+    {
+        Register();
+        var bytes = Scenario("宝箱回収");
+        var store = RunArtifactStore.Create(Runs, limits ?? Limits, new(["private-echo"], sensitive ?? []));
+        using var scenario = JsonDocument.Parse(bytes);
+        var identity = new RunIdentity("chests", "v1", Hash(bytes), Build, EnvironmentHash);
+        Assert.True(store.BeginPreparation(new("player", [], new Dictionary<string, string>(),
+            [new("scenario",scenario.RootElement)], identity, DateTimeOffset.UtcNow)).Saved);
+        var snapshot = new RunSnapshot(Passed, [], []) { Checkpoints = evidence ?? Evidence(), GoalVerified = true };
+        Assert.True((legacy ? store.ConfirmPrimary(Passed, [], [], []) : store.ConfirmPrimary(snapshot, [], [])).Saved);
+        if (collision) File.WriteAllText(Path.Combine(store.DirectoryPath, "checkpoints.json"), "other");
+        var outcome = new RunOutcome(Passed, [], [], [])
+            { Checkpoints = legacy ? [] : replace ? Evidence() : snapshot.Checkpoints };
+        var result = store.Complete(outcome, [new(ArtifactKind.Trace, ArtifactState.OmittedOnSuccess),
+            new(ArtifactKind.Recording, ArtifactState.NotExecuted)], [], DateTimeOffset.UtcNow);
+        Assert.True(result.Saved);
+        Assert.Equal(fail, result.PostProcessingIncomplete);
+        Assert.Equal(fail ? 11 : 0, result.ExitCode(outcome));
+        return store;
+    }
+
+    private ValueTask<RunReview> Review(RunArtifactStore store) =>
+        DashboardIndex.ReadStoredReviewAsync(store.DirectoryPath, [root], true, default);
+
+    private static async Task<(int Exit, string Text)> Report(bool json, params string[] args)
+    {
+        using var output = new StringWriter();
+        using var diagnostics = new StringWriter();
+        var exit = await CliApplication.ExecuteAsync(json ? ["report", "--json", ..args] : ["report", ..args],
+            output, diagnostics, CancellationToken.None);
+        return (exit, output.ToString());
+    }
+
+    [Fact]
+    public async Task BoundSnapshotKeepsOrderLossesReachesAndGoalWithNoTraceOrVideo()
+    {
+        var store = Save();
+        Register("別の定義");
+        var index = new DashboardIndex(Registry, [Runs], [root]);
+        var snapshot = await index.ReadAsync();
+        Assert.Equal("Ready", snapshot.RegistryState);
+        Assert.Equal("Unrun", Assert.Single(DashboardIndex.Select(snapshot, Build, EnvironmentHash)).State);
+        var row = Assert.Single(snapshot.Runs);
+        Assert.DoesNotContain("宝箱A取得", JsonSerializer.Serialize(row,
+            new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+        var detail = index.ReadReview(row.Key, false, default);
+        Assert.Equal("宝箱回収", row.Review!.ScenarioName);
+        Assert.Equal("村に帰還", row.Review.GoalName);
+        Assert.True(detail.GoalVerified);
+        Assert.Equal(ResultStatus.Passed, row.Result!.Status);
+        Assert.Equal("NotRecorded", detail.Video.State);
+        Assert.Equal("Saved", detail.CheckpointState);
+        Assert.Equal(["A","B","C","D","E","F"], detail.Checkpoints.Select(c => c.Label.Id));
+        Assert.Equal([CheckpointStatus.Reached, CheckpointStatus.InitiallyReached, CheckpointStatus.Reached,
+            CheckpointStatus.NotEvaluated, CheckpointStatus.Indeterminate, CheckpointStatus.NotReached],
+            detail.Checkpoints.Select(c => c.Evidence.Status));
+        var a = detail.Checkpoints[0];
+        Assert.Equal(Injection, a.Label.Description);
+        Assert.Equal("宝箱A取得", a.Label.Name);
+        Assert.Null(detail.Checkpoints[1].Label.Description);
+        Assert.Equal(0, detail.Checkpoints[1].Evidence.ReachCount);
+        Assert.Equal(TimeSpan.Zero, detail.Checkpoints[1].Evidence.Initial!.RunElapsed);
+        Assert.Equal(Ms(40), detail.Checkpoints[2].Evidence.FirstConfirmedAt);
+        Assert.Equal(Ms(75), a.Evidence.FirstConfirmedAt);
+        Assert.Equal(Ms(135), a.Evidence.LastConfirmedAt);
+        Assert.Equal(2, a.Evidence.ReachCount);
+        Assert.Equal(2, a.Evidence.Reaches[1].PreviousActionNumber);
+        Assert.Equal("state-5", Assert.Single(a.Evidence.Reaches[1].TraceObservationIds));
+        Assert.True(a.Evidence.Reaches[1].TraceReferencesIncomplete);
+        Assert.Equal(EvaluationCode.Gap, Assert.Single(a.Evidence.Losses).UnknownCode);
+        var bytes = await File.ReadAllBytesAsync(Path.Combine(store.DirectoryPath, "checkpoints.json"));
+        Assert.DoesNotContain("private-echo", Encoding.UTF8.GetString(bytes));
+        var completion = JsonNode.Parse(await File.ReadAllBytesAsync(Path.Combine(store.DirectoryPath, "completion.json")))!;
+        Assert.Equal(Hash(bytes), completion["checkpoints"]!["sha256"]!.GetValue<string>());
+        Assert.Equal(bytes.Length, completion["checkpoints"]!["bytes"]!.GetValue<int>());
+        Assert.Equal(2, completion["artifacts"]!.AsArray().Count);
+        var summary = await DashboardIndex.ReadStoredSummaryAsync(store.DirectoryPath);
+        Assert.Null(summary.Review);
+        Assert.Empty(summary.Details);
+        var projected = await CloudDelivery.ProjectAsync(new(true, "https://cloud.example", "project", "runner",
+            root, "lab", "Windows", "manual", Build, "chests", "v1"), new(store.RunId,
+            new("chests", "v1", row.ScenarioSha256!, Build, EnvironmentHash), new string('f',64)),
+            JsonSerializer.SerializeToElement(new { status = "Passed", code = "GoalSatisfied",
+                details = new { runId = store.RunId, connection = "ready", artifactDirectory = store.DirectoryPath,
+                    effectiveEnvironmentSha256 = EnvironmentHash, postProcessingComplete = true,
+                    checkpoints = detail.Checkpoints, video = detail.Video } }), 0);
+        var body = Encoding.UTF8.GetString(projected);
+        foreach (var marker in new[] { "checkpoints", "Checkpoint", "playtestProgress", "video", "state-5", "onerror", "PRIVATE" })
+            Assert.DoesNotContain(marker, body);
+    }
+
+    [Fact]
+    public async Task CliExportsOnlyLocalTextToANewFileOutsideTheRun()
+    {
+        var store = Save();
+        var html = Path.Combine(root, "review.html");
+        string[] args = ["--allow-root", root, "--run", store.DirectoryPath];
+        var text = await Report(false, args);
+        Assert.Equal(0, text.Exit);
+        Assert.Contains("1. 宝箱A取得［達成済み］", text.Text);
+        Assert.Contains("村に帰還", text.Text);
+        Assert.Contains("成立を確認", text.Text);
+        Assert.Contains("初回 75 ms  最終 135 ms", text.Text);
+        Assert.Contains("2 回目  観測 #5  135 ms  Action #2  Game State state-5", text.Text);
+        var result = await Report(true, [..args, "--output", html]);
+        Assert.Equal(0, result.Exit);
+        using var parsed = JsonDocument.Parse(result.Text);
+        var detail = parsed.RootElement.GetProperty("details");
+        Assert.Equal("Saved", detail.GetProperty("checkpointState").GetString());
+        Assert.Equal(6, detail.GetProperty("checkpoints").GetArrayLength());
+        Assert.Equal("宝箱A取得", detail.GetProperty("checkpoints")[0].GetProperty("name").GetString());
+        var content = await File.ReadAllTextAsync(html);
+        Assert.Contains("script-src 'sha256-", content);
+        Assert.Contains("textContent", content);
+        Assert.DoesNotContain("innerHTML", content);
+        Assert.Contains(@"\u003C/script\u003E", content);
+        foreach (var marker in new[] { Injection, "PRIVATE_OBJECTIVE", "private-echo", "exposeToPlanner", "condition\":", store.DirectoryPath })
+            Assert.DoesNotContain(marker, content);
+        Assert.Equal(2, (await Report(true, [..args, "--output", html])).Exit);
+        Assert.Equal(content, await File.ReadAllTextAsync(html));
+        Assert.Equal(2, (await Report(true, [..args, "--trace", store.DirectoryPath])).Exit);
+        Assert.Equal(2, (await Report(true, [..args, "--output", Path.Combine(store.DirectoryPath, "x.html")])).Exit);
+        var outside = Directory.CreateDirectory(Path.Combine(root, "other")).FullName;
+        Assert.Equal(2, (await Report(true, "--allow-root", outside, "--run", store.DirectoryPath)).Exit);
+        Assert.Equal(2, (await Report(true, "--allow-root", Runs, "--run", store.DirectoryPath, "--output",
+            Path.Combine(outside, "report.html"))).Exit);
+        Assert.Empty(Directory.GetFiles(outside));
+    }
+
+    [Theory]
+    [InlineData("other-run")]
+    [InlineData("other-version")]
+    [InlineData("other-hash")]
+    [InlineData("other-copy")]
+    [InlineData("other-build")]
+    [InlineData("order")]
+    [InlineData("missing")]
+    [InlineData("changed")]
+    [InlineData("unknown-field")]
+    [InlineData("invalid-status")]
+    [InlineData("negative-count")]
+    [InlineData("invalid-time")]
+    [InlineData("null-item")]
+    [InlineData("duplicate-field")]
+    public async Task InvalidOrMissingSidecarCannotSupplyEvidenceOrAlterPrimary(string problem)
+    {
+        var store = Save();
+        var path = Path.Combine(store.DirectoryPath, "checkpoints.json");
+        var pointFile = JsonNode.Parse(await File.ReadAllBytesAsync(path))!;
+        switch (problem)
+        {
+            case "missing": File.Delete(path); break;
+            case "changed": File.AppendAllText(path, " "); break;
+            case "other-run": pointFile["runId"] = Save().RunId; break;
+            case "other-version": pointFile["identity"]!["definitionVersion"] = "v2"; break;
+            case "other-hash": pointFile["identity"]!["scenarioSha256"] = new string('e', 64); break;
+            case "other-copy": pointFile["scenarioCopySha256"] = new string('d', 64); break;
+            case "other-build": pointFile["identity"]!["buildId"] = "unrelated"; break;
+            case "order": pointFile["checkpoints"]![0]!["id"] = "F"; break;
+            case "unknown-field": pointFile["anything"] = "excluded"; break;
+            case "invalid-status": pointFile["checkpoints"]![0]!["status"] = "NotReached"; break;
+            case "negative-count": pointFile["checkpoints"]![0]!["reachCount"] = -1; break;
+            case "invalid-time": pointFile["checkpoints"]![0]!["lastConfirmedAt"] = "00:00:00"; break;
+            case "null-item": pointFile["checkpoints"]![2] = null; break;
+        }
+        if (problem is not ("missing" or "changed"))
+        {
+            var text = pointFile.ToJsonString();
+            if (problem == "duplicate-field") text = text.Insert(1, "\"schemaVersion\":1,");
+            var bytes = Encoding.UTF8.GetBytes(text);
+            File.WriteAllBytes(path, bytes);
+            // Recompute the receipt to isolate structural and cross-Run validation from hashing.
+            var completion = Path.Combine(store.DirectoryPath, "completion.json");
+            var json = JsonNode.Parse(await File.ReadAllBytesAsync(completion))!;
+            json["checkpoints"]!["bytes"] = bytes.Length;
+            json["checkpoints"]!["sha256"] = Hash(bytes);
+            File.WriteAllText(completion, json.ToJsonString());
+        }
+        var review = await Review(store);
+        Assert.Equal(problem == "missing" ? "Missing" : "Unreadable", review.CheckpointState);
+        Assert.Empty(review.Checkpoints);
+        Assert.Equal("Passed", review.Run.State);
+        Assert.Equal("OmittedOnSuccess", review.Run.Details[0].State);
+    }
+
+    [Fact]
+    public async Task LegacyCollisionBudgetAndUnsettledResultsStayDistinct()
+    {
+        var legacy = await Review(Save(legacy:true));
+        Assert.Equal("Legacy", legacy.CheckpointState);
+        Assert.Null(legacy.GoalVerified);
+        var collision = Save(collision:true, fail:true);
+        Assert.Equal("other", File.ReadAllText(Path.Combine(collision.DirectoryPath,"checkpoints.json")));
+        var crowded = Evidence();
+        crowded[0] = crowded[0] with
+        {
+            Reaches = Enumerable.Range(1, 80).Select(i => new CheckpointReach(Ms(i + 150), Ms(i + 150),
+                false, i + 5, 1, ["a"], false)).ToArray(),
+            FirstConfirmedAt = Ms(151), LastConfirmedAt = Ms(230), ReachCount = 80
+        };
+        var small = Save(crowded, limits:new(12000, 20000, 10000, 1000), fail:true);
+        Assert.False(File.Exists(Path.Combine(small.DirectoryPath,"checkpoints.json")));
+        foreach (var run in new[] { collision, small, Save(replace:true, fail:true) })
+        {
+            var failed = await Review(run);
+            Assert.Equal("SaveFailed", failed.CheckpointState);
+            Assert.Equal("PassedPostProcessingIncomplete", failed.Run.State);
+            Assert.Equal(ResultStatus.Passed, failed.Run.Result!.Status);
+            Assert.Contains("ArtifactFailed", failed.Run.Result.PostProcessing.Reasons);
+        }
+        var unsettled = Save();
+        File.Delete(Path.Combine(unsettled.DirectoryPath,"result.json"));
+        var pending = await Review(unsettled);
+        Assert.Equal("Unsettled", pending.Run.State);
+        Assert.Null(pending.Run.Result);
+        Assert.Equal("Saved", pending.CheckpointState);
+        var hidden = await Review(Save(sensitive:["id","name","description","traceObservationIds"]));
+        Assert.Equal("Saved", hidden.CheckpointState);
+        Assert.All(hidden.Checkpoints, point =>
+        {
+            Assert.Equal("", point.Label.Id);
+            Assert.Equal("チェックポイント", point.Label.Name);
+            Assert.Null(point.Label.Description);
+            Assert.All(point.Evidence.Reaches, reach => Assert.Empty(reach.TraceObservationIds));
+        });
+    }
+
+    [Fact]
+    public async Task OversizedRecordingCannotHideReadableProgressOrThePrimaryResult()
+    {
+        var store = Save();
+        var recording = new byte[1024 * 1024 + 1];
+        File.WriteAllBytes(Path.Combine(store.DirectoryPath,"recording.gua"), recording);
+        var path = Path.Combine(store.DirectoryPath,"completion.json");
+        var completion = JsonNode.Parse(File.ReadAllBytes(path))!;
+        completion["artifacts"]![1] = JsonSerializer.SerializeToNode(new
+        {
+            kind = "Recording", state = "Saved", fileName = "recording.gua", bytes = recording.Length, sha256 = Hash(recording)
+        });
+        File.WriteAllText(path, completion.ToJsonString());
+        var index = new DashboardIndex(Registry, [Runs], [root]);
+        var row = Assert.Single((await index.ReadAsync()).Runs);
+        Assert.Equal("Passed", row.State);
+        Assert.Equal("OmittedOnSuccess", row.Details[0].State);
+        Assert.Equal("Unreadable", row.Details[1].State);
+        Assert.Equal("Saved", index.ReadReview(row.Key, false, default).CheckpointState);
+        Assert.Equal("Saved", (await Review(store)).Run.Details[1].State);
+    }
+
+    [Fact]
+    public async Task QaSharingIsExplicitRunBoundAndContainsOnlySelectedProgress()
+    {
+        var store = Save();
+        string[] input = ["--allow-root", root, "--run", store.DirectoryPath];
+        string[] approved = [..input, "--approve-sharing", store.RunId, "--reviewed-for-secrets"];
+        string[] ids = ["--qa-checkpoint","B","--qa-checkpoint","A","--qa-checkpoint","E"];
+        string[] args = [..approved, ..ids];
+        var (exit, text) = await Report(true, args);
+        Assert.Equal(0, exit);
+        using var doc = JsonDocument.Parse(text);
+        var progress = Assert.Single(doc.RootElement.GetProperty("details").EnumerateObject());
+        Assert.Equal("playtestProgress", progress.Name);
+        Assert.Equal(store.RunId, progress.Value.GetProperty("runId").GetString());
+        Assert.Equal(Hash(Scenario("宝箱回収")), progress.Value.GetProperty("scenarioSha256").GetString());
+        Assert.True(progress.Value.GetProperty("approvedForSharing").GetBoolean());
+        Assert.True(progress.Value.GetProperty("reviewedForSecrets").GetBoolean());
+        var points = progress.Value.GetProperty("checkpoints");
+        Assert.Equal(["A","B","E"], points.EnumerateArray().Select(p => p.GetProperty("id").GetString()));
+        Assert.Equal(5, points[2].GetProperty("order").GetInt32());
+        Assert.Equal("indeterminate", points[2].GetProperty("status").GetString());
+        Assert.Equal(75000, points[0].GetProperty("firstRunUs").GetInt64());
+        Assert.Equal(135000, points[0].GetProperty("reaches")[1].GetProperty("runUs").GetInt64());
+        Assert.Equal("initial", points[1].GetProperty("status").GetString());
+        Assert.Equal(1, points[1].GetProperty("reachCount").GetInt32());
+        Assert.Equal(0, points[1].GetProperty("firstRunUs").GetInt64());
+        foreach (var marker in new[] { "name", "description", "video", "state-", "action", "unknownCode", "private", "historyOmitted", "condition", "onerror" })
+            Assert.DoesNotContain(marker, text, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(2, (await Report(false, args)).Exit);
+        Assert.Equal(2, (await Report(true, approved)).Exit);
+        Assert.Equal(2, (await Report(true, [..input,..ids])).Exit);
+        Assert.Equal(2, (await Report(true, [..input,..ids,"--approve-sharing",store.RunId])).Exit);
+        Assert.Equal(2, (await Report(true, [..input,..ids,"--approve-sharing",Save().RunId,"--reviewed-for-secrets"])).Exit);
+        Assert.Equal(2, (await Report(true, [..args,"--qa-checkpoint","A"])).Exit);
+        Assert.Equal(2, (await Report(true, [..args,"--qa-checkpoint","unknown"])).Exit);
+        Assert.Equal(2, (await Report(true, [..args,"--output",Path.Combine(root,"no.html")])).Exit);
+        File.Delete(Path.Combine(store.DirectoryPath, "checkpoints.json"));
+        var refused = await Report(true, args);
+        Assert.Equal(2, refused.Exit);
+        Assert.DoesNotContain("playtestProgress", refused.Text);
+    }
+
+    [Fact]
+    public async Task QaDoesNotInventATimestampForConfirmationOnlyEvidence()
+    {
+        var evidence = Evidence();
+        var reaches = evidence[0].Reaches.ToArray();
+        reaches[1] = reaches[1] with { UsesConfirmationTime = true };
+        evidence[0] = evidence[0] with { Reaches = reaches };
+        var store = Save(evidence);
+        var (exit, text) = await Report(true, "--allow-root", root, "--run", store.DirectoryPath,
+            "--approve-sharing", store.RunId, "--reviewed-for-secrets", "--qa-checkpoint", "A");
+        Assert.Equal(0, exit);
+        using var doc = JsonDocument.Parse(text);
+        var point = doc.RootElement.GetProperty("details").GetProperty("playtestProgress").GetProperty("checkpoints")[0];
+        Assert.Equal(2, point.GetProperty("reachCount").GetInt32());
+        Assert.True(point.GetProperty("historyOmitted").GetBoolean());
+        Assert.Empty(point.GetProperty("reaches").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, point.GetProperty("lastRunUs").ValueKind);
+    }
+
+    public void Dispose() { if (Directory.Exists(root)) Directory.Delete(root, true); }
+}

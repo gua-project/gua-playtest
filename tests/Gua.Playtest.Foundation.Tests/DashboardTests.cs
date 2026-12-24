@@ -567,7 +567,18 @@ public sealed class DashboardTests : IDisposable
             finally { Directory.Delete(alternate, true); }
         }
     }
-    private static void CreateHardLink(string link, string target)
+    [Fact]
+    public async Task Report_hardlink_outside_the_run_is_refused_at_open_and_refresh()
+    {
+        var (store, _) = SavedReportAndRecording();
+        var index = Index();
+        var route = (await index.ReadAsync()).Runs[0].Details.Single(d => d.Kind == "Trace").Report!;
+        CreateHardLink(Path.Combine(root, "elsewhere.html"), Path.Combine(store.DirectoryPath, "trace.html"));
+        Assert.ThrowsAny<IOException>(() => index.ReadReport(route));
+        Assert.All((await index.ReadAsync()).Runs[0].Details, d => Assert.Equal("CompletionUnreadable", d.State));
+    }
+
+    internal static void CreateHardLink(string link, string target)
     {
         var start = new System.Diagnostics.ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/ln")
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };

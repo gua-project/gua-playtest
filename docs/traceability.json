@@ -2,7 +2,7 @@
   "document_version": "contracts-r1",
   "created_at": "2026-09-16",
   "source_commit": "10a8ef71713fe491633cf2b5649c76007cfd4767",
-  "scope_note": "Original 126 design requirements plus #26 dashboard requirements. Static implementation evidence is separate from runtime acceptance.",
+  "scope_note": "Original 126 design requirements plus four #26 dashboard and two #115 checkpoint requirements. Static implementation evidence is separate from runtime acceptance.",
   "github_writes_performed": true,
   "requirements": [
     {
@@ -2228,6 +2228,36 @@
         "id": "AT-DASH-004",
         "description": "明示rootとrefreshで読取のみ、Gua Viewer導線、秘密値とpath境界を守り実Runner/browser/配布物で検証する。"
       }
+    },
+    {
+      "id": "DASH-005",
+      "group": "DASH",
+      "title": "Run に結び付けた達成一覧",
+      "rule": "確定した達成記録と当時の表示を保存し、定義順・到達順・主結果を区別する。",
+      "owner": "P-115",
+      "collaborators": ["P-08", "P-26"],
+      "design_status": "agreed",
+      "implementation_status": "see-evidence",
+      "verification_status": "see-evidence",
+      "acceptance_test": {
+        "id": "AT-DASH-005",
+        "description": "定義変更、別 Run、欠測、保存失敗でも当時の判定と主結果を維持する。"
+      }
+    },
+    {
+      "id": "DASH-006",
+      "group": "DASH",
+      "title": "映像の照合と共有範囲",
+      "rule": "実測フレームに対応する操作と状態を照合し、許可済みの項目だけを QA 用に出力する。",
+      "owner": "P-115",
+      "collaborators": ["P-26"],
+      "design_status": "agreed",
+      "implementation_status": "see-evidence",
+      "verification_status": "see-evidence",
+      "acceptance_test": {
+        "id": "AT-DASH-006",
+        "description": "可変 FPS、欠測、別 Run、HTML、パス、容量、共有の拒否条件を確認する。"
+      }
     }
   ],
   "issues": [
@@ -3182,6 +3212,15 @@
         "DASH-003",
         "DASH-004"
       ]
+    },
+    {
+      "id": "P-115",
+      "title": "ローカルレポートと達成一覧",
+      "github_url": "https://github.com/gua-project/gua-playtest/issues/115",
+      "integration_dependencies": ["P-08", "P-26"],
+      "requires_issues": [112, 113, 114],
+      "related_issues": [92, 99],
+      "requirements": ["DASH-005", "DASH-006"]
     }
   ],
   "external_issue_dependencies": {
@@ -3557,7 +3596,8 @@
     "T-04": "https://github.com/gua-project/gua/issues/126",
     "T-05": "https://github.com/gua-project/gua/issues/127",
     "T-06": "https://github.com/gua-project/gua/issues/128",
-    "P-26": "https://github.com/gua-project/gua-playtest/issues/26"
+    "P-26": "https://github.com/gua-project/gua-playtest/issues/26",
+    "P-115": "https://github.com/gua-project/gua-playtest/issues/115"
   },
   "current_gua_source_commit": "88f5dca4aa97c5d5187ab66ea4416377f3affc96",
   "dashboard_contract_mapping": {
@@ -3567,7 +3607,12 @@
     "DASH-002": ["Current_content_build_environment_and_latest_failure_are_independent", "Missing_old_identity_stays_unknown_but_result_is_retained"],
     "DASH-003": ["Saved_status_is_not_regraded", "Unsettled_corrupt_read_failures_and_exit11_remain_distinct", "Detail_states_are_separate", "Unknown_start_does_not_hide_ordering_uncertainty"],
     "DASH-004": ["Limits_and_root_failure_cannot_claim_unrun_or_latest_pass", "Gua_common_report_links_revalidate_and_missing_detail_is_not_omission", "Duplicate_metadata_and_paths_outside_authority_fail_closed", "Packaged_assets_read_only_http_refresh_and_rejected_requests"],
-    "integration_owners": ["https://github.com/gua-project/gua-playtest/issues/1", "https://github.com/gua-project/gua-playtest/issues/15", "https://github.com/gua-project/gua-playtest/issues/18", "https://github.com/gua-project/gua-playtest/issues/26"],
+    "DASH-005": ["BoundSnapshotKeepsOrderLossesReachesAndGoalWithNoTraceOrVideo", "InvalidOrMissingSidecarCannotSupplyEvidenceOrAlterPrimary", "LegacyCollisionBudgetAndUnsettledResultsStayDistinct"],
+    "DASH-006": ["OnlyAdjacentMeasuredFramesCanResolveAnOccurrenceAndItsMatchingReferences", "MissingOrUntrustedVideoCannotLinkToCheckpointsOrChangeResults", "DashboardServesOnlyTheExpectedVideoAndRechecksItsBytes", "QaSharingIsExplicitRunBoundAndContainsOnlySelectedProgress"],
+    "checkpoint_regressions": ["tests/Gua.Playtest.Foundation.Tests/CheckpointReportTests.cs", "tests/Gua.Playtest.Foundation.Tests/CheckpointVideoTests.cs"],
+    "verification": "docs/dashboard-verification.md",
+    "integration_checks": ["scripts/dashboard-sample.ps1", "scripts/dashboard-browser.mjs", "scripts/package-smoke.ps1", "scripts/dashboard-qa-smoke.ps1"],
+    "integration_owners": ["https://github.com/gua-project/gua-playtest/issues/1", "https://github.com/gua-project/gua-playtest/issues/15", "https://github.com/gua-project/gua-playtest/issues/18", "https://github.com/gua-project/gua-playtest/issues/26", "https://github.com/gua-project/gua-playtest/issues/115"],
     "release_evidence_lanes": ["local-contract", "real-Runner", "real-game-multiple-builds", "common-Gua-Viewer", "browser", "packaged-consumer"]
   },
   "original_ledger_github_writes_performed": false
