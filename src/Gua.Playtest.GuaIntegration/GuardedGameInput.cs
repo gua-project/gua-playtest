@@ -72,6 +72,20 @@ public sealed class GuardedGameInput : IDisposable
 
     public GuardedInputReceipt Send(string executionId, GameInputVerb verb, string target,
         Action beforeDispatch, CancellationToken token = default, GuardedDispatchProgress<GuardedInputReceipt>? progress = null)
+        => SendCore(executionId, verb, target, beforeDispatch, token, progress, null);
+
+    /// <summary>Planner presses additionally require the same context and relevant original
+    /// definition on this dedicated owner. Unrelated catalog revision changes are allowed.</summary>
+    public GuardedInputReceipt SendProjected(string executionId, GameInputVerb verb, string target,
+        JsonElement projectedMap, Action beforeDispatch, CancellationToken token, GuardedDispatchProgress<GuardedInputReceipt> progress)
+    {
+        if (verb is not (GameInputVerb.Press or GameInputVerb.PhysicalKey) || initial.Profile != GuaObservationProfile.Player)
+            throw new ArgumentException("PlayerPressRequired");
+        return SendCore(executionId, verb, target, beforeDispatch, token, progress, projectedMap);
+    }
+
+    private GuardedInputReceipt SendCore(string executionId, GameInputVerb verb, string target, Action beforeDispatch,
+        CancellationToken token, GuardedDispatchProgress<GuardedInputReceipt>? progress, JsonElement? projectedMap)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executionId);
         ArgumentNullException.ThrowIfNull(target);
@@ -99,9 +113,9 @@ public sealed class GuardedGameInput : IDisposable
                     stopped = true;
                     return history[executionId] = receipt with { Reason = "identity-mismatch" };
                 }
-                if (!raw)
+                if (!raw || projectedMap.HasValue)
                 {
-                    if (Resolve(verb, target) is not { } guard) return receipt;
+                    if (Resolve(verb, target, projectedMap) is not { } guard) return receipt;
                     history[executionId] = receipt = receipt with { Guard = guard };
                 }
                 var request = verb switch
@@ -145,7 +159,7 @@ public sealed class GuardedGameInput : IDisposable
 
     // Resolve on this owner's current profile-projected Action Map. The host checks
     // the same epoch/profile/revision atomically. A missing future action is legal at startup.
-    private GuaDispatchGuard? Resolve(GameInputVerb verb, string target)
+    private GuaDispatchGuard? Resolve(GameInputVerb verb, string target, JsonElement? projectedMap)
     {
         var json = owner.GetGameInputActionsJson();
         if (Encoding.UTF8.GetByteCount(json) > maxBytes ||
@@ -155,11 +169,21 @@ public sealed class GuardedGameInput : IDisposable
         var root = map.RootElement;
         var definitions = root.GetProperty("actions");
         if (root.GetProperty("sessionEpoch").GetUInt64() != SessionEpoch || definitions.GetArrayLength() > maxNodes) return null;
+        if (projectedMap is { } projection &&
+            (projection.GetProperty("sessionEpoch").GetUInt64() != SessionEpoch ||
+             projection.GetProperty("context").GetString() != root.GetProperty("context").GetString() ||
+             projection.GetProperty("revision").GetUInt64() > root.GetProperty("revision").GetUInt64())) return null;
+        if (verb == GameInputVerb.PhysicalKey) return initial;
         var matches = definitions.EnumerateArray().Where(a => a.GetProperty("id").GetString() == target).Take(2).ToArray();
         if (matches is not [var action] || !action.GetProperty("active").GetBoolean() ||
             action.GetProperty("valueType").GetString() != "button" || action.GetProperty("requiresConfirmation").GetBoolean() ||
             action.TryGetProperty("agentExposure", out var exposure) && exposure.GetString() == "private" ||
             verb != GameInputVerb.Press && !action.GetProperty("holdable").GetBoolean()) return null;
+        if (projectedMap is { } basis)
+        {
+            var approved = basis.GetProperty("actions").EnumerateArray().Where(a => a.GetProperty("id").GetString() == target).Take(2).ToArray();
+            if (approved is not [var original] || !JsonElement.DeepEquals(action, original)) return null;
+        }
         return initial with { Revision = root.GetProperty("revision").GetUInt64() };
     }
 

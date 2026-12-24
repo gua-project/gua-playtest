@@ -22,6 +22,7 @@ public static class ExploreDriver
         private readonly object sync = new();
         public ExploreObservation? Latest;
         public ExploreCalls? Calls;
+        public TaskCompletionSource<bool>? FullCapture;
         public TimeSpan? NextConditionEvaluationAt => nextProgressEvaluation();
         public async ValueTask<RunObservation> CaptureAsync(CancellationToken token)
         {
@@ -31,7 +32,12 @@ public static class ExploreDriver
                 await calls.ObservationReady.WaitAsync(token).ConfigureAwait(false);
             }
             ExploreObservation frame;
-            try { frame = await source.CaptureAsync(token).ConfigureAwait(false); }
+            var full = FullCapture;
+            try
+            {
+                frame = full is null ? await source.CaptureAsync(token).ConfigureAwait(false)
+                    : await ((IExploreResynchronizingFeed)source).CaptureFullAsync(token).ConfigureAwait(false);
+            }
             catch (OperationCanceledException exception) when (token.IsCancellationRequested && exception.CancellationToken == token) { throw; }
             catch (Exception exception) { throw HostFailure(exception); }
             if (frame is null || frame.Run is null || frame.Progress is null || frame.Public is null ||
@@ -42,6 +48,11 @@ public static class ExploreDriver
             validateProgress(frame.Progress);
             lock (sync)
             {
+                if (full is not null)
+                {
+                    FullCapture = null;
+                    full.TrySetResult(frame.Public.ObservationId != Latest!.Public.ObservationId);
+                }
                 pending = frame; Latest = frame;
             }
             return frame.Run;
@@ -93,7 +104,7 @@ public static class ExploreDriver
         Action<ProgressSummary>? recordProgress = null)
     {
         if (run.State != ExecutionState.Running) throw new InvalidOperationException("RunStateInvalid");
-        if (limits.RecoveryDecisionLimit != run.Limits.RecoveryDecisions) throw new ArgumentException("EffectiveLimitsMismatch");
+        if (!gate.Matches(run, limits)) throw new ArgumentException("EffectiveLimitsMismatch");
         State state;
         try
         {
@@ -128,8 +139,22 @@ public static class ExploreDriver
         {
             run.Evaluate(cancelled: cancellationToken.IsCancellationRequested);
             if (run.Primary is not null) break;
+            if (gate.RequiresResynchronization())
+            {
+                if (!await RecoverObservationAsync().ConfigureAwait(false)) return false;
+                UpdateProgress();
+            }
+            if (run.Primary is not null) break;
             tracker.BeginRecovery();
-            var request = gate.Begin(feed.Latest!.Public, tracker.Phase == ExplorePhase.Recovering);
+            PlannerRequest? request;
+            try { request = gate.Begin(feed.Latest!.Public, tracker.Phase == ExplorePhase.Recovering); }
+            catch (ArgumentException exception) when (exception.Message is "ObservationOutsidePublicScope" or "ProjectedPlannerInputInvalid")
+            {
+                run.RecordException(exception);
+                run.Evaluate(candidates: [new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract)],
+                    cancelled: cancellationToken.IsCancellationRequested);
+                return false;
+            }
             if (request is null)
             {
                 run.Evaluate(cancelled: cancellationToken.IsCancellationRequested);
@@ -168,7 +193,8 @@ public static class ExploreDriver
             {
                 var result = await RunMonitor.AwaitAsync(run, run.AuthoritativeRealClock,
                     run.AuthoritativeConditionClock, feed,
-                    token => ExecuteWorkAsync(decision, calls, token), Events, cancellationToken,
+                    token => ExecuteWorkAsync(decision, calls, token),
+                    result => Events(result, approved.UnguardedSendFailure), cancellationToken,
                     completed =>
                     {
                         if (completed.OriginalException is { } exception) run.RecordException(exception);
@@ -210,6 +236,37 @@ public static class ExploreDriver
         static async ValueTask<bool> UntilWindowCloses(CancellationToken token)
         { await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false); return true; }
 
+        async ValueTask<bool> RecoverObservationAsync()
+        {
+            // One owner-controlled attempt, after the preceding operation has
+            // settled. No extra decision, dispatch, recovery or replacement deadline.
+            if (observations is not IExploreResynchronizingFeed ||
+                run.ApproveObservation(run.Limits.WaitTimeout) is not { } opportunity)
+            {
+                run.Evaluate(cancelled: cancellationToken.IsCancellationRequested);
+                if (run.Primary is null) run.Evaluate(candidates: [new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host)]);
+                return false;
+            }
+            var lost = feed.Latest!.Public.ObservationId;
+            var captured = feed.FullCapture = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                var result = await RunMonitor.AwaitAsync(run, run.AuthoritativeRealClock, run.AuthoritativeConditionClock,
+                    feed, token => new ValueTask<bool>(captured.Task.WaitAsync(token)),
+                    fresh => fresh ? [] : [new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract)],
+                    cancellationToken, fresh => { if (fresh) opportunity.ConfirmResult(); }).ConfigureAwait(false);
+                if (!result.Completed || !result.Value || run.Primary is not null) return false;
+                // The monitor may have joined another observation after the full
+                // snapshot. That final projection must not restore the lost basis.
+                if (feed.Latest!.Public.ObservationId == lost)
+                    run.Evaluate(candidates: [new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract)]);
+                else if (gate.RequiresResynchronization())
+                    run.Evaluate(candidates: [new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host)]);
+                return run.Primary is null;
+            }
+            finally { opportunity.Complete(); }
+        }
+
         void UpdateProgress(JsonObject? action = null, bool reported = false)
         {
             var frame = feed.Drain();
@@ -236,14 +293,16 @@ public static class ExploreDriver
                 return new(ExploreWorkStatus.Completed, true);
             }
             try { return await work.ExecuteAsync((JsonObject)proposal.DeepClone(), ownerCalls, token).ConfigureAwait(false); }
+            catch (ExploreNotSentException) { return new(ExploreWorkStatus.NotSent, true); }
             catch (OperationCanceledException exception) when (token.IsCancellationRequested && exception.CancellationToken == token) { throw; }
             catch (Exception exception) { throw exception as RunFailureException ?? new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host), exception); }
         }
     }
 
-    private static IReadOnlyList<RunEvent> Events(ExploreReceipt receipt)
+    private static IReadOnlyList<RunEvent> Events(ExploreReceipt receipt, RunEvent? dispatchFailure)
     {
         if (!Enum.IsDefined(receipt.Status)) return [new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract)];
+        if (dispatchFailure is not null) return [dispatchFailure];
         if (receipt.Status == ExploreWorkStatus.Failed) return [new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Host)];
         if (receipt.Status == ExploreWorkStatus.Unconfirmed || !receipt.InputsNeutral)
             return [new(RunReason.ActionUnconfirmed, RunPhase.Execution, RunOrigin.Host)];

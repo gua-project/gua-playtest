@@ -20,7 +20,8 @@
 | `device add` / `device update` / `deploy-ios` / `runtime-network` | [端末登録と LAN 接続](#開発用-runtime-の-lan-観測) | 登録には認証済みゲームのビルド照合が必要です。 |
 | `dashboard` | なし | 保存済み Run の一覧をローカルで表示します。 |
 | `plan create` / `plan accept` | なし | Plan 候補を作り、保存された試行の証拠に基づいて明示採用します。 |
-| `explore` / 接続先指定のない `replay` | なし。入力の検証と上限の解決まで | 有効な入力でも終了 2 の `ProductionRuntimeUnavailable` を返します。 |
+| 台本指定のない `explore` / 接続先指定のない `replay` | なし。入力の検証と上限の解決まで | 有効な入力でも終了 2 の `ProductionRuntimeUnavailable` を返します。 |
+| [`explore --planner-script`](planner-exploration.md) | Windows の Player を起動し、JSON の提案を1件ずつ検証して実行 | 観測・待機・UI クリック・ボタンと物理キーの単発入力・有限回復。操作許可と公開範囲は実行者が指定します。 |
 | [`observe-run`](observation-runtime.md) | Windows でゲームを起動・接続し、観測のみ | 実行ファイルと接続先の所有権を確かめ、Scenario を評価します。 |
 | [`click-run`](single-ui-runtime.md) | Windows で明示した UI を最大１回クリック | 開始時に Goal が成立していればクリックを省きます。クリックした場合は操作の完了と Goal の成立を別々に確かめます。 |
 | [`input-run`](gua-bridge.md#input-run) | ゲームが公開したボタンまたは物理キーを順に押す | Scenario と Environment の許可を照合し、ホストの応答と Goal を別々に記録します。 |

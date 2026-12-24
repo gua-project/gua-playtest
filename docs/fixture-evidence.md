@@ -26,7 +26,8 @@ dotnet test tests/Gua.Playtest.Foundation.Tests -c Release --no-build --no-resto
 | Unity | [Unity 6000.5](../tests/fixtures/playtest/engines/unity/Room.cs) で Windows 用 Player をビルドし、バッチ実行でボタン、2D／3D の物理クエリ、敵の GameObject を使います。Editor の有効なライセンスと Windows ビルド環境が必要です。 |
 
 [エンジン用スクリプト](../scripts/test-fixture-engine.ps1) は実行ごとに `artifacts/fixture-engines/<engine>-<id>/` を作り、
-共通ゲームとエンジン用のコードを組み立てます。購入・移動・敵の差し替え・CLI のゲーム入力・起動と認証付き接続・[公開カタログ](authoring.md#inspect)の6試験がすべて合格したことを `engine.trx` で確認します。
+共通ゲームとエンジン用のコードを組み立てます。購入の Replay・[台本型 Planner の購入](planner-exploration.md)・移動・敵の差し替え・CLI のゲーム入力・起動と認証付き接続・[公開カタログ](authoring.md#inspect)の7試験がすべて合格したことを `engine.trx` で確認します。
+Planner の購入試験では、未許可の提案を退けた後に購入を2件並べ、通常・応答欠損・ゲーム側拒否の各ケースでゲームが受けた要求は1件だけであることを確かめます。要求 ID、取引数、応答数、故障数をゲーム側の記録と照合します。
 `-BuildOnly` はビルドだけです。通常の CI はエンジンを起動しません。テスト専用のコードや fault 設定は製品に同梱しません。
 
 ## 実行前に固定するもの

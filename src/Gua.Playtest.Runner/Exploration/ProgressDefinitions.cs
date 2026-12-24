@@ -40,6 +40,9 @@ public sealed class ProgressDefinitions
     public IReadOnlyList<MetricDefinition> Metrics { get; }
     /// <summary>All Scenario conditions in display order. Only the opted-in subset belongs to Milestones.</summary>
     public IReadOnlyList<MilestoneDefinition> Checkpoints { get; private init; } = [];
+    /// <summary>Bind optional private metrics without losing the shared Scenario checkpoint sessions.</summary>
+    public ProgressDefinitions WithMetrics(IEnumerable<MetricDefinition> metrics)
+        => new(Milestones, Metrics.Concat(metrics)) { Checkpoints = Checkpoints };
     /// <summary>Private definitions only. The host still owns read authorization and observation coverage.</summary>
     public static ProgressDefinitions FromScenarioCheckpoints(ScenarioDocument scenario, AssertionOptions options,
         EnumCatalogSnapshot? catalog = null)

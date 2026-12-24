@@ -46,6 +46,8 @@ public sealed class PlannerRequest
     internal PlannerInputDocument Input { get; }
     internal ProjectedPlannerState Basis { get; }
     internal bool Closed { get; set; }
+    private int started;
+    internal bool TryStartTurn() => Interlocked.Exchange(ref started, 1) == 0;
     internal bool ResponseConfirmed { get; set; }
     internal TimeSpan? ConfirmedDeadline { get; set; }
     public string DecisionRequestId => Input.DecisionRequestId;

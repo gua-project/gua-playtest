@@ -17,7 +17,8 @@ Explore と Replay では、開始時の所持、実行中の取得・再取得�
 Windowsの明示的な固定1クリックと公式Recording保存は [click-run](docs/single-ui-runtime.md)、読取専用実行は [observe-run](docs/observation-runtime.md) を参照する。
 ゲームが公開したボタンや物理キーの入力には [input-run](docs/gua-bridge.md#input-run) を使う。[開始条件とロードの承認](docs/preparation.md#fixture-load) は起動時と既存ゲームへの接続時で分ける。
 保存済みの UI 操作列を再生し、初期条件・途中の検証点・Goal を確認するには [replay / replay-run](docs/replay-runtime.md) を参照する。
-Player の公開 UI を使う台本型 Planner／ExploreDriver 接続は [scripted-explore-run](docs/scripted-explore-runtime.md) を参照する。外部 LLM や一般探索戦略は使わない。
+Windows の Player で複数の操作を提案し、観測・待機・停滞からの回復を試すには [explore --planner-script](docs/planner-exploration.md) を使う。台本と操作権限・公開範囲は別々に指定する。外部 LLM は呼ばない。
+UI を最大1回クリックして公式 Recording を残す手順は [scripted-explore-run](docs/scripted-explore-runtime.md) を参照する。
 同じ公式 Recording を候補・AIなし試験・明示採用・別 Run Replay へ渡す有限経路は [Player round trip](docs/scripted-explore-replay.md) を参照する。
 
 ```powershell
@@ -98,7 +99,7 @@ dotnet run --project src/Gua.Playtest.Cli -- explain InvalidChoice
 
 ### 実行環境と依存関係
 
-[CLI](docs/cli.md) は Plan 候補・明示採用と保存済み report を接続する。Explore/Replay は入力解決後、実行前提不足を非ゼロで示す。
+[CLI](docs/cli.md) は Plan 候補・明示採用と保存済み report を接続する。台本指定のない Explore と接続先指定のない Replay は入力解決後、実行前提不足を非ゼロで示す。
 
 `doctor --json --native` は package の core/runtime の ABI/protocol/buildId、両 DLL の manifest hash、immutable build-info と embedded Viewer の commit を確認する。公開テスト SDK は Development / remote ON / Debug 上限を明示して配布される。ゲームを起動・接続・操作しない。native のない配置、欠落・不一致 manifest、native override は非ゼロ。[配布用途とゲーム側の準備](docs/gua-bridge.md#distribution-purpose)も参照する。起動成功は engine/bridge の機能証拠ではない。
 

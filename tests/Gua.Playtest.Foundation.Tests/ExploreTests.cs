@@ -1,9 +1,12 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using Gua.Playtest.Cli;
 using Gua.Playtest.Core;
 using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.Core.Contracts;
+using Gua.Playtest.GuaIntegration;
+using Gua.Testing.Recording;
 using Gua.Playtest.Runner.Conditions;
 using Gua.Playtest.Runner.Execution;
 using Gua.Playtest.Runner.Exploration;
@@ -72,6 +75,48 @@ public sealed class ExploreTests
             hp.HasValue ? new Dictionary<string, ConditionLeafObservation> { ["hp"] = new("scope", true,
                 [new(identity, "{\"type\":\"number\",\"value\":" + hp.Value.ToString("R", CultureInfo.InvariantCulture) + "}")]) } : new Dictionary<string, ConditionLeafObservation>(), situation);
     private static ProgressDefinitions Metric(double improvement = 10) => new([], [new("hp", Read(), MetricDirection.Minimize, improvement, new(100, 1024))]);
+
+    [Theory]
+    [InlineData(90, 130, true)]
+    [InlineData(100, 130, true)]
+    [InlineData(101, 130, false)]
+    [InlineData(100, 1000, true)]
+    public void PublicWaitUsesItsOwnCaptureButCannotExtendTheRealDeadline(int publicMs, int privateMs, bool satisfied)
+    {
+        var s = new Setup();
+        var approval = s.Run.ApproveObservation(TimeSpan.FromSeconds(1))!;
+        var condition = PreparedCondition.Create(new JsonObject
+        {
+            ["kind"] = "time", ["withinMilliseconds"] = 100,
+            ["condition"] = new JsonObject
+            {
+                ["kind"] = "assertion", ["read"] = Read("bool"), ["quantifier"] = "one", ["operator"] = "equals",
+                ["expected"] = new JsonObject { ["type"] = "bool", ["value"] = true }
+            }
+        }, new(100, 1024));
+        var wait = new ScriptedUiExplore.PublicWait(condition, condition.Start(s.Clock));
+        s.Clock.At(publicMs);
+        var projection = s.Feed.Frame().Public;
+        projection.Observation["reads"] = new JsonArray(new JsonObject
+        {
+            ["read"] = Read("bool"), ["status"] = "available",
+            ["value"] = new JsonObject { ["type"] = "bool", ["value"] = true }
+        });
+        var sample = new ScriptedUiExplore.PublicSample(projection, s.Clock.Elapsed);
+        s.Clock.At(privateMs);
+        var judgement = s.Feed.Frame();
+        var frame = sample.Combine(judgement.Run, judgement.Progress, wait);
+        Assert.Same(judgement.Run, frame.Run);
+        Assert.Equal(s.Clock.Elapsed, frame.Progress.CapturedAt);
+        Assert.Equal(satisfied, wait.Result.Task.IsCompletedSuccessfully);
+        if (satisfied && privateMs < 1000) Assert.True(approval.ConfirmResult());
+        else
+        {
+            s.Clock.At(1000);
+            Assert.False(approval.ConfirmResult());
+            Assert.Equal(RunReason.WaitExpired, s.Run.Evaluate()!.Cause.Reason);
+        }
+    }
 
     [Fact]
     public void BestValueDoesNotResurrectAcrossRecoveryOrRuntimeReplacementAndSmallChangesAccumulate()
@@ -249,6 +294,56 @@ public sealed class ExploreTests
         Assert.True(tracker.ObserveBoundary(invalid, Action()).ObservationViolation);
     }
     [Fact]
+    public void MissingProgressInsideAnActionCannotBeErasedByTheFinalSample()
+    {
+        var clock = new Clock();
+        var tracker = new ProgressTracker(Metric(), Limits(stagnation: 1), clock, Progress(clock, 100));
+        tracker.ObserveSample(Progress(clock));
+        tracker.ObserveSample(Progress(clock, 100));
+        var afterGap = tracker.ObserveBoundary(Progress(clock, 100), Action());
+        Assert.False(afterGap.Known);
+        Assert.Equal(StallSignal.None, afterGap.Signal);
+        Assert.Equal(StallSignal.ProgressNotUpdated, tracker.ObserveBoundary(Progress(clock, 100), Action()).Signal);
+    }
+
+    [Fact]
+    public void UnknownBoundaryBreaksNoProgressStreakAndEmptySituationCannotProveRepetition()
+    {
+        var clock = new Clock();
+        var tracker = new ProgressTracker(Metric(), Limits(stagnation: 2), clock, Progress(clock, 100));
+        tracker.ObserveBoundary(Progress(clock, 100), Action());
+        tracker.ObserveBoundary(Progress(clock));
+        Assert.Equal(StallSignal.None, tracker.ObserveBoundary(Progress(clock, 100), Action()).Signal);
+        var empty = Progress(clock, situation: new JsonObject());
+        tracker = new ProgressTracker(new([], []), Limits(repeats: 2), clock, empty);
+        for (int i = 0; i < 4; i++)
+            Assert.Equal(StallSignal.None, tracker.ObserveBoundary(empty, Action()).Signal);
+    }
+
+    [Fact]
+    public void IncompleteProgressCannotCertifyAComparableRepetitionEvenWhenTheSituationIsUnchanged()
+    {
+        var clock = new Clock();
+        var tracker = new ProgressTracker(Metric(), Limits(repeats: 2), clock, Progress(clock, 100, situation: Situation()));
+        ProgressSummary Attack() => tracker.ObserveBoundary(Progress(clock, 100, situation: Situation()), Action());
+        Assert.Equal(StallSignal.None, Attack().Signal);
+        tracker.ObserveSample(Progress(clock, situation: Situation()));
+        Assert.Equal(StallSignal.None, Attack().Signal);
+        Assert.Equal(StallSignal.None, Attack().Signal);
+        Assert.Equal(StallSignal.ComparableRepetition, Attack().Signal);
+    }
+
+    [Fact]
+    public void APartialSituationWithNullFieldsIsNotAComparablePosition()
+    {
+        var clock = new Clock();
+        ProgressObservation Partial() => Progress(clock, situation: new() { ["room"] = "arena", ["position"] = new JsonArray(0, null) });
+        var tracker = new ProgressTracker(new([], []), Limits(repeats: 2), clock, Partial());
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(StallSignal.None, tracker.ObserveBoundary(Partial(), Action()).Signal);
+    }
+
+    [Fact]
     public void DefinedStagnationRequiresConfirmedActionDecisionsAndWaitSamplesDoNotShortenTheWindow()
     {
         var clock = new Clock(); var tracker = new ProgressTracker(Metric(), Limits(stagnation: 2), clock, Progress(clock, 100));
@@ -259,16 +354,18 @@ public sealed class ExploreTests
 
     private sealed class Authority : IPlannerAuthority
     {
-        public bool InputsNeutral => true;
-        public bool RequiresResynchronization => false;
+        public GuaTimedExplore? Timing;
+        public bool InputsNeutral => Timing?.InputsNeutral ?? true;
+        public bool RequiresResynchronization { get; set; }
         public bool CheckPermissions(JsonObject proposal) => true;
         public bool CheckDefinitions(JsonObject proposal) => true;
         public bool CheckContext(JsonObject proposal, ProjectedPlannerState basis) => true;
-        public bool CheckTargets(JsonObject proposal, ProjectedPlannerState basis) => true;
-        public bool CheckClock(JsonObject proposal) => true;
-        public bool CheckInputBoundary(JsonObject proposal) => true;
+        public bool CurrentTarget = true;
+        public bool CheckTargets(JsonObject proposal, ProjectedPlannerState basis) => CurrentTarget;
+        public bool CheckClock(JsonObject proposal) => !proposal.ContainsKey("segment") || Timing?.CheckClock(proposal) != false;
+        public bool CheckInputBoundary(JsonObject proposal) => !proposal.ContainsKey("segment") || Timing?.CheckInputBoundary(proposal) != false;
     }
-    private sealed class Feed(Clock clock) : IExploreObservationFeed
+    private sealed class Feed(Clock clock) : IExploreResynchronizingFeed
     {
         public int Captures;
         public bool Goal;
@@ -277,6 +374,8 @@ public sealed class ExploreTests
         public ConditionObservationUnit? PrivateMilestone;
         public Func<CancellationToken, ValueTask>? WaitOverride;
         public Func<ExploreObservation, ExploreObservation>? TransformCapture;
+        public Func<CancellationToken, ValueTask<ExploreObservation>>? FullCapture;
+        public ValueTask<ExploreObservation> CaptureFullAsync(CancellationToken token) => FullCapture!(token);
         public ExploreObservation Frame()
         {
             var observation = new JsonObject
@@ -297,10 +396,12 @@ public sealed class ExploreTests
     private sealed class Planner(Func<int, JsonObject> proposal) : IPlanner<PlannerInputDocument, PlannerReply>
     {
         public readonly List<PlannerInputDocument> Inputs = [];
+        public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Func<CancellationToken, ValueTask>? BeforeReply;
         public async ValueTask<PlannerReply> DecideAsync(PlannerInputDocument input, CancellationToken token)
         {
             Inputs.Add(input);
+            Started.TrySetResult();
             if (BeforeReply is { } wait) await wait(token);
             return new PlannerReply(PlannerReplyStatus.Completed,
                 Encoding.UTF8.GetBytes(ContractJson.Serialize(new PlannerDecisionDocument(input.RunId, input.DecisionRequestId, input.BasedOnObservationId, proposal(Inputs.Count)))));
@@ -319,6 +420,7 @@ public sealed class ExploreTests
         public readonly Clock Clock = new();
         public readonly RunSession Run;
         public readonly PlannerGate Gate;
+        public readonly Authority Authority = new();
         public readonly Feed Feed;
         public readonly ResourceLimits Limits;
         public readonly ProgressDefinitions Definitions;
@@ -331,9 +433,9 @@ public sealed class ExploreTests
                 TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1), Limits.MaxActions, Limits.MaxDecisions, Limits.RecoveryDecisionLimit, 1024),
                 Clock, Clock, success ? Condition() : null, failure ? Condition() : null);
             Run.BeginPreparation(); Run.BeginRunning();
-            Gate = new(Run, Clock, new Authority(), "run-1", "public objective", Limits); Feed = new(Clock);
+            Gate = new(Run, Clock, Authority, "run-1", "public objective", Limits); Feed = new(Clock);
         }
-        public ValueTask<bool> Execute(Planner planner, Work work, CancellationToken token = default, Action<ProgressSummary>? record = null,
+        public ValueTask<bool> Execute(Planner planner, IExploreWork work, CancellationToken token = default, Action<ProgressSummary>? record = null,
             Func<CancellationToken, ValueTask<bool>>? release = null, ExploreObservation? initial = null)
             => ExploreDriver.ExecuteRunningAsync(Run, Gate, planner, Feed, work, Definitions, Limits, initial ?? Feed.Frame(),
                 release ?? (_ => ValueTask.FromResult(true)), Cleanup, token, record);
@@ -356,8 +458,11 @@ public sealed class ExploreTests
         var feedType = typeof(ExploreDriver).GetNestedType("Feed", System.Reflection.BindingFlags.NonPublic)!;
         var feed = (IRunObservationFeed)Activator.CreateInstance(feedType, s.Feed, s.Run,
             (Action<ProgressObservation>)(_ => { }), (Func<TimeSpan?>)(() => null))!;
-        var callsType = typeof(ExploreDriver).Assembly.GetType("Gua.Playtest.Runner.Exploration.ExploreCalls")!;
-        using var calls = (IDisposable)Activator.CreateInstance(callsType, new object?[] { null })!;
+        // Queue wakes also inspect the real approved operation's Goal closure.
+        var request = s.Gate.Begin(s.Feed.Frame().Public)!;
+        var response = await new Planner(_ => Action()).DecideAsync(request.CopyInput(), default);
+        var approved = Assert.IsType<ApprovedDecision>(s.Gate.Adopt(request, response.CompletedJson!).Approved);
+        using var calls = new ExploreCalls(approved);
         feedType.GetField("Calls")!.SetValue(feed, calls);
         var wait = feed.WaitForChangeAsync(cancel.Token).AsTask();
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
@@ -605,6 +710,342 @@ public sealed class ExploreTests
         });
     }
     [Fact]
+    public async Task LostPublicBaselineIsRebuiltBeforeReplanningAndDoesNotGrantAnAction()
+    {
+        var s = new Setup();
+        var planner = new Planner(i => i == 1 ? Action() : Finish());
+        planner.BeforeReply = _ =>
+        {
+            if (planner.Inputs.Count == 1) s.Authority.RequiresResynchronization = true;
+            return ValueTask.CompletedTask;
+        };
+        var rebuilds = 0;
+        s.Feed.FullCapture = token =>
+        {
+            Assert.Single(planner.Inputs);
+            Assert.Equal(1, s.Run.Budget.Snapshot.Decisions);
+            s.Authority.RequiresResynchronization = false;
+            rebuilds++;
+            return s.Feed.CaptureAsync(token);
+        };
+        var work = new Work((_, _, _) => throw new InvalidOperationException());
+        Assert.True(await s.Execute(planner, work));
+        Assert.Equal(1, rebuilds);
+        Assert.Equal(2, planner.Inputs.Count);
+        Assert.NotEqual(planner.Inputs[0].BasedOnObservationId, planner.Inputs[1].BasedOnObservationId);
+        Assert.Equal("ResynchronizationRequired", Assert.Single(planner.Inputs[1].Feedback)["code"]!.GetValue<string>());
+        Assert.Equal(new BudgetSnapshot(0, 0, 2, 0, 0), s.Run.Budget.Snapshot);
+        Assert.Equal(0, work.Calls);
+    }
+
+    [Theory]
+    [InlineData("same", RunReason.ObservationContractViolation)]
+    [InlineData("reused-at-join", RunReason.ObservationContractViolation)]
+    [InlineData("lost", RunReason.ExecutionError)]
+    [InlineData("timeout", RunReason.WaitExpired)]
+    public async Task AFailedResubscriptionHasOneFiniteWindowAndNeverReopensTheOldRequest(string mode, RunReason reason)
+    {
+        var s = new Setup();
+        var planner = new Planner(_ => Action());
+        var work = new Work((_, _, _) => throw new InvalidOperationException());
+        var stalled = new TaskCompletionSource<ExploreObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+        s.Authority.RequiresResynchronization = true;
+        int attempts = 0;
+        s.Feed.FullCapture = token =>
+        {
+            attempts++;
+            if (mode == "timeout") return new(stalled.Task);
+            if (mode == "same") return new(s.Feed.Frame());
+            if (mode == "reused-at-join")
+            {
+                var old = s.Feed.Frame();
+                s.Authority.RequiresResynchronization = false;
+                var rebuilt = s.Feed.CaptureAsync(token);
+                s.Feed.TransformCapture = _ => old;
+                return rebuilt;
+            }
+            return s.Feed.CaptureAsync(token);
+        };
+        var running = s.Execute(planner, work).AsTask();
+        if (mode == "timeout") s.Clock.At(2000);
+        Assert.False(await running.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(reason, s.Run.Primary!.Cause.Reason);
+        Assert.Equal(1, attempts);
+        stalled.TrySetResult(s.Feed.Frame());
+        Assert.Empty(planner.Inputs);
+        Assert.Equal(0, s.Run.Budget.Snapshot.Decisions);
+        Assert.Equal(0, work.Calls);
+    }
+
+    private static JsonObject Scheduled() => JsonNode.Parse("""
+        {"kind":"execute","mode":"timed","segment":{"schemaVersion":1,"durationMilliseconds":0,"clock":1,
+        "maxLatenessMilliseconds":0,"executionTimeoutMilliseconds":1000,"cleanupTimeoutMilliseconds":1000,
+        "inputs":[{"offsetMilliseconds":0,"kind":2,"operation":4,"target":"KeyJ"},
+         {"offsetMilliseconds":0,"kind":1,"operation":1,"target":"attack"},
+         {"offsetMilliseconds":0,"kind":2,"operation":5,"target":"KeyJ"}]}}
+        """)!.AsObject();
+
+    [Theory]
+    [InlineData("approved")]
+    [InlineData("late")]
+    [InlineData("unsent")]
+    [InlineData("partial")]
+    [InlineData("goal")]
+    public async Task GuaSchedulerRunsOnlyTheApprovedSegmentWithNeutralCleanup(string mode)
+    {
+        var s = new Setup(success: mode == "goal");
+        var host = new ReplayTests.SimulationHost();
+        var timing = s.Authority.Timing = new GuaTimedExplore(host, new(1000, 0, 1000, GuaSegmentClock.Simulation, false, false));
+        var proposal = Scheduled();
+        if (mode == "late") host.BeforeSend = () => host.SimulationMilliseconds = 1;
+        if (mode == "unsent") host.BeforeSend = () => s.Authority.CurrentTarget = false;
+        if (mode == "partial") host.OnSend = () => s.Authority.CurrentTarget = false;
+        if (mode == "goal")
+        {
+            host.OnSend = () => s.Feed.Goal = true;
+            proposal["segment"]!["durationMilliseconds"] = 500;
+            proposal["segment"]!["inputs"]![1]!["offsetMilliseconds"] = 500;
+            proposal["segment"]!["inputs"]![2]!["offsetMilliseconds"] = 500;
+        }
+        var planner = new Planner(i =>
+        {
+            if (i == 1) return proposal;
+            s.Authority.CurrentTarget = true;
+            return Finish();
+        });
+        var done = await s.Execute(planner, new TimedExploreWork(timing.PlayAsync)).AsTask().WaitAsync(TimeSpan.FromSeconds(6));
+        Assert.Equal(1, host.Begins);
+        Assert.Equal(1, host.Ends);
+        Assert.NotNull(timing.LastResult);
+        Assert.True(timing.LastResult.NeutralConfirmed); Assert.True(timing.LastResult.CleanupSucceeded);
+        Assert.Equal(mode switch { "approved" => 3, "goal" or "partial" => 1, _ => 0 }, host.Sends);
+        Assert.Equal(new BudgetSnapshot(host.Sends, 0, mode is "approved" or "unsent" ? 2 : 1, 1, 0), s.Run.Budget.Snapshot);
+        switch (mode)
+        {
+            case "approved":
+                Assert.True(done); Assert.Equal(GuaSegmentOutcome.Succeeded, timing.LastResult.Outcome);
+                Assert.Equal(3, host.OrdinaryReceipts); Assert.Null(s.Run.Primary);
+                Assert.Equal("Confirmed", planner.Inputs[1].Feedback[^1]["code"]!.GetValue<string>());
+                break;
+            case "late":
+                Assert.False(done); Assert.Equal(GuaSegmentOutcome.Late, timing.LastResult.Outcome);
+                Assert.Equal(RunReason.ActionFailed, s.Run.Primary!.Cause.Reason);
+                break;
+            case "unsent":
+                Assert.True(done); Assert.Null(s.Run.Primary);
+                Assert.Equal("NotSent", planner.Inputs[1].Feedback[^1]["code"]!.GetValue<string>());
+                break;
+            case "partial":
+                Assert.False(done); Assert.Equal(RunReason.ActionUnconfirmed, s.Run.Primary!.Cause.Reason);
+                AssertPartialCleanup(host);
+                Assert.Equal(PlannerFeedbackCode.PartialExecution, s.Gate.Feedback[^1].Code);
+                break;
+            case "goal":
+                Assert.False(done); Assert.Equal(RunReason.GoalSatisfied, s.Run.Primary!.Cause.Reason);
+                Assert.Equal(1, host.Releases); Assert.Equal(1, host.CleanupReceipts);
+                break;
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task TimedAcknowledgementWithoutGuardRemainsUnconfirmedAfterCleanup(int guardedPrefix)
+    {
+        var s = new Setup();
+        var host = new ReplayTests.SimulationHost { OmitBoundaryAt = guardedPrefix };
+        var timing = s.Authority.Timing = new GuaTimedExplore(host, new(1000, 0, 1000, GuaSegmentClock.Simulation, false, false));
+        var proposal = Scheduled();
+        var attack = proposal["segment"]!["inputs"]![1]!;
+        var attempts = guardedPrefix + 1;
+        proposal["segment"]!["inputs"] = new JsonArray(Enumerable.Range(0, attempts).Select(_ => attack.DeepClone()).ToArray());
+        var planner = new Planner(_ => proposal);
+        var done = await s.Execute(planner, new TimedExploreWork(timing.PlayAsync)).AsTask().WaitAsync(TimeSpan.FromSeconds(6));
+        Assert.False(done);
+        Assert.Single(planner.Inputs);
+        Assert.Equal(attempts, host.Sends);
+        Assert.Equal(new BudgetSnapshot(attempts, 0, 1, 1, 0), s.Run.Budget.Snapshot);
+        Assert.Equal(guardedPrefix, host.OrdinaryReceipts);
+        Assert.Equal(1, host.Ends);
+        Assert.True(host.Releases > 0);
+        Assert.Equal(host.Releases, host.CleanupReceipts);
+        Assert.True(timing.LastResult!.CleanupSucceeded && timing.LastResult.NeutralConfirmed);
+        Assert.Equal((RunReason.ActionUnconfirmed, RunOrigin.Host, PlannerFeedbackCode.SentUnconfirmed),
+            (s.Run.Primary!.Cause.Reason, s.Run.Primary.Cause.Origin, s.Gate.Feedback[^1].Code));
+        Assert.DoesNotContain(s.Gate.Feedback, entry => entry.Code == PlannerFeedbackCode.Confirmed);
+    }
+
+    private static void AssertPartialCleanup(ReplayTests.SimulationHost host)
+    {
+        // Gua never polls between same-offset sends. An outstanding ordinary
+        // receipt at refusal requires a second neutralization after it settles.
+        Assert.Equal(1, host.OrdinaryReceipts);
+        Assert.Equal(2, host.Releases);
+        Assert.Equal(2, host.CleanupReceipts);
+    }
+
+    [Theory]
+    [InlineData("receipt")]
+    [InlineData("timeout")]
+    [InlineData("cancel")]
+    public async Task RefusedSegmentStillMonitorsTheOriginalWindowUntilCleanupOrInterruption(string stop)
+    {
+        var s = new Setup();
+        using var cancel = new CancellationTokenSource();
+        var host = new ReplayTests.SimulationHost { OnSend = () => s.Authority.CurrentTarget = false };
+        var timing = s.Authority.Timing = new GuaTimedExplore(host, new(1000, 0, 1000, GuaSegmentClock.Simulation, false, false));
+        var planner = new Planner(_ => Scheduled());
+        var settling = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var receiptReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deliver = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async ValueTask<ReplayReceipt> Playback(JsonObject proposal, IReplayCalls calls, CancellationToken token)
+        {
+            var result = await timing.PlayAsync(proposal, calls, token);
+            receiptReady.TrySetResult();
+            await deliver.Task;
+            return result;
+        }
+        s.Feed.WaitOverride = token =>
+        {
+            if (s.Gate.Feedback.LastOrDefault()?.Code == PlannerFeedbackCode.TargetInvalid)
+                settling.TrySetResult(s.Run.NextRealEvaluationAt);
+            return new(Task.Delay(Timeout.Infinite, token));
+        };
+        var driver = s.Execute(planner, new TimedExploreWork(Playback), cancel.Token).AsTask();
+        try
+        {
+            var first = await Task.WhenAny(driver, settling.Task).WaitAsync(TimeSpan.FromSeconds(6));
+            Assert.Same(settling.Task, first);
+            Assert.Equal(TimeSpan.FromMilliseconds(1000), await settling.Task);
+            await receiptReady.Task.WaitAsync(TimeSpan.FromSeconds(6));
+            Assert.False(driver.IsCompleted);
+            Assert.Equal(1, host.Sends); Assert.Equal(1, host.Ends);
+            AssertPartialCleanup(host);
+            if (stop == "timeout") s.Clock.At(1000);
+            else if (stop == "cancel") cancel.Cancel();
+            else deliver.TrySetResult();
+            Assert.False(await driver.WaitAsync(TimeSpan.FromSeconds(6)));
+            Assert.Contains(s.Run.Events, e => e.Reason == RunReason.ActionUnconfirmed);
+            if (stop == "timeout") Assert.Contains(s.Run.Events, e => e.Reason == RunReason.WaitExpired);
+            if (stop == "cancel") Assert.Contains(s.Run.Events, e => e.Reason == RunReason.Cancelled);
+            Assert.Equal(PlannerFeedbackCode.PartialExecution, s.Gate.Feedback[^1].Code);
+            Assert.Single(planner.Inputs);
+            Assert.Equal(new BudgetSnapshot(1, 0, 1, 1, 0), s.Run.Budget.Snapshot);
+        }
+        finally { deliver.TrySetResult(); }
+    }
+
+    [Fact]
+    public async Task GoalDuringRejectedSuffixCannotConfirmThePartialSegment()
+    {
+        var s = new Setup(success: true);
+        var request = s.Gate.Begin(s.Feed.Frame().Public)!;
+        var reply = await new Planner(_ => Scheduled()).DecideAsync(request.CopyInput(), default);
+        var decision = Assert.IsType<ApprovedDecision>(s.Gate.Adopt(request, reply.CompletedJson!).Approved);
+        Assert.Equal(PlannerFeedbackCode.Approved, decision.BeginDispatch(0));
+        decision.ConfirmSent(0);
+        s.Authority.CurrentTarget = false;
+        Assert.Equal(PlannerFeedbackCode.TargetInvalid, decision.BeginDispatch(1));
+        Assert.Equal([DeliveryState.Sent, DeliveryState.NotSent, DeliveryState.NotSent], decision.Deliveries);
+        Assert.Null(s.Gate.Begin(s.Feed.Frame().Public));
+        s.Authority.CurrentTarget = true;
+        Assert.Equal(PlannerFeedbackCode.ResponseClosed, decision.BeginDispatch(1));
+        Assert.Null(s.Run.Evaluate(Unit(true), s.Clock.Elapsed));
+        Assert.True(decision.DispatchClosedByGoal);
+        Assert.False(decision.ConfirmResult());
+        Assert.Equal(PlannerFeedbackCode.PartialExecution, decision.Complete());
+        Assert.Equal(RunReason.ActionUnconfirmed, s.Run.Evaluate()!.Cause.Reason);
+    }
+
+    [Theory]
+    [InlineData("missing-up", "InputBoundaryInvalid")]
+    [InlineData("short-lease", "InputBoundaryInvalid")]
+    [InlineData("other-clock", "ClockUnsupported")]
+    [InlineData("same-tick", "ClockUnsupported")]
+    [InlineData("application-time", "ClockUnsupported")]
+    public async Task GuaRejectsAnOpenHoldOrUnsupportedClockBeforeAnyReservation(string mutation, string rejection)
+    {
+        var s = new Setup();
+        var host = new ReplayTests.SimulationHost();
+        var timing = s.Authority.Timing = new GuaTimedExplore(host, new(1000, 0, 1000, GuaSegmentClock.Simulation, false, false));
+        var proposal = Scheduled(); var segment = proposal["segment"]!;
+        switch (mutation)
+        {
+            case "missing-up": segment["inputs"]!.AsArray().RemoveAt(2); break;
+            case "short-lease": segment["inputs"]![0]!["leaseMilliseconds"] = 1000; break;
+            case "other-clock": segment["clock"] = 0; break;
+            case "same-tick": segment["requireSameTickApplication"] = true; break;
+            case "application-time": segment["requireApplicationTimes"] = true; break;
+        }
+        var planner = new Planner(i => i == 1 ? proposal : Finish());
+        Assert.True(await s.Execute(planner, new TimedExploreWork(timing.PlayAsync)));
+        Assert.Equal(rejection, Assert.Single(planner.Inputs[1].Feedback)["code"]!.GetValue<string>());
+        Assert.Equal(new BudgetSnapshot(0, 0, 2, 0, 0), s.Run.Budget.Snapshot);
+        Assert.Equal(0, host.Begins); Assert.Equal(0, host.Sends); Assert.Null(timing.LastResult);
+    }
+
+    [Fact]
+    public async Task RefusalAfterPartOfASegmentKeepsTerminalFeedbackAndNeverReplans()
+    {
+        var s = new Setup();
+        var planner = new Planner(_ => JsonNode.Parse("""
+            {"kind":"execute","mode":"timed","segment":{"schemaVersion":1,"durationMilliseconds":50,
+             "maxLatenessMilliseconds":0,"executionTimeoutMilliseconds":1000,"cleanupTimeoutMilliseconds":1000,
+             "inputs":[{"offsetMilliseconds":0,"kind":1,"operation":1,"target":"attack"},
+                       {"offsetMilliseconds":10,"kind":1,"operation":1,"target":"jump"}]}}
+            """)!.AsObject());
+        int sends = 0;
+        var work = new Work(async (_, calls, token) =>
+        {
+            for (int i = 0; i < 2; i++)
+                await calls.SendAsync(i, before =>
+                {
+                    s.Authority.CurrentTarget = i == 0;
+                    before(); sends++;
+                    return new ExploreSend<bool>(true, true);
+                }, token);
+            return new(ExploreWorkStatus.Completed, true);
+        });
+        Assert.False(await s.Execute(planner, work));
+        Assert.Equal(1, sends);
+        Assert.Equal(PlannerFeedbackCode.PartialExecution, s.Gate.Feedback[^1].Code);
+        Assert.Equal(Assert.Single(planner.Inputs).DecisionRequestId, s.Gate.Feedback[^1].DecisionRequestId);
+        Assert.Equal(new RunEvent(RunReason.ActionUnconfirmed, RunPhase.Execution, RunOrigin.Host), s.Run.Primary!.Cause);
+        Assert.Equal(new BudgetSnapshot(1, 0, 1, 1, 0), s.Run.Budget.Snapshot);
+    }
+
+    [Fact]
+    public async Task DispatchRefusalBeforeAnySideEffectAllowsANewDecisionWithNotSentFeedback()
+    {
+        var s = new Setup();
+        var planner = new Planner(i => i switch { 1 => Action("purchase"), 2 => Action("other"), _ => Finish() });
+        var sent = new List<string>();
+        var work = new Work(async (proposal, calls, token) =>
+        {
+            var action = proposal["action"]!["actionId"]!.GetValue<string>();
+            await calls.SendAsync(0, before =>
+            {
+                s.Authority.CurrentTarget = action != "purchase";
+                try { before(); }
+                finally { s.Authority.CurrentTarget = true; }
+                sent.Add(action);
+                return new ExploreSend<bool>(true, true);
+            }, token);
+            return new(ExploreWorkStatus.Completed, true);
+        });
+        Assert.True(await s.Execute(planner, work));
+        Assert.Equal(["other"], sent);
+        Assert.Equal(3, planner.Inputs.Count);
+        var feedback = planner.Inputs[1].Feedback;
+        Assert.Equal("NotSent", feedback[^1]["code"]!.GetValue<string>());
+        Assert.Contains(feedback, item => item["code"]!.GetValue<string>() == "TargetInvalid");
+        Assert.All(feedback, item => Assert.Equal(planner.Inputs[0].DecisionRequestId,
+            item["relatedDecisionRequestId"]!.GetValue<string>()));
+        Assert.Equal(1, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(0, s.Run.Budget.Snapshot.ReservedActions);
+    }
+
+    [Fact]
     public async Task SentActionUsesOwnerGateAndNormalConfirmationBeforeNextPlannerDecision()
     {
         var s = new Setup(); int sends = 0;
@@ -631,6 +1072,7 @@ public sealed class ExploreTests
         Assert.False(await s.Execute(planner, work));
         Assert.Equal(1, sends); Assert.Single(planner.Inputs);
         Assert.Equal(0, work.Confirmations);
+        Assert.Equal(PlannerFeedbackCode.SentUnconfirmed, s.Gate.Feedback[^1].Code);
         Assert.Equal(RunReason.ActionUnconfirmed, s.Run.Primary!.Cause.Reason); Assert.Equal(RunOrigin.Host, s.Run.Primary.Cause.Origin);
     }
     [Theory]
@@ -703,10 +1145,15 @@ public sealed class ExploreTests
         var s = new Setup(); var planner = new Planner(i => i == 1
             ? new JsonObject { ["kind"] = "wait", ["durationMilliseconds"] = 500 } : Finish("stuck"));
         var work = new Work((_, _, _) => throw new InvalidOperationException());
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        s.Clock.TimerRegistered = due => { if (due == TimeSpan.FromMilliseconds(500)) started.TrySetResult(); };
         var task = s.Execute(planner, work).AsTask();
+        // The Planner runs independently of the serialized monitor. Advance
+        // the test clock only once the actual approved wait has started.
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Single(planner.Inputs); Assert.False(task.IsCompleted);
         s.Clock.At(499); Assert.Single(planner.Inputs); Assert.False(task.IsCompleted);
-        s.Clock.At(500); Assert.False(await task);
+        s.Clock.At(500); Assert.False(await task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Equal(RunReason.RecoveryExhausted, s.Run.Primary!.Cause.Reason);
         Assert.Equal(4, planner.Inputs.Count); Assert.Equal(2, s.Run.Budget.Snapshot.RecoveryDecisions);
     }
@@ -735,6 +1182,50 @@ public sealed class ExploreTests
         Assert.False(await s.Execute(planner, work)); Assert.Equal(2, planner.Inputs.Count); Assert.Equal(0, work.Calls);
         Assert.Equal(RunReason.PlannerOutputInvalid, s.Run.Primary!.Cause.Reason);
     }
+    [Fact]
+    public async Task InvalidPublicObservationStopsAsAContractViolationBeforeOpeningARequest()
+    {
+        var s = new Setup();
+        var frame = s.Feed.Frame();
+        frame.Public.Observation["profile"] = "Debug";
+        var planner = new Planner(_ => Action());
+        var work = new Work((_, _, _) => throw new InvalidOperationException());
+        Assert.False(await s.Execute(planner, work, initial: frame));
+        Assert.Equal(RunReason.ObservationContractViolation, s.Run.Primary!.Cause.Reason);
+        Assert.Equal(RunOrigin.Contract, s.Run.Primary.Cause.Origin);
+        Assert.Empty(planner.Inputs);
+        Assert.Equal(0, s.Run.Budget.Snapshot.Decisions);
+        Assert.Equal(0, work.Calls);
+    }
+
+    [Fact]
+    public async Task AlternateRouteCanImproveButCannotRefundRecoveryForTheNextStall()
+    {
+        var s = new Setup(limits: Limits(stagnation: 1, repeats: 100, recovery: 2), definitions: Metric());
+        s.Feed.PrivateMetric = 100;
+        var planner = new Planner(i => Action("route-" + i));
+        var routes = new List<string>();
+        var work = new Work(async (proposal, calls, token) =>
+        {
+            await calls.SendAsync(0, before =>
+            {
+                before();
+                routes.Add(proposal["action"]!["actionId"]!.GetValue<string>());
+                if (routes.Count == 2) s.Feed.PrivateMetric = 90;
+                return new ExploreSend<bool>(true, true);
+            }, token);
+            return new(ExploreWorkStatus.Completed, true);
+        });
+        Assert.False(await s.Execute(planner, work));
+        Assert.Equal(["route-1", "route-2", "route-3", "route-4"], routes);
+        Assert.Equal([29L, 1L, 27L, 0L], planner.Inputs.Select(i => i.Remaining["decisions"]!.GetValue<long>()));
+        Assert.Equal(RunReason.RecoveryExhausted, s.Run.Primary!.Cause.Reason);
+        Assert.Equal(RunOrigin.Budget, s.Run.Primary.Cause.Origin);
+        Assert.Equal(4, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(4, s.Run.Budget.Snapshot.Decisions);
+        Assert.Equal(2, s.Run.Budget.Snapshot.RecoveryDecisions);
+    }
+
     [Fact]
     public async Task PrivateMetricValueAndReadNeverReachPlannerEvenDuringRecovery()
     {
@@ -850,7 +1341,9 @@ public sealed class ExploreTests
         var invalid = new ConditionLeafObservation("scope", true, [new("target", "{\"type\":\"number\",\"value\":\"invalid\"}")]);
         s.Feed.TransformCapture = frame =>
         {
-            if (!duringPlanner && !s.Feed.Goal) return frame;
+            // Inject at or after provider entry. An earlier observation can
+            // legitimately close the Run before a queued backend starts.
+            if (duringPlanner ? !planner.Started.Task.IsCompleted : !s.Feed.Goal) return frame;
             var progress = milestone
                 ? frame.Progress with { Milestones = new Dictionary<string, ConditionObservationUnit> { ["milestone"] = new([KeyValuePair.Create("$", invalid)]) } }
                 : frame.Progress with { Metrics = new Dictionary<string, ConditionLeafObservation> { ["hp"] = invalid } };
@@ -1044,6 +1537,26 @@ public sealed class ExploreTests
         Assert.Equal(RunReason.ActionUnconfirmed, s.Run.Primary!.Cause.Reason);
         Assert.Equal(1, s.Run.Budget.Snapshot.Actions); Assert.Equal(0, s.Run.Budget.Snapshot.ReservedActions);
         Assert.Single(planner.Inputs); Assert.Equal(1, work.Calls);
+    }
+    [Theory]
+    [InlineData(ExploreWorkStatus.Completed)]
+    [InlineData(ExploreWorkStatus.Failed)]
+    public async Task AdapterReceiptCannotConfirmAnUnguardedAcknowledgement(ExploreWorkStatus reported)
+    {
+        var s = new Setup(); var planner = new Planner(i => i == 1 ? Action() : Finish());
+        var work = new Work(async (_, calls, token) =>
+        {
+            // An adapter may turn a dispatch exception into its own completion status.
+            var failure = await Assert.ThrowsAsync<RunFailureException>(() =>
+                calls.SendAsync(0, _ => new ExploreSend<bool>(true, true), token).AsTask());
+            Assert.Equal(RunReason.ActionUnconfirmed, failure.Cause.Reason);
+            return new(reported, true);
+        });
+        Assert.False(await s.Execute(planner, work));
+        Assert.Equal((RunReason.ActionUnconfirmed, PlannerFeedbackCode.SentUnconfirmed, 0),
+            (s.Run.Primary!.Cause.Reason, s.Gate.Feedback[^1].Code, work.Confirmations));
+        Assert.Single(planner.Inputs); Assert.Equal(1, work.Calls);
+        Assert.Equal(new BudgetSnapshot(1, 0, 1, 1, 0), s.Run.Budget.Snapshot);
     }
     [Theory] [InlineData(true)] [InlineData(false)]
     public async Task UnconfirmedOwnedInputAlwaysReceivesFallbackCleanup(bool released)

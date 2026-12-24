@@ -13,7 +13,7 @@ using Xunit;
 namespace Gua.Playtest.Foundation.Tests;
 
 [Collection("Preparation owner timing")]
-public sealed class ObservationRuntimeTests : IDisposable
+public sealed partial class ObservationRuntimeTests : IDisposable
 {
     [Theory]
     [InlineData(HostMode.Launch, 1000, 25)]

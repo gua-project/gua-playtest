@@ -12,6 +12,12 @@ public interface IExploreObservationFeed
     ValueTask<ExploreObservation> CaptureAsync(CancellationToken cancellationToken);
     ValueTask WaitForChangeAsync(CancellationToken cancellationToken);
 }
+/// <summary>Rebuild the independent public source after a lost baseline. The returned
+/// frame carries a new full boundary, never a reconstruction of the missing interval.</summary>
+public interface IExploreResynchronizingFeed : IExploreObservationFeed
+{
+    ValueTask<ExploreObservation> CaptureFullAsync(CancellationToken cancellationToken);
+}
 public enum ExploreWorkStatus { Completed, NotSent, Failed, Unconfirmed }
 public sealed record ExploreReceipt(ExploreWorkStatus Status, bool InputsNeutral, Exception? OriginalException = null);
 public sealed record ExploreSend<T>(T Value, bool Sent);
