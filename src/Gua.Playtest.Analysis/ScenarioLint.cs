@@ -85,6 +85,11 @@ public static class ScenarioLint
                         var start = Visit(child, sameUnit);
                         if (all ? start.Time > result.Time : start.Time < result.Time) result = start;
                     }
+                    // Resolve the outer conjunction after all its nested 'all'
+                    // groups so a later singleton also constrains earlier witnesses.
+                    if (sameUnit is not null && conjunction is null)
+                        foreach (var (path, other) in sameUnit.Conflicts())
+                            Warn("ConflictingBounds", path, other == path ? null : new(scenario, other));
                     return result;
 
                 case "time":
@@ -102,8 +107,7 @@ public static class ScenarioLint
                     return delay == 0 ? inner : (inner.Time + delay, node.Pointer + "/forMilliseconds");
 
                 default:
-                    if (conjunction?.Conflict(node) is { } other)
-                        Warn("ConflictingBounds", node.Pointer, other == node.Pointer ? null : new(scenario, other));
+                    conjunction?.Collect(node);
                     return (0, null);
             }
         }

@@ -139,6 +139,26 @@ public sealed class CatalogAnalysisTests : AnalysisFixture
     }
 
     [Fact]
+    public async Task CatalogCoverageRetainsUnverifiedReasonsPastTheDisplayLimit()
+    {
+        var scenario = Scenario;
+        var actions = new JsonArray();
+        for (int i = 0; i < 21; i++) actions.Add("absent" + i);
+        actions.Add("press_physical_key");
+        scenario["constraints"]!["allowedActionIds"] = actions;
+        var file = Save("many.json", scenario);
+        var result = await Catalog(file, Definitions, "CatalogMismatch");
+        Assert.True((bool)result["truncated"]!);
+        Assert.Equal(20, result["diagnostics"]!.AsArray().Count);
+        Assert.Equal(21, (int)result["coverage"]!["conflicts"]!);
+        Assert.Equal(2, (int)result["coverage"]!["unverified"]!);
+        Assert.Contains("CatalogUnsupported", result["coverage"]!["reasons"]!.AsArray().Select(r => (string)r!));
+        var text = await Invoke(["validate", "--catalog", Definitions, "--build-id", "sample-shop", "--allow-root", Root, file]);
+        Assert.Contains("CatalogUnsupported", text.Error);
+        Assert.Contains("unverified=2", text.Error);
+    }
+
+    [Fact]
     public async Task ObserveIdentityRemainsScopedToSourceRuntimeIdAndEnumType()
     {
         var catalog = JsonNode.Parse(Fixture("authoring/shop.catalog.json"))!;
@@ -226,6 +246,49 @@ public sealed class CatalogAnalysisTests : AnalysisFixture
         plan["recording"] = Reference(recording);
         var opaque = await Catalog(Save("plan." + extension, plan), Definitions, "CatalogUnverified");
         Assert.Equal("/steps/0/arguments", (string?)Diagnostic(opaque, "CatalogUnsupported")["pointer"]);
+
+        var ui = JsonNode.Parse("""
+            {"schemaVersion":2,"steps":[{"action":"click","target":{"id":"purchase"},
+             "relativeMilliseconds":0,"preRevision":1,"postRevision":2,"sensitive":false}]}
+            """)!;
+        async Task<JsonNode> CheckStep(JsonNode doc, string code, int exit = 2, string? catalog = null)
+        {
+            plan["recording"] = Reference(Save("r." + extension, doc));
+            return await Catalog(Save("plan." + extension, plan), catalog ?? Definitions, code, exit);
+        }
+        await CheckStep(ui, "CatalogMatched", 0);
+        foreach (var extra in new JsonObject
+        {
+            ["arguments"] = new JsonObject { ["PRIVATE"] = true }, ["operation"] = "key_down",
+            ["value"] = "PRIVATE", ["modifiers"] = 1, ["scrollUnit"] = 1, ["deltaX"] = -2, ["deltaY"] = 4
+        })
+        {
+            var candidate = ui.DeepClone();
+            candidate["steps"]![0]![extra.Key] = extra.Value!.DeepClone();
+            var unsupported = Diagnostic(await CheckStep(candidate, "CatalogUnverified"), "CatalogUnsupported");
+            Assert.Equal("entry/recording", (string?)unsupported["documentId"]);
+            Assert.Equal("/steps/0/" + extra.Key, (string?)unsupported["pointer"]);
+        }
+        // Gua can emit default fields for an ordinary click.
+        var step = ui["steps"]![0]!;
+        step["deltaX"] = 0;
+        step["deltaY"] = 0;
+        step["scrollUnit"] = 0;
+        step["modifiers"] = 0;
+        step["arguments"] = new JsonObject();
+        await CheckStep(ui, "CatalogMatched", 0);
+        var withInputs = Shop;
+        withInputs["declaredUi"]![0]!["actions"] = new JsonArray("click", "scroll", "press_key");
+        var controls = Save("controls.json", withInputs);
+        var scrolling = ui.DeepClone();
+        scrolling["steps"]![0]!["action"] = "scroll";
+        scrolling["steps"]![0]!["deltaY"] = -2;
+        scrolling["steps"]![0]!["scrollUnit"] = 1;
+        await CheckStep(scrolling, "CatalogMatched", 0, controls);
+        step["action"] = "press_key";
+        step["value"] = "Backspace";
+        step["modifiers"] = 1;
+        await CheckStep(ui, "CatalogMatched", 0, controls);
 
         static JsonObject Reference(string path) => new()
         {

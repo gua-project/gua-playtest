@@ -105,6 +105,91 @@ public sealed class ScenarioLintTests : AnalysisFixture
     }
 
     [Fact]
+    public async Task AnyNeedsItsOwnWitnessInsideTheSharedBoundsInEitherOrder()
+    {
+        var a = Number("greaterThan", "5");
+        var b = Number("lessThan", "4");
+        var c = Number("greaterThanOrEqual", "0");
+        foreach (var leaf in new[] { a, b, c })
+        {
+            leaf["read"]!["target"] = JsonNode.Parse("""{"source":"object","selector":{"kind":{"value":"enemy"}}}""");
+            leaf["read"]!["region"] = "observe";
+            leaf["quantifier"] = "any";
+        }
+        // Two different enemies can supply independent witnesses.
+        await Lint(Goal(Group("all", a, b)));
+        c["quantifier"] = "all";
+        await Lint(Goal(Group("all", a, c, b)));
+        c["quantifier"] = "one";
+        Diagnostic(await Lint(Goal(Group("all", a, b, c)), "LintWarnings"), "ConflictingBounds");
+        foreach (var shared in new[] { "one", "all" })
+        {
+            a["quantifier"] = shared;
+            foreach (var group in new[] { Group("all", a, b), Group("all", b, Group("all", a)) })
+            {
+                var d = Diagnostic(await Lint(Goal(group), "LintWarnings"), "ConflictingBounds");
+                Assert.NotNull(d["related"]);
+                Assert.NotEqual((string?)d["pointer"], (string?)d["related"]!["pointer"]);
+            }
+            await Lint(Goal(Group("all", a, Hold(b, 1))));
+            await Lint(Goal(Group("any", a, b)));
+        }
+        // A single existential exclusion must not narrow any other witness.
+        a["quantifier"] = "any";
+        a["operator"] = "notEquals";
+        b["operator"] = "equals";
+        b["expected"]!["value"] = 5;
+        c["quantifier"] = "all";
+        await Lint(Goal(Group("all", a, b, c)));
+        c["operator"] = "equals";
+        c["expected"]!["value"] = 5;
+        Diagnostic(await Lint(Goal(Group("all", a, b, c)), "LintWarnings"), "ConflictingBounds");
+    }
+
+    [Theory]
+    [InlineData("ui")]
+    [InlineData("object")]
+    public async Task ExplicitSelectorDefaultsDenoteTheSameNumericSubject(string source)
+    {
+        var a = Number("greaterThan", "5");
+        var b = Number("lessThan", "4");
+        foreach (var leaf in new[] { a, b })
+        {
+            leaf["read"]!["region"] = "observe";
+            leaf["read"]!["target"] = JsonNode.Parse("""
+                {"source":"object","selector":{"id":{"value":"enemy"},"scope":{"parentId":"room"}}}
+                """)!;
+            leaf["read"]!["target"]!["source"] = source;
+        }
+        var selector = b["read"]!["target"]!["selector"]!;
+        selector["id"]!["match"] = "exact";
+        selector["scope"]!["directChild"] = false;
+        var file = Goal(Group("all", a, b));
+        var bytes = File.ReadAllBytes(file);
+        Diagnostic(await Lint(file, "LintWarnings", "--fix"), "ConflictingBounds");
+        Assert.Equal(bytes, File.ReadAllBytes(file));
+        a["quantifier"] = "any";
+        b["quantifier"] = "any";
+        Diagnostic(await Lint(Goal(Group("all", a, b)), "LintWarnings"), "ConflictingBounds");
+        selector["id"]!["match"] = "contains";
+        await Lint(Goal(Group("all", a, b)));
+        a["read"]!["target"]!["selector"]!["id"]!["match"] = "contains";
+        await Lint(Goal(Group("all", a, b)));
+        a["read"]!["target"]!["selector"]!["id"]!["match"] = "exact";
+        selector["id"]!["match"] = "exact";
+        selector["scope"]!["directChild"] = true;
+        await Lint(Goal(Group("all", a, b)));
+        if (source == "object")
+        {
+            a["quantifier"] = "one";
+            b["quantifier"] = "one";
+            a["read"]!["target"]!["selector"] = JsonNode.Parse("""{"near":{"relativeToObjectId":"base","maxDistance":4},"limit":1}""");
+            b["read"]!["target"]!["selector"] = JsonNode.Parse("""{"near":{"relativeToObjectId":"base","maxDistance":4},"limit":1.0}""");
+            Diagnostic(await Lint(Goal(Group("all", a, b)), "LintWarnings"), "ConflictingBounds");
+        }
+    }
+
+    [Fact]
     public async Task QuantifiedCollectionCountsAndTargetCountsAreDifferentSubjects()
     {
         var count = JsonNode.Parse("""

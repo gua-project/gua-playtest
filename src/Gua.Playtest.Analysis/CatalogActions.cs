@@ -65,7 +65,24 @@ public sealed partial class CatalogAnalyzer
                 var step = steps[i]!;
                 var path = $"/steps/{i}";
                 var sensitive = (bool)step["sensitive"]!;
-                if ((string)step["action"]! == "game_input")
+                var action = (string)step["action"]!;
+                // The wire format admits a generic operation and an open bag
+                // even for UI steps. Only report fixed schema field names.
+                // Gua also serializes zero scroll/key defaults on ordinary steps.
+                foreach (var (field, value) in step.AsObject())
+                {
+                    bool unsupported = field switch
+                    {
+                        "arguments" when action != "game_input" => value is JsonObject { Count: > 0 },
+                        "operation" => action != "game_input",
+                        "value" => action is not ("set_value" or "set_checked" or "select" or "press_key"),
+                        "deltaX" or "deltaY" or "scrollUnit" => action != "scroll" && (double)value! != 0,
+                        "modifiers" => action != "press_key" && (double)value! != 0,
+                        _ => false
+                    };
+                    if (unsupported) Unknown("CatalogUnsupported", new(file, path + "/" + field));
+                }
+                if (action == "game_input")
                 {
                     var op = (string)step["operation"]! switch
                     {
@@ -78,7 +95,7 @@ public sealed partial class CatalogAnalyzer
                         var arguments = step["arguments"]!.AsObject();
                         // Recording permits an open argument bag. Do not
                         // certify opaque host-specific fields or echo their keys.
-                        if (arguments.Any(p => p.Key is not ("actionId" or "value")) || step["value"] is not null)
+                        if (arguments.Any(p => p.Key is not ("actionId" or "value")))
                             Unknown("CatalogUnsupported", new(file, path + "/arguments"));
                         Semantic(file, arguments, path + "/arguments", "actionId", op, sensitive);
                     }
@@ -87,7 +104,7 @@ public sealed partial class CatalogAnalyzer
                 {
                     var target = (string)id!;
                     if (!catalog.ui.ContainsKey(target)) Missing(new(file, path + "/target/id"), target, catalog.ui.Keys);
-                    else Ui(file, target, (string)step["action"]!, path + "/action");
+                    else Ui(file, target, action, path + "/action");
                     if (sensitive) Unknown("CatalogSecretUnknown", new(file, path + "/secretKey"));
                 }
                 else Unknown("CatalogSelectorUnknown", new(file, path));

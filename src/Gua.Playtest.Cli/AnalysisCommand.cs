@@ -163,8 +163,12 @@ internal static class AnalysisCommand
     internal static async Task WriteDiagnosticsAsync(TextWriter diagnostics, AnalysisReport report, string prefix)
     {
         if (report.Coverage is { } c)
+        {
             await diagnostics.WriteLineAsync($"{prefix}catalog v{c.SchemaVersion} {c.Profile}/{c.Scope} ({c.Completeness}) " +
-                $"matched={c.Matched} conflicts={c.Conflicts} unverified={c.Unverified}");
+                $"targetMatched={c.TargetMatched} matched={c.Matched} conflicts={c.Conflicts} unverified={c.Unverified}");
+            if (report.Truncated && c.Reasons.Count != 0)
+                await diagnostics.WriteLineAsync($"{prefix}unverified reasons = {string.Join(", ", c.Reasons)}");
+        }
         foreach (var item in report.Diagnostics)
         {
             var related = item.Related is { } point
@@ -176,7 +180,8 @@ internal static class AnalysisCommand
         if (report.Truncated) await diagnostics.WriteLineAsync($"Showing the first {report.Limit} diagnostics.");
         foreach (var edit in report.Fixes ?? [])
             await diagnostics.WriteLineAsync($"--fix {edit.Op} {edit.Path} {Position(edit.Start)}..{Position(edit.End)}");
-        if (report.Applied > 0) await diagnostics.WriteLineAsync($"Applied {report.Applied} removals.");
+        if (report.Applied > 0) await diagnostics.WriteLineAsync(report.Applied == 1
+            ? "Removed one duplicate action ID." : $"Removed {report.Applied} duplicate action IDs.");
 
         static string Position(SourcePosition? point) => point is { } p ? $":{p.Line}:{p.Column}" : "";
     }
