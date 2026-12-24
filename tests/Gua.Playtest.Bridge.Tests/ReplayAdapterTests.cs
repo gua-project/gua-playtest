@@ -22,7 +22,7 @@ public sealed class ReplayAdapterTests
         private static object Enter(object gate) { Monitor.Enter(gate); return gate; }
         public void Dispose() => Monitor.Exit(gate);
     }
-    private sealed class Calls(Action? afterSend = null, int? goalStopAt = null) : IReplayCalls
+    private sealed class Calls(Action? afterSend = null, int? goalStopAt = null, Action? beforeSend = null) : IReplayCalls
     {
         public int Sends;
         public CancellationToken DispatchClosed { get; init; }
@@ -32,6 +32,7 @@ public sealed class ReplayAdapterTests
         {
             token.ThrowIfCancellationRequested(); Assert.Equal(Sends, index);
             if (index == goalStopAt) throw new ReplayDispatchClosedException();
+            beforeSend?.Invoke();
             var result = callback(() => { token.ThrowIfCancellationRequested(); Sends++; });
             afterSend?.Invoke(); return ValueTask.FromResult(result.Value);
         }
@@ -257,9 +258,22 @@ public sealed class ReplayAdapterTests
     [InlineData("lease", "wait")]
     [InlineData("guarded", "query")]
     [InlineData("lease", "query")]
+    [InlineData("guarded", "recheck")]
+    [InlineData("lease", "recheck")]
+    [InlineData("guarded", "number")]
+    [InlineData("lease", "number")]
+    [InlineData("guarded", "boolean")]
+    [InlineData("lease", "boolean")]
+    [InlineData("guarded", "expected")]
+    [InlineData("lease", "expected")]
+    [InlineData("guarded", "next")]
+    [InlineData("lease", "next")]
     public async Task SensitiveReplayDoesNotExposeEchoesThroughSdkDiagnostics(string lane, string stage)
     {
-        const string marker = "private-replay-非公開";
+        var marker = stage switch
+        {
+            "number" => "781492", "boolean" => "false", "expected" => "My private+PIN", _ => "private-replay-非公開"
+        };
         using var host = new GuaRuntime();
         void Publish(bool echo)
         {
@@ -268,8 +282,21 @@ public sealed class ReplayAdapterTests
                 Value: echo ? marker : "pending"));
             host.EndFrame();
         }
-        Publish(stage != "reply");
+        Publish(stage is "wait" or "query");
         var endpoint = Start(host);
+        var scalar = stage is "number" or "boolean";
+        var samples = 0;
+        await using var proxy = !scalar ? null : new GuardedReplyProxy(endpoint, _ => false, (type, bytes) =>
+        {
+            if (type != "get_ui_tree") return bytes;
+            var root = JsonNode.Parse(bytes)!;
+            var tree = root["result"]!;
+            tree["nodes"]![0]!["value"] = JsonNode.Parse(marker);
+            Assert.True(GuaDistribution.ValidateJson("ui-tree.schema.json", tree.ToJsonString()));
+            samples++;
+            return System.Text.Encoding.UTF8.GetBytes(root.ToJsonString());
+        });
+        endpoint = proxy?.Endpoint ?? endpoint;
         using var observation = lane == "guarded"
             ? new BridgeObservations(endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536) : null;
         using var click = observation?.CreateGuardedUiClick();
@@ -280,30 +307,52 @@ public sealed class ReplayAdapterTests
         step["sensitive"] = true;
         step["secretKey"] = "player";
         if (stage == "wait") step["waitCondition"] = "value:buy:ready";
+        if (scalar) step["waitCondition"] = "text:buy:ready";
+        if (stage == "expected") step["waitCondition"] = "text:buy:" + Uri.EscapeDataString(marker);
         var batch = Batch() with { RecordingJson = recording.ToJsonString(), Timeout = TimeSpan.FromSeconds(5) };
         var read = JsonNode.Parse("""
             {"target":{"source":"ui","selector":{"id":{"value":"buy"}}},"region":"standard","field":"value","valueType":{"type":"string"}}
             """)!.AsObject();
-        var policy = new GuardedUiReplayPolicy(["set_value"], [read], 100, 65536, new Dictionary<string, string> { ["player"] = marker });
+        if (scalar || stage == "expected") read["field"] = "text";
+        var policy = new GuardedUiReplayPolicy(["set_value", "click"], [read], 100, 65536, new Dictionary<string, string> { ["player"] = marker });
         IReplayPlayback replay = context is null
             ? new GuaGuardedUiReplay(policy, () => click!, _ => throw new InvalidOperationException("UnexpectedSuffix"),
                 () => { }, _ => { }, (_, _) => { }, TimeSpan.FromMilliseconds(5))
             : new GuaUiReplay(context, () => new Lease(lifecycle), (_, _) => ReplayCheck.Approved,
                 TimeSpan.FromMilliseconds(5), _ => marker);
-        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        var check = replay.Check(batch);
         var calls = new Calls(() =>
         {
             Assert.True(host.TryConsumeAction(GuaActionType.SetValue, "buy", out var request));
             Assert.True(request.Sensitive && request.Value == marker);
             Publish(true);
-            host.EmitActionResult(request, false, GuaActionError.InvalidArgument);
-        });
+            if (stage == "next") host.EmitActionResult(request, true);
+            else host.EmitActionResult(request, false, GuaActionError.InvalidArgument);
+        }, beforeSend: () => { if (stage == "recheck") Publish(true); });
+        if (stage == "next")
+        {
+            Assert.Equal(ReplayCheck.Approved, check);
+            Assert.Equal(ReplayReceiptStatus.Succeeded, (await replay.PlayAsync(batch, calls, default)).Status);
+            Assert.Equal(1, calls.Sends);
+            // A checkpoint starts a new scheduler invocation with no sensitive step.
+            batch = Batch(wait: "value:buy:ready") with { BeforeStep = 1 };
+            check = replay.Check(batch);
+            calls = new Calls();
+        }
         ReplayReceipt? result = null;
         var thrown = await Record.ExceptionAsync(async () => { result = await replay.PlayAsync(batch, calls, default); });
         var error = thrown ?? result?.OriginalException;
         Assert.NotNull(error);
         Assert.DoesNotContain(marker, error.ToString());
         Assert.Equal(stage == "reply" ? 1 : 0, calls.Sends);
+        if (scalar) Assert.True(samples > 0);
+        if (stage == "expected")
+        {
+            Assert.Equal(lane == "guarded" ? ReplayCheck.Unsupported : ReplayCheck.Approved, check);
+            Assert.IsType<InvalidDataException>(error);
+            return;
+        }
+        Assert.Equal(ReplayCheck.Approved, check);
         if (stage != "reply") Assert.IsType<ReplayPrivateObservationException>(error);
         else
         {

@@ -109,8 +109,12 @@ The `effective-runtime` input in `run.json` lists each resolved `secretKey` and
 This records availability at preparation, even for an omitted `onGoal` suffix.
 Check dispatch and completion separately. A missing supply prevents launch.
 The runtime checks supplied values in persisted evidence and diagnostics.
-Do not echo them in UI observations. An echoed supply in a wait sample or
-selector result stops replay before Gua can include that text in an exception.
+Keep supplied values out of UI observations, selectors and decoded wait
+arguments. A matching value in a wait sample (including a number or boolean)
+or a selector result, including the final lookup before dispatch, stops
+replay before Gua can include it in an exception. Use a dedicated
+`GuaUiReplay` instance for each Run. It protects previous values across
+checkpoints while resolving only the current batch's inputs.
 Failure diagnostics omit additional UI snapshots when bindings are present.
 Adoption never stores a supply or grants future access to it.
 

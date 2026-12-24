@@ -44,8 +44,25 @@ internal sealed class UiReplayWait(GuaRecording recording, IReadOnlyCollection<s
         if (supplies.Count != 0 && pending is null) throw new JsonException("ReplayDiagnosticUnavailable");
     }
 
-    private bool Echoes(string? text) => text is not null && supplies.Any(value =>
-        !string.IsNullOrEmpty(value) && text.Contains(value, StringComparison.Ordinal));
+    private static bool Echoes(string? text, IReadOnlyCollection<string> values) =>
+        text is not null && values.Any(value => !string.IsNullOrEmpty(value) && text.Contains(value, StringComparison.Ordinal));
+
+    private bool Echoes(string? text) => Echoes(text, supplies);
+
+    // v1 decodes both the node ID and the expected text before formatting a
+    // wait failure. A query failure may also describe the recorded selector.
+    internal static bool HasPrivateArguments(GuaRecording source, IReadOnlyCollection<string> values)
+    {
+        if (values.Count == 0) return false;
+        foreach (var step in source.Steps)
+        {
+            if (step.WaitCondition is { } wait && wait.Split(':').Skip(1).Any(part =>
+                Echoes(Uri.UnescapeDataString(part), values))) return true;
+            if (step.Target is { } target && (Echoes(target.Id, values) || Echoes(target.Role, values) ||
+                Echoes(target.Name, values) || Echoes(target.Scope, values))) return true;
+        }
+        return false;
+    }
 
     internal GuaQueryResult CheckQuery(GuaQueryResult result)
     {
@@ -63,6 +80,8 @@ internal sealed class UiReplayWait(GuaRecording recording, IReadOnlyCollection<s
         return element.ValueKind switch
         {
             JsonValueKind.String => Echoes(element.GetString()),
+            // Gua's node value formatter uses GetRawText even for a text or visibility wait.
+            JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => Echoes(element.GetRawText()),
             JsonValueKind.Array => element.EnumerateArray().Any(Echoes),
             JsonValueKind.Object => element.EnumerateObject().Any(p => Echoes(p.Name) || Echoes(p.Value)),
             _ => false

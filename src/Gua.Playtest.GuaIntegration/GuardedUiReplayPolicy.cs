@@ -60,6 +60,8 @@ public sealed class GuardedUiReplayPolicy
             singleClick && (batch.BeforeStep != 0 || batch.Count != 1 || batch.OffsetBaseMilliseconds != 0))
             throw new InvalidDataException("GuardedReplayUnsupported");
         var recording = GuaUiReplay.Parse(batch);
+        if (UiReplayWait.HasPrivateArguments(recording, Supplies))
+            throw new InvalidDataException("GuardedReplayUnsupported");
         // PreferConditions substitutes a recorded wait for that step's relative
         // delay. Keep all waits and rebase only on the preceding recorded offset.
         long previous = 0, delay = 0;

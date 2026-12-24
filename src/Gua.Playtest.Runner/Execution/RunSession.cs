@@ -147,6 +147,15 @@ public sealed class RunSession
             return executorClosing || callerCancellation.IsCancellationRequested || HasQueuedTerminalEvidence;
         }
     }
+    // The Replay owner can see caller cancellation during a lifecycle probe
+    // before it reaches the scheduler token. Preserve the caller's identity
+    // instead of posting a synthetic host failure for a closed, unsent call.
+    internal bool CheckReplayClosure()
+    {
+        var pending = HasPendingTerminalEvidence;
+        callerCancellation.ThrowIfCancellationRequested();
+        return pending;
+    }
     private bool HasQueuedTerminalEvidence
     { get { lock (postedExceptionGate) return pendingEvents.Count != 0 || postedCausalEvidence || postedExceptionsOverflow ||
         ownedProviderTasks.Any(task => task.HasFailure); } }
@@ -784,10 +793,11 @@ public sealed class RunSession
             => BeginDispatchCore(index, verifySchedule, replay: true);
         private void BeginDispatchCore(int index, Action? verifySchedule, bool replay)
         {
-            if (owner.IsConfirmingWork || owner.HasPendingTerminalEvidence || !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running)
+            bool HasTerminalEvidence() => replay ? owner.CheckReplayClosure() : owner.HasPendingTerminalEvidence;
+            if (owner.IsConfirmingWork || HasTerminalEvidence() || !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running)
                 throw new InvalidOperationException("OperationClosed");
             var now = owner.ReadReal();
-            if (owner.HasPendingTerminalEvidence) throw new InvalidOperationException("OperationClosed");
+            if (HasTerminalEvidence()) throw new InvalidOperationException("OperationClosed");
             // The second probe can block for any send, including a release or
             // the last offset. No delivery may cross its result deadline.
             var sampled = owner.ReadReal();
@@ -804,7 +814,9 @@ public sealed class RunSession
             if (verifySchedule is not null && sampled < ResultDeadline) verifySchedule();
             lock (owner.postedExceptionGate)
             {
-                if (owner.IsConfirmingWork || owner.executorClosing || owner.callerCancellation.IsCancellationRequested || owner.HasQueuedTerminalEvidence ||
+                var cancelled = owner.callerCancellation.IsCancellationRequested;
+                if (replay && cancelled) throw new OperationCanceledException(owner.callerCancellation);
+                if (owner.IsConfirmingWork || owner.executorClosing || cancelled || owner.HasQueuedTerminalEvidence ||
                     !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running || now >= ResultDeadline || owner.lastReal >= ResultDeadline)
                     throw new InvalidOperationException("OperationClosed");
                 // A blocking simulation probe cannot extend the remaining

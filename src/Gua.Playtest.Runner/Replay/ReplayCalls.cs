@@ -84,6 +84,11 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
             ReplayDriver.RequireApproval(check());
             token.ThrowIfCancellationRequested();
             try { return callback(Begin); }
+            catch (ReplayPrivateObservationException error) when (!began)
+            {
+                // The final selector is resolved inside the dispatch guard.
+                throw new RunFailureException(new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract), error);
+            }
             catch (ReplayAdmissionException error) when (!began && error.Check != ReplayCheck.Approved)
             { throw ReplayDriver.Refusal(error.Check, error); }
 
@@ -92,6 +97,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
                 if (began || published?.IsCompleted == true) throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
                 token.ThrowIfCancellationRequested();
                 ReplayDriver.RequireApproval(check());
+                token.ThrowIfCancellationRequested();
                 operation.BeginDispatch(index, verify is null ? null : () =>
                 {
                     try { verify(); }
@@ -156,7 +162,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
             {
                 RuntimeTiming.Mark(run, "replay.queue.invoke", timing);
                 effectiveToken.ThrowIfCancellationRequested();
-                if (run.State != Core.Contracts.ExecutionState.Running || !operation.IsOpen || run.HasPendingTerminalEvidence)
+                if (run.State != Core.Contracts.ExecutionState.Running || !operation.IsOpen || run.CheckReplayClosure())
                     throw Failure(RunReason.ActionFailed, RunOrigin.Host);
                 var value = callback();
                 RuntimeTiming.Mark(run, "replay.queue.return", timing);

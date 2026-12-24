@@ -26,7 +26,8 @@
 | 受け入れ条件 | 違反例 | 試験と検査する結果 |
 | --- | --- | --- |
 | AT-RUN-004 / AT-TIME-003 | 期限到達や取り消しを Runner 障害にする | `ClosingDuringInitialReplayCheckKeepsTheTerminalReason` で送信なしの `MaxDuration` と `Cancelled` を区別。`ClosingAtUiEnqueuePreservesTheUnsentWaitExpiry` と `ClosingAtTimedEnqueuePreservesDeadlineOrAdmissionRefusal` は送信前の `WaitExpired`、時間不足と権限拒否を照合。 |
-| AT-INPUT-003 / AT-FILE-006 | ゲームが反映した値を公開例外に入れる | `SensitiveReplayDoesNotExposeEchoesThroughSdkDiagnostics` で両 UI 経路の待機中は送信 0 回、操作失敗時は 1 回かつ元の失敗種別を保持。例外の文字列に供給値を含めない。 |
+| AT-RUN-003 / RUN-006 | 送信直前の取り消しがホスト障害に変わる | `CancellationDuringFinalReplayCheckAbortsWithoutHostFailure` と `UnsentReplayCancellationSurvivesEveryDispatchProbe` はキュー、最終承認、生存確認、時刻検査中に取り消し、送信 0 回、主因 `Cancelled`、未確認操作なしを検査。 |
+| AT-INPUT-003 / AT-FILE-006 | ゲームの反映値や復号した待機引数を公開例外に入れる | `SensitiveReplayDoesNotExposeEchoesThroughSdkDiagnostics` は両 UI 経路で数値・真偽値、待機引数、検証点の後や送信直前の再検索を検査。対象操作は送信 0 回、送信後の失敗は 1 回かつ元の失敗種別を保持。例外の文字列に供給値を含めない。 |
 | AT-REPLAY-002 / AT-REPLAY-003 | 別セッションで成立した条件に従ってクリックする | `GuardedWaitMustBelongToThePreparedDispatchSession` では、前後の状態とツリーを一緒に差し替えた場合と、送信直前に同じ世代の別ソースへ切り替えた場合を検査。どちらも送信 0 回で受領証なし。 |
 | AT-RUN-004 / AT-CLOCK-007 | 時間不足をホストの能力不足と混同する | `TimedReplayDistinguishesInsufficientWindowFromHostRefusal` で開始も送信も 0 回、遅延上限を含めて期限ちょうどか超過なら `Budget`、ホストが拒否した場合は時間枠の再計算後も `Host`。 |
 | AT-RUN-004 / AT-CLOCK-007 | 送信前の予算不足でも送信時刻を残す、短い Run に収まるリースを拒む | `InsufficientCleanupAtEnqueueCannotCreatePhantomTimedSend` はホスト送信 0 回、送信時刻なし、中立確認ありを照合。`InitialLeaseCheckUsesTheActualRunWindow` は同じ残り時間でリース 750 ms を許可し、500 ms は拒否。 |
@@ -39,7 +40,7 @@
 | AT-REPLAY-001 | 探索時の観測値で本来の Goal を置き換える | 購入試験の `Purchase_replays_the_explored_goal_and_never_retries_a_lost_response` で同じ Scenario と公式 Recording を使い、別 Run の実取引・Goal・Trace を照合。 |
 | AT-REPLAY-002 / AT-ACTION-004 | 対象不明で別の UI を選ぶ、購入を再送する | `invalid-suffix-selector` で不正な後続 Selector を起動前に拒否。`wrong-target`、`batch-ambiguous` で次の送信を拒否。購入応答欠損では 1 回だけ送信し未確認のまま終了。[Explore](../tests/Gua.Playtest.Foundation.Tests/ExploreTests.cs) の未送信時の再判断と分ける。 |
 | AT-REPLAY-003 / AT-TIME-003 | 初期所持済みでも操作する、途中で壊れた経路を通す | `initially-owned` は送信 0 回、`broken-route` は 1 回。`RepeatedReachedCheckpointsEachHaveFreshFiniteWindow` と `PrivateTemporalCheckpointRejectsEarlyFrozenClockWake` で各検証点の到達時からの期限を確認。 |
-| AT-REPLAY-003 | 文字列の待機条件に数値や真偽値が一致する | `GuardedWaitRequiresOriginalStringValue` で実際の Gua 接続に異なる型の UI 応答を注入し、送信 0 回を確認。同じ表記の文字列、欠損からの復帰、直前の操作失敗も区別。`WaitTypeMismatchStopsBeforeDispatchWithContractViolation` は Runner が Invalid と判定することを検査。 |
+| AT-REPLAY-003 | 文字列の待機条件に数値や真偽値が一致する | `GuardedWaitRequiresOriginalStringValue` で実際の Gua 接続に異なる型の UI 応答を注入し、送信 0 回を確認。同じ表記の文字列、欠損からの復帰、直前の操作失敗も区別。`WaitTypeMismatchOrPrivateRecheckStopsBeforeDispatchWithContractViolation` は待機の型違いと再検索での機密値検出を Runner が Invalid と判定することを検査。 |
 | AT-REPLAY-004 | 操作成功だけで合格する、最終操作で監視を打ち切る | 単一操作の `no-goal` は終了 1、`late-goal` は遅延成立で終了 0。`batch-no-result` は送信 2、確認 1、採用証拠なし。 |
 | AT-RUN-003 / AT-ACTION-003 | 確認済みの1手目を、2手目の送信前に未確認へ戻す | `ConfirmedActionBeforeCancellationLeavesOnlyLaterSendsUnconfirmed` と `batch-wait-expired` で取消・待機期限と未応答を区別。`batch-wait-budget` では既存の優先順に従い操作予算枯渇と待機期限の両方を残す。 |
 | AT-RUN-003 / AT-ACTION-004 | 期限に到達した応答を確認済みにする、未確認の原因を重複させる | `CorrelatedPollMustReturnBeforeResultDeadline` と `BatchReceiptCannotAddUnconfirmedProgressAtDeadline` は 999 ms と期限の 1000 ms で完了数を比較。`EarlyUnconfirmedReceiptRecordsOneCauseAndKeepsTimingFailure` は未確認 1 件、期限前の待機切れ 0 件、遅延違反の保持を検査。 |

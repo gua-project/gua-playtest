@@ -10,13 +10,15 @@ namespace Gua.Playtest.GuaIntegration;
 /// <summary>Gua's published UI scheduler and correlated completion reader. The supplied lifecycle
 /// lease MUST serialize every host reset/replacement/frame writer, not only this connection.
 /// Admission checks current definitions/profile/permission/secrets/context for the whole batch.
-/// A host without that trusted lease cannot safely use public UI wire v1 to dispatch.</summary>
+/// A host without that trusted lease cannot safely use public UI wire v1 to dispatch.
+/// Use one instance per Run. Previously supplied values remain protected across checkpoints.</summary>
 public sealed class GuaUiReplay : IReplayPlayback
 {
     private readonly IGuaContext context;
     private readonly Func<IDisposable> lifecycleLease;
     private readonly Func<ReplayBatch, bool, ReplayCheck> admit;
     private readonly Func<string, string?>? secretResolver;
+    private readonly HashSet<string> diagnosticSupplies = new(StringComparer.Ordinal);
     private readonly TimeSpan pollInterval;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     // Gua's native ActionRequest.value has 256 bytes including the NUL terminator.
@@ -63,8 +65,18 @@ public sealed class GuaUiReplay : IReplayPlayback
                 if (!ValidSupply(value)) return new ReplayReceipt(ReplayReceiptStatus.Failed, 0, true);
                 supplies.Add(step.SecretKey!, value!);
             }
+            // Only the current batch can resolve inputs. A later wait can
+            // still observe a prior value, even after the binding rotated.
+            string[] protectedValues;
+            lock (diagnosticSupplies)
+            {
+                diagnosticSupplies.UnionWith(supplies.Values);
+                protectedValues = [.. diagnosticSupplies];
+            }
+            if (UiReplayWait.HasPrivateArguments(recording, protectedValues))
+                return new ReplayReceipt(ReplayReceiptStatus.Failed, 0, true, new InvalidDataException("ReplayPrivateArguments"));
             using var gate = new UiReplayGate(calls, token);
-            var queued = new QueuedContext(context, lifecycleLease, calls, recording, supplies.Values, () => admit(batch, false), gate, token);
+            var queued = new QueuedContext(context, lifecycleLease, calls, recording, protectedValues, () => admit(batch, false), gate, token);
             try
             {
                 await GuaReplayer.ReplayAsync(queued, recording, new GuaReplayOptions

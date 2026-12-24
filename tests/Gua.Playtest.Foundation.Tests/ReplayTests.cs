@@ -287,6 +287,7 @@ public sealed class ReplayTests
         public ReplayReceiptStatus Status = ReplayReceiptStatus.Succeeded;
         public ReplayReceipt? ReceiptOverride;
         public bool WrongWaitType;
+        public bool PrivateRecheck;
         public bool Neutral = true, SkipSend, Duplicate, GuardTwice, OmitGuard;
         public Action? AfterPlayback;
         public Func<ReplayCheck>? PreflightOverride;
@@ -310,6 +311,7 @@ public sealed class ReplayTests
                 var index = Duplicate ? 0 : i;
                 await calls.SendAsync(index, beforeSend =>
                 {
+                    if (PrivateRecheck) throw new ReplayPrivateObservationException();
                     if (!OmitGuard) beforeSend(); if (GuardTwice) beforeSend();
                     Sends++; Order.Add(batch.BeforeStep + i); OnSend?.Invoke(); return new ReplaySend<bool>(true, true);
                 }, token);
@@ -1361,6 +1363,72 @@ public sealed class ReplayTests
         Assert.DoesNotContain(outcome.Run.Events, e => e.Reason is RunReason.ActionUnconfirmed or RunReason.ExecutionError);
     }
 
+    [Fact]
+    public async Task CancellationDuringFinalReplayCheckAbortsWithoutHostFailure()
+    {
+        using var files = new Fixture();
+        var clock = new CheckpointBoundaryClock();
+        using var caller = new CancellationTokenSource();
+        var playback = new Playback();
+        playback.PreflightOverride = () =>
+        {
+            if (playback.Checks == 3) caller.Cancel();
+            return ReplayCheck.Approved;
+        };
+        var outcome = await Run(await files.Load(), new(clock), playback, clock, token: caller.Token);
+        Assert.Equal(3, playback.Checks);
+        Assert.Equal(0, playback.Sends);
+        Assert.Equal(0, outcome.Progress.DispatchedSteps);
+        Assert.Equal(ResultStatus.Aborted, outcome.Run.Primary.Status);
+        Assert.Equal(RunReason.Cancelled, outcome.Run.Primary.Cause.Reason);
+        Assert.DoesNotContain(outcome.Run.Events, e => e.Reason is RunReason.ExecutionError or RunReason.ActionUnconfirmed);
+    }
+
+    [Theory]
+    [InlineData("queue")]
+    [InlineData("approval")]
+    [InlineData("probe")]
+    [InlineData("schedule")]
+    public async Task UnsentReplayCancellationSurvivesEveryDispatchProbe(string stage)
+    {
+        var clock = new CheckpointBoundaryClock();
+        var run = new RunSession(Limits(), clock, clock);
+        using var caller = new CancellationTokenSource();
+        run.BindCancellation(caller.Token);
+        run.BeginPreparation();
+        var capture = run.ArmRunningBoundary();
+        var boundary = capture.Certify(capture.RequestId, clock.Elapsed, new(clock.Elapsed, Unit(false), Unit(false)),
+            "replay-cancel-probe", true);
+        var armed = false;
+        var checks = 0;
+        boundary.InitialLifecycleFailure = () =>
+        {
+            if (armed && (stage == "queue" || stage == "probe" && checks == 2)) caller.Cancel();
+            return null;
+        };
+        run.BeginRunning(boundary);
+        var operation = run.ApproveReplay(1, TimeSpan.FromSeconds(1), default)!;
+        using var calls = new ReplayCalls(run, operation, () =>
+        {
+            if (++checks == 2 && stage == "approval") caller.Cancel();
+            return ReplayCheck.Approved;
+        }, () => Assert.Fail("Unexpected dispatch"));
+        // The owner may see the caller's cancellation before the scheduler token is cancelled.
+        var send = calls.SendTimedAsync(0, begin =>
+        {
+            begin(() => { if (stage == "schedule") caller.Cancel(); });
+            return new ReplaySend<bool>(true, true);
+        }, default);
+        armed = true;
+        calls.Pump(default);
+        var error = await Record.ExceptionAsync(() => send.AsTask());
+        Assert.True(caller.IsCancellationRequested);
+        Assert.Equal(RunReason.Cancelled, run.Evaluate(cancelled: true)!.Cause.Reason);
+        Assert.Equal(caller.Token, Assert.IsAssignableFrom<OperationCanceledException>(error).CancellationToken);
+        Assert.Equal(0, run.Budget.Snapshot.Actions);
+        Assert.DoesNotContain(run.Events, e => e.Reason is RunReason.ExecutionError or RunReason.ActionFailed or RunReason.ActionUnconfirmed);
+    }
+
     [Theory]
     [InlineData(ReplayCheck.Approved, RunReason.WaitExpired, RunOrigin.Host)]
     [InlineData(ReplayCheck.PermissionDenied, RunReason.ActionFailed, RunOrigin.Host)]
@@ -1844,12 +1912,14 @@ public sealed class ReplayTests
         Assert.Equal(sendSecond ? 2 : 1, run.Budget.Snapshot.Actions);
         Assert.Equal(0, run.Budget.Snapshot.ReservedActions);
     }
-    [Fact]
-    public async Task WaitTypeMismatchStopsBeforeDispatchWithContractViolation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WaitTypeMismatchOrPrivateRecheckStopsBeforeDispatchWithContractViolation(bool recheck)
     {
         using var files = new Fixture(1);
         var clock = new MonotonicClock();
-        var playback = new Playback { WrongWaitType = true };
+        var playback = new Playback { WrongWaitType = !recheck, PrivateRecheck = recheck };
         var outcome = await Run(await files.Load(), new(clock), playback, clock);
         Assert.Equal(ResultStatus.Invalid, outcome.Run.Primary.Status);
         Assert.Equal(new RunEvent(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract),

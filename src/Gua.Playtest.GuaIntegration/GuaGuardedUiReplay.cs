@@ -151,7 +151,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                         beforeSend();
                         gate.BeginSend();
                         pending = true;
-                    }, token, published, absolute);
+                    }, token, published, absolute, wait);
                 }
                 catch { ObservationCallDiagnostics.Replay(35); throw; }
                 ObservationCallDiagnostics.Replay(31, result.RequestId ?? 0, (int)result.State);
