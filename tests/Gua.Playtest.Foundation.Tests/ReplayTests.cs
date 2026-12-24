@@ -1318,6 +1318,77 @@ public sealed class ReplayTests
     }
 
     [Theory]
+    [InlineData(false, ResultStatus.TimedOut, RunReason.MaxDuration)]
+    [InlineData(true, ResultStatus.Aborted, RunReason.Cancelled)]
+    public async Task ClosingDuringInitialReplayCheckKeepsTheTerminalReason(bool cancel, ResultStatus status, RunReason reason)
+    {
+        using var files = new Fixture(gameInput: true);
+        var clock = new CheckpointBoundaryClock();
+        using var caller = new CancellationTokenSource();
+        var playback = new Playback
+        {
+            PreflightOverride = () =>
+            {
+                if (cancel) caller.Cancel();
+                else clock.MoveTo(TimeSpan.FromSeconds(10));
+                return ReplayCheck.Approved;
+            }
+        };
+        var outcome = await Run(await files.Load(), new(clock), playback, clock, token: caller.Token);
+        Assert.Equal(1, playback.Checks);
+        Assert.Equal(0, playback.Plays);
+        Assert.Equal(0, outcome.Progress.DispatchedSteps);
+        Assert.False(outcome.Progress.PlanCompleted);
+        Assert.Equal(status, outcome.Run.Primary.Status);
+        Assert.Equal(reason, outcome.Run.Primary.Cause.Reason);
+        Assert.DoesNotContain(outcome.Run.Events, e => e.Reason is RunReason.ExecutionError or RunReason.ActionUnconfirmed);
+    }
+
+    [Fact]
+    public async Task ClosingAtUiEnqueuePreservesTheUnsentWaitExpiry()
+    {
+        using var files = new Fixture();
+        var clock = new CheckpointBoundaryClock();
+        var playback = new Playback();
+        playback.PreflightOverride = () =>
+        {
+            if (playback.Checks == 3) clock.MoveTo(TimeSpan.FromSeconds(1));
+            return ReplayCheck.Approved;
+        };
+        var outcome = await Run(await files.Load(), new(clock), playback, clock);
+        Assert.Equal(0, playback.Sends);
+        Assert.Equal(RunReason.WaitExpired, outcome.Run.Primary.Cause.Reason);
+        Assert.DoesNotContain(outcome.Run.Events, e => e.Reason is RunReason.ActionUnconfirmed or RunReason.ExecutionError);
+    }
+
+    [Theory]
+    [InlineData(ReplayCheck.Approved, RunReason.WaitExpired, RunOrigin.Host)]
+    [InlineData(ReplayCheck.PermissionDenied, RunReason.ActionFailed, RunOrigin.Host)]
+    [InlineData(ReplayCheck.InsufficientTime, RunReason.ActionFailed, RunOrigin.Budget)]
+    public async Task ClosingAtTimedEnqueuePreservesDeadlineOrAdmissionRefusal(ReplayCheck finalCheck, RunReason reason, RunOrigin origin)
+    {
+        using var files = new Fixture(gameInput: true);
+        files.SetOffsets(0, 0);
+        var clock = new CheckpointBoundaryClock();
+        var atBoundary = false;
+        var host = new SimulationHost { BeforeSend = () =>
+        {
+            atBoundary = true;
+            if (finalCheck == ReplayCheck.Approved) clock.MoveTo(TimeSpan.FromMilliseconds(1000));
+        } };
+        var playback = new GuaTimedReplay(host, (_, _) => atBoundary ? finalCheck : ReplayCheck.Approved,
+            new(1000, 100, 100, GuaSegmentClock.Simulation, false, false));
+        var outcome = await Run(await files.Load(), new(clock), playback, clock);
+        Assert.True(atBoundary);
+        Assert.Equal(1, host.Begins);
+        Assert.Equal(0, host.Sends);
+        Assert.Equal(0, outcome.Progress.DispatchedSteps);
+        Assert.Equal(reason, outcome.Run.Primary.Cause.Reason);
+        Assert.Equal(origin, outcome.Run.Primary.Cause.Origin);
+        Assert.DoesNotContain(outcome.Run.Events, e => e.Reason is RunReason.ExecutionError or RunReason.ActionUnconfirmed);
+    }
+
+    [Theory]
     [InlineData(GuaSegmentClock.Realtime, true)]
     [InlineData(GuaSegmentClock.Realtime, false)]
     [InlineData(GuaSegmentClock.Simulation, true)]

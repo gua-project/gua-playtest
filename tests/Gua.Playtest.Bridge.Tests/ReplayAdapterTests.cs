@@ -250,6 +250,68 @@ public sealed class ReplayAdapterTests
         Assert.Equal(ReplayCheck.Unsupported, Playback(context).Check(batch));
     }
 
+    [Theory]
+    [InlineData("guarded", "reply")]
+    [InlineData("lease", "reply")]
+    [InlineData("guarded", "wait")]
+    [InlineData("lease", "wait")]
+    [InlineData("guarded", "query")]
+    [InlineData("lease", "query")]
+    public async Task SensitiveReplayDoesNotExposeEchoesThroughSdkDiagnostics(string lane, string stage)
+    {
+        const string marker = "private-replay-非公開";
+        using var host = new GuaRuntime();
+        void Publish(bool echo)
+        {
+            host.BeginFrame(echo ? marker : "shop");
+            host.RegisterNode(new("buy", "textbox", echo ? marker : "Input", new(0, 0, 10, 10),
+                Value: echo ? marker : "pending"));
+            host.EndFrame();
+        }
+        Publish(stage != "reply");
+        var endpoint = Start(host);
+        using var observation = lane == "guarded"
+            ? new BridgeObservations(endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536) : null;
+        using var click = observation?.CreateGuardedUiClick();
+        using var context = lane == "lease" ? new GuaWebSocketContext(endpoint) : null;
+        var recording = JsonNode.Parse(Batch().RecordingJson)!;
+        var step = recording["steps"]![0]!;
+        step["action"] = "set_value";
+        step["sensitive"] = true;
+        step["secretKey"] = "player";
+        if (stage == "wait") step["waitCondition"] = "value:buy:ready";
+        var batch = Batch() with { RecordingJson = recording.ToJsonString(), Timeout = TimeSpan.FromSeconds(5) };
+        var read = JsonNode.Parse("""
+            {"target":{"source":"ui","selector":{"id":{"value":"buy"}}},"region":"standard","field":"value","valueType":{"type":"string"}}
+            """)!.AsObject();
+        var policy = new GuardedUiReplayPolicy(["set_value"], [read], 100, 65536, new Dictionary<string, string> { ["player"] = marker });
+        IReplayPlayback replay = context is null
+            ? new GuaGuardedUiReplay(policy, () => click!, _ => throw new InvalidOperationException("UnexpectedSuffix"),
+                () => { }, _ => { }, (_, _) => { }, TimeSpan.FromMilliseconds(5))
+            : new GuaUiReplay(context, () => new Lease(lifecycle), (_, _) => ReplayCheck.Approved,
+                TimeSpan.FromMilliseconds(5), _ => marker);
+        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        var calls = new Calls(() =>
+        {
+            Assert.True(host.TryConsumeAction(GuaActionType.SetValue, "buy", out var request));
+            Assert.True(request.Sensitive && request.Value == marker);
+            Publish(true);
+            host.EmitActionResult(request, false, GuaActionError.InvalidArgument);
+        });
+        ReplayReceipt? result = null;
+        var thrown = await Record.ExceptionAsync(async () => { result = await replay.PlayAsync(batch, calls, default); });
+        var error = thrown ?? result?.OriginalException;
+        Assert.NotNull(error);
+        Assert.DoesNotContain(marker, error.ToString());
+        Assert.Equal(stage == "reply" ? 1 : 0, calls.Sends);
+        if (stage != "reply") Assert.IsType<ReplayPrivateObservationException>(error);
+        else
+        {
+            Assert.Equal(ReplayReceiptStatus.Failed, result!.Status);
+            Assert.Equal(GuaActionFailureKind.Failed, Assert.IsType<GuaActionException>(error).Kind);
+        }
+    }
+
     [Fact]
     public async Task MissingLeasedUiSupplyInSuffixPreventsEarlierClick()
     {

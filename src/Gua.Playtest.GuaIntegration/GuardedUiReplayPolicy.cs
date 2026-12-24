@@ -32,6 +32,7 @@ public sealed class GuardedUiReplayPolicy
     }
 
     internal string? ResolveSecret(string key) => secrets.GetValueOrDefault(key);
+    internal IReadOnlyCollection<string> Supplies => secrets.Values;
     internal bool MatchesSupply(GuaRecordingStep step, GuaActionRequest request) =>
         request.Sensitive == step.Sensitive && (!step.Sensitive || request.Action == GuaActionType.SetValue &&
         request.NodeId == step.Target!.Id && request.Value == ResolveSecret(step.SecretKey!));

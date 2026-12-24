@@ -100,5 +100,14 @@ public sealed record ReplaySend<T>(T Value, bool Enqueued)
 /// The adapter must settle the actual prefix and neutralize owned inputs; this grants no result authority.</summary>
 public sealed class ReplayDispatchClosedException() : Exception("ReplayDispatchClosedByGoal");
 
+/// <summary>A host withdrew permission at the last check before dispatch.</summary>
+public sealed class ReplayAdmissionException(ReplayCheck check) : Exception("ReplayAdmissionChanged")
+{
+    public ReplayCheck Check { get; } = check;
+}
+
 /// <summary>The observed type contradicts the authorized Replay read. Never include the observed value.</summary>
 public sealed class ReplayObservationTypeMismatchException() : Exception("ReplayObservationTypeMismatch");
+
+/// <summary>A UI sample echoes a supplied value that cannot enter SDK diagnostics.</summary>
+public sealed class ReplayPrivateObservationException() : Exception("ReplayPrivateObservation");

@@ -779,8 +779,10 @@ public sealed class RunSession
                 Actions.RecordUnconfirmedSend(index);
             }
         }
-        public void BeginDispatch(int index) => BeginDispatch(index, null);
+        public void BeginDispatch(int index) => BeginDispatchCore(index, null, replay: false);
         internal void BeginDispatch(int index, Action? verifySchedule)
+            => BeginDispatchCore(index, verifySchedule, replay: true);
+        private void BeginDispatchCore(int index, Action? verifySchedule, bool replay)
         {
             if (owner.IsConfirmingWork || owner.HasPendingTerminalEvidence || !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running)
                 throw new InvalidOperationException("OperationClosed");
@@ -789,6 +791,8 @@ public sealed class RunSession
             // The second probe can block for any send, including a release or
             // the last offset. No delivery may cross its result deadline.
             var sampled = owner.ReadReal();
+            if (replay && sampled >= ResultDeadline)
+                throw new RunFailureException(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
             // Gua records the send timestamp inside the schedule guard. Reject
             // known shortfalls first. Keep the post-guard check for a slow probe.
             if (verifySchedule is not null && index == 0 && sampled < ResultDeadline &&

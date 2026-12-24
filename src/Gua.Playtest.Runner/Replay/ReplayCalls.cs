@@ -22,7 +22,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
         => InvokeAsync(() =>
         {
             try { return callback(); }
-            catch (ReplayObservationTypeMismatchException error)
+            catch (Exception error) when (error is ReplayObservationTypeMismatchException or ReplayPrivateObservationException)
             {
                 throw new RunFailureException(new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract), error);
             }
@@ -83,7 +83,11 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
                 throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
             ReplayDriver.RequireApproval(check());
             token.ThrowIfCancellationRequested();
-            return callback(verify =>
+            try { return callback(Begin); }
+            catch (ReplayAdmissionException error) when (!began && error.Check != ReplayCheck.Approved)
+            { throw ReplayDriver.Refusal(error.Check, error); }
+
+            void Begin(Action? verify)
             {
                 if (began || published?.IsCompleted == true) throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
                 token.ThrowIfCancellationRequested();
@@ -94,7 +98,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
                     catch (Exception exception) { stopped = exception; throw; }
                 });
                 began = true; next++; dispatched();
-            });
+            }
         }
         T Account(ReplaySend<T> receipt)
         {

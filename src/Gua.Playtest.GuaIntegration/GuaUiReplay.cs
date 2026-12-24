@@ -64,7 +64,7 @@ public sealed class GuaUiReplay : IReplayPlayback
                 supplies.Add(step.SecretKey!, value!);
             }
             using var gate = new UiReplayGate(calls, token);
-            var queued = new QueuedContext(context, lifecycleLease, calls, recording, () => admit(batch, false), gate, token);
+            var queued = new QueuedContext(context, lifecycleLease, calls, recording, supplies.Values, () => admit(batch, false), gate, token);
             try
             {
                 await GuaReplayer.ReplayAsync(queued, recording, new GuaReplayOptions
@@ -123,10 +123,10 @@ public sealed class GuaUiReplay : IReplayPlayback
         GuaRecordingFile.Validate(recording); return recording;
     }
     private sealed class QueuedContext(IGuaContext context, Func<IDisposable> lease, IReplayCalls calls,
-        GuaRecording recording, Func<ReplayCheck> admit, UiReplayGate gate, CancellationToken token) : IGuaContext
+        GuaRecording recording, IReadOnlyCollection<string> supplies, Func<ReplayCheck> admit, UiReplayGate gate, CancellationToken token) : IGuaContext
     {
         private int next;
-        private readonly UiReplayWait wait = new(recording);
+        private readonly UiReplayWait wait = new(recording, supplies);
         private readonly HashSet<ulong> completed = [];
         private readonly Dictionary<ulong, (ulong Epoch, string? Node)> pending = [];
         public int CompletedSteps => completed.Count;
@@ -136,7 +136,11 @@ public sealed class GuaUiReplay : IReplayPlayback
             using var held = lease() ?? throw new InvalidOperationException("ReplayLifecycleLeaseRequired");
             return callback();
         }, token).AsTask().GetAwaiter().GetResult();
-        public string GetUiTreeJson() => Read(() => wait.ReadTree(context));
+        public string GetUiTreeJson()
+        {
+            wait.BeforeTreeRead();
+            return Read(() => wait.ReadTree(context));
+        }
         public GuaVersion GetVersion() => Read(context.GetVersion);
         public GuaContextStatus GetContextStatus() => Read(context.GetContextStatus);
         public GuaNodeState GetNodeState(string id) => Read(() => context.GetNodeState(id));
@@ -146,7 +150,7 @@ public sealed class GuaUiReplay : IReplayPlayback
         public GuaQueryResult Query(GuaSelector selector)
         {
             wait.Resolved();
-            return Read(() => context.Query(selector));
+            return Read(() => wait.CheckQuery(context.Query(selector)));
         }
         public bool EnqueueClick(string id) => throw new NotSupportedException("ReplayUsesCorrelatedActions");
         public GuaActionError EnqueueAction(GuaActionRequest request, out ulong requestId)
@@ -161,19 +165,14 @@ public sealed class GuaUiReplay : IReplayPlayback
                 if (!wait.MatchesEpoch(before.SessionEpoch)) throw new InvalidOperationException("ReplayQueryChanged");
                 var target = recording.Steps[index].Target!;
                 // Re-resolve the SAME recorded selector under the shared lifecycle lease.
-                // Gua Get() enforces one match; there is no first-match or coordinate repair.
+                // Require one Gua match without formatting candidates into a failure.
                 string? id = null;
                 if (!target.CurrentFocus)
                 {
-                    var query = GuaAssertions.Query(context);
-                    if (target.Id is { } recordedId) query = query.ById(recordedId);
-                    else
-                    {
-                        query = query.ByRole(target.Role!, target.Name);
-                        if (target.Scope is { } scope) query = query.Within(scope);
-                    }
-                    id = query.Get().Id;
                     var selector = GuardedUiReplayPolicy.Selector(target);
+                    var query = wait.CheckQuery(context.Query(BridgeSelectors.Ui(selector)));
+                    if (!query.Valid || query.Matches.Count != 1) throw new InvalidOperationException("ReplayQueryChanged");
+                    id = query.Matches[0].Id;
                     var treeJson = context.GetUiTreeJson();
                     if (!GuaDistribution.ValidateJson("ui-tree.schema.json", treeJson)) throw new InvalidOperationException("ReplayTreeInvalid");
                     using var document = JsonDocument.Parse(treeJson);
@@ -185,7 +184,8 @@ public sealed class GuaUiReplay : IReplayPlayback
                 var after = context.GetContextStatus();
                 if (before.SessionEpoch != after.SessionEpoch || before.Revision != after.Revision)
                     throw new InvalidOperationException("ReplayContextChanged");
-                if (admit() != ReplayCheck.Approved) throw new InvalidOperationException("ReplayAdmissionChanged");
+                var approval = admit();
+                if (approval != ReplayCheck.Approved) throw new ReplayAdmissionException(approval);
                 beforeSend();
                 gate.BeginSend();
                 var error = context.EnqueueAction(request with { NodeId = id, RequestId = 0 }, out var actualId);

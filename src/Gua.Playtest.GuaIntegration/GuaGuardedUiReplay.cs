@@ -73,7 +73,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
     {
         private GuardedUiClick? active;
         private bool pending;
-        private readonly UiReplayWait wait = new(recording);
+        private readonly UiReplayWait wait = new(recording, policy.Supplies);
         private string? source;
         public int Completed { get; private set; }
         public bool Uncertain => active?.Receipt?.State == GuaRemoteDispatchState.Uncertain;
@@ -97,18 +97,16 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
 
         public GuaVersion GetVersion() => Read(c => c.GetVersion());
         public GuaContextStatus GetContextStatus() => Read(c => c.GetContextStatus());
-        public string GetUiTreeJson() => Read(c =>
+        public string GetUiTreeJson()
         {
-            try { return wait.ReadTree(c, policy); }
-            catch (InvalidDataException error) when (active?.Receipt is { State: GuaRemoteDispatchState.Rejected }
+            wait.BeforeTreeRead();
+            // Once the host has rejected the action, this read is diagnostic
+            // only. Keep SDK fallback outside the Runner's failure channel.
+            if (active?.Receipt is { State: GuaRemoteDispatchState.Rejected }
                 or { State: GuaRemoteDispatchState.Completed, Succeeded: false })
-            {
-                // Gua 1.4.1 requests diagnostic JSON while constructing a
-                // failure. Reject stale data through its unavailable-snapshot
-                // path so the original rejection or failed reply survives.
-                throw new JsonException("ReplayDiagnosticTreeInvalid", error);
-            }
-        });
+                throw new JsonException("ReplayDiagnosticUnavailable");
+            return Read(c => wait.ReadTree(c, policy));
+        }
 
         public GuaQueryResult Query(GuaSelector selector)
         {
@@ -118,7 +116,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             var target = recording.Steps[Completed].Target!;
             if (selector != BridgeSelectors.Ui(GuardedUiReplayPolicy.Selector(target)))
                 throw new InvalidOperationException("ReplaySelectorChanged");
-            return Read(c => c.Query(selector));
+            return Read(c => wait.CheckQuery(c.Query(selector)));
         }
 
         public GuaActionError EnqueueAction(GuaActionRequest request, out ulong requestId)

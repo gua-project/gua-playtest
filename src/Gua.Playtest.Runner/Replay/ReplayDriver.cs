@@ -109,7 +109,7 @@ public sealed class ReplayDriver
                     // Gua validates real-time leases against this window, so even
                     // the first compatibility check must use the effective ceiling.
                     var remaining = owner.RunningOrigin!.Value + limits.MaxDuration - owner.ReadAuthoritativeReal();
-                    if (remaining <= TimeSpan.Zero) return false;
+                    if (remaining <= TimeSpan.Zero) throw Failure(RunReason.MaxDuration, RunOrigin.Clock);
                     var batch = replay.Batch(cursor, end, Min(remaining, Min(limits.ActionTimeout, limits.WaitTimeout)));
                     var (simulation, cleanupTimeout) = CheckPlayback(playback, batch, true, token, cancellationToken);
                     var segment = simulation ? default : replay.RealtimeSegment(cursor, end);
@@ -117,7 +117,14 @@ public sealed class ReplayDriver
                     // fit at both reservation and the actual first enqueue boundary.
                     segment = new(segment.Duration + cleanupTimeout, segment.AfterFirstInput + cleanupTimeout);
                     active = owner.ApproveReplay(batch.Count, limits.WaitTimeout, segment);
-                    if (active is null) return false;
+                    if (active is null)
+                    {
+                        // Approval can close while the host is checking the batch.
+                        // Arbitrate the deadline, cancellation or queued evidence
+                        // before a bare incomplete return becomes a Runner failure.
+                        owner.Evaluate(cancelled: cancellationToken.IsCancellationRequested);
+                        return false;
+                    }
                     var batchOperation = active;
                     if (cleanupTimeout > TimeSpan.Zero && batchOperation.ResultWindow < batch.Timeout)
                     {
@@ -190,8 +197,12 @@ public sealed class ReplayDriver
     internal static void RequireApproval(ReplayCheck check)
     {
         if (check != ReplayCheck.Approved)
-            throw Failure(RunReason.ActionFailed, check == ReplayCheck.InsufficientTime ? RunOrigin.Budget : RunOrigin.Host);
+            throw Refusal(check);
     }
+
+    internal static RunFailureException Refusal(ReplayCheck check, Exception? error = null) =>
+        new(new(RunReason.ActionFailed, RunPhase.Execution,
+            check == ReplayCheck.InsufficientTime ? RunOrigin.Budget : RunOrigin.Host), error);
 
     private static (bool Simulation, TimeSpan Cleanup) CheckPlayback(IReplayPlayback playback, ReplayBatch batch,
         bool starting, CancellationToken token, CancellationToken caller)

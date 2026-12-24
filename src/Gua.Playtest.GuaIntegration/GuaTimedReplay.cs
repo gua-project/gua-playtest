@@ -188,7 +188,8 @@ public sealed class GuaTimedReplay : IReplayPlayback
                 {
                     var id = Retain(() => host.Send(input, secret, () =>
                     {
-                        if (admit() != ReplayCheck.Approved) throw new InvalidOperationException("ReplayAdmissionChanged");
+                        var approval = admit();
+                        if (approval != ReplayCheck.Approved) throw new ReplayAdmissionException(approval);
                         beforeSend(verifySendBoundary);
                     }));
                     if (id != 0)

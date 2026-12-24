@@ -145,6 +145,10 @@ duration plus allowed lateness. When the window is too short, the adapter
 reports `ReplayCheck.InsufficientTime` and the Runner records `ActionFailed`
 with origin `Budget`. An unsupported capability has origin `Host`, including
 when the Runner rechecks a shorter window.
+The same distinction holds at final host admission. If the Run itself
+expires during approval, the owner arbitrates `MaxDuration` and any
+cancellation. Reaching the operation deadline before enqueue gives
+`WaitExpired` without a sent or unconfirmed delivery for that input.
 Public timed playback starts a new origin per segment. A `recorded` or game-input Plan
 requiring an automatic chunk (more than 1000 steps between synchronization boundaries)
 is rejected as `ReplayAutomaticTimingUnsupported` during resolution, before dispatch.
