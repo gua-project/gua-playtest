@@ -1,6 +1,6 @@
 using System.Text.RegularExpressions;
 
-namespace Gua.Playtest.GuaIntegration;
+namespace Gua.Playtest.Core.Contracts;
 
 // Only public identifiers and structural metadata cross this boundary. Never retain
 // a raw SDK node, Observe value, description, binding, label, example or endpoint.
@@ -42,7 +42,7 @@ public sealed record PublicCatalog(int SchemaVersion, string BuildId, string Pro
     ObservedState[] ObservedStates, ObservedUi[] ObservedUi, DeclaredAction[]? DeclaredActions)
 {
     public const int MaxBytes = 1024 * 1024;
-    internal const int MaxEntries = 4096;
+    public const int MaxEntries = 4096;
 
     // The same closed vocabulary and uniqueness checks apply to saved catalogs.
     // A missing getter has unknown type. It is not a string or an empty collection.
@@ -51,12 +51,19 @@ public sealed record PublicCatalog(int SchemaVersion, string BuildId, string Pro
         if (SchemaVersion != 1 || !Regex.IsMatch(BuildId, @"\A[A-Za-z0-9_-]{1,80}\z") ||
             Profile != "player" || Scope != "currentSession" || Completeness != "partial" ||
             StateSource != "observe-v1" || UiSource != "ui-tree-v2" ||
-            (DeclaredActions is null ? ActionSource != "unsupported" : ActionSource is not ("game-input-actions-v1" or "game-input-actions-v2")) ||
-            ObservedStates.Length > MaxEntries || ObservedUi.Length > MaxEntries || DeclaredActions?.Length > MaxEntries)
+            (DeclaredActions is null ? ActionSource != "unsupported" : ActionSource is not ("game-input-actions-v1" or "game-input-actions-v2")))
+            throw new InvalidDataException();
+        ValidateEntries(ObservedStates, ObservedUi, DeclaredActions, ActionSource == "game-input-actions-v2");
+    }
+
+    internal static void ValidateEntries(ObservedState[] observedStates, ObservedUi[] observedUi,
+        DeclaredAction[]? declaredActions, bool metadata)
+    {
+        if (observedStates.Length > MaxEntries || observedUi.Length > MaxEntries || declaredActions?.Length > MaxEntries)
             throw new InvalidDataException();
 
         var states = new HashSet<(string, string, string)>();
-        foreach (var s in ObservedStates)
+        foreach (var s in observedStates)
         {
             if (s is null || s.Source is not ("world" or "ui" or "object") ||
                 !(s.Source == "world" ? s.RuntimeId == "" : Identifier(s.RuntimeId)) || !Identifier(s.Name) ||
@@ -64,7 +71,7 @@ public sealed record PublicCatalog(int SchemaVersion, string BuildId, string Pro
                 throw new InvalidDataException();
         }
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var node in ObservedUi)
+        foreach (var node in observedUi)
         {
             if (node is null || !Identifier(node.Id) || node.Id.StartsWith("playtest-build.", StringComparison.Ordinal) ||
                 !ids.Add(node.Id) || node.Actions.Any(a => a is not
@@ -73,17 +80,17 @@ public sealed record PublicCatalog(int SchemaVersion, string BuildId, string Pro
                 throw new InvalidDataException();
         }
         ids.Clear();
-        foreach (var a in DeclaredActions ?? [])
+        foreach (var a in declaredActions ?? [])
         {
             if (a is null || !Regex.IsMatch(a.Id, @"\A[a-z][a-z0-9_.-]{0,126}\z") || !ids.Add(a.Id) ||
                 a.ArgumentType is not ("button" or "text" or "axis1d" or "vector2") ||
                 a.Risk is not ("safe" or "caution" or "dangerous") ||
-                !a.ValidConstraints(ActionSource == "game-input-actions-v2"))
+                !a.ValidConstraints(metadata))
                 throw new InvalidDataException();
         }
     }
 
-    private static bool Identifier(string value) => value.Length is > 0 and <= 256 &&
+    internal static bool Identifier(string value) => value.Length is > 0 and <= 256 &&
         !string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl);
 
     private static bool ValidType(ObservedState state)
@@ -96,5 +103,27 @@ public sealed record PublicCatalog(int SchemaVersion, string BuildId, string Pro
             return state.EnumType is { Length: <= 256 } &&
                 Regex.IsMatch(state.EnumType, @"\A[A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)+\z");
         return state.EnumType is null && scalar is "bool" or "integer" or "number" or "string";
+    }
+}
+
+/// <summary>A game's explicit build-wide Player definitions. A session capture
+/// cannot be promoted to this contract by changing its completeness flag.</summary>
+public sealed record PublicDefinitions(int SchemaVersion, string BuildId, string Profile, string Scope,
+    string Completeness, string Source, ObservedState[] DeclaredStates, ObservedUi[] DeclaredUi,
+    string[] ObjectIds, DeclaredAction[] DeclaredActions)
+{
+    public void Validate()
+    {
+        if (SchemaVersion != 2 || !Regex.IsMatch(BuildId, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z") ||
+            Profile != "player" || Scope != "build" || Completeness != "complete" || Source != "public-definitions" ||
+            DeclaredActions is null || ObjectIds.Length > PublicCatalog.MaxEntries ||
+            ObjectIds.Any(id => id is null || !PublicCatalog.Identifier(id)))
+            throw new InvalidDataException();
+        PublicCatalog.ValidateEntries(DeclaredStates, DeclaredUi, DeclaredActions, metadata: true);
+        var objects = ObjectIds.ToHashSet(StringComparer.Ordinal);
+        var ui = DeclaredUi.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+        if (objects.Count != ObjectIds.Length || DeclaredStates.Any(s =>
+            s.Source == "ui" && !ui.Contains(s.RuntimeId) || s.Source == "object" && !objects.Contains(s.RuntimeId)))
+            throw new InvalidDataException();
     }
 }

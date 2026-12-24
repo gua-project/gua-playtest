@@ -191,6 +191,12 @@
         "resolved": "18.1.2",
         "contentHash": "tICOyA2dfHxfaz1zYUQuos988sMUk/EMjmZ+BR97Y0I6vdjwSdAsIiZM5ev8abxYc+8Sbej1mYCYT2J3sjJ98w=="
       },
+      "gua.playtest.analysis": {
+        "type": "Project",
+        "dependencies": {
+          "Gua.Playtest.Core": "[0.1.0-dev, )"
+        }
+      },
       "gua.playtest.cli": {
         "type": "Project",
         "dependencies": {
@@ -199,6 +205,7 @@
           "Gua.Execution.Cloud": "[1.0.0, 1.0.0]",
           "Gua.Execution.Custom": "[1.0.0, 1.0.0]",
           "Gua.Execution.Godot": "[1.0.0, 1.0.0]",
+          "Gua.Playtest.Analysis": "[0.1.0-dev, )",
           "Gua.Playtest.GuaIntegration": "[0.1.0-dev, )",
           "Gua.Playtest.Planners.Codex": "[0.1.0-dev, )",
           "Gua.Playtest.Runner": "[0.1.0-dev, )"

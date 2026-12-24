@@ -1,4 +1,5 @@
 using System.Text;
+using Gua.Playtest.Analysis;
 using Gua.Playtest.Core;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.GuaIntegration;
@@ -13,7 +14,7 @@ internal static class ValidationCommand
     {
         if (args[0] == "explain")
         {
-            if (args is not [_, var code] || DiagnosticHelp.Explain(code) is not { } help)
+            if (args is not [_, var code] || (DiagnosticHelp.Explain(code) ?? AnalysisRules.Explain(code)) is not { } help)
                 return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "UnknownDiagnosticCode", 2);
             if (json)
                 return await CommandOutput.WriteAsync(output, diagnostics, true, "CommandSucceeded", "DiagnosticExplained",
@@ -30,6 +31,8 @@ internal static class ValidationCommand
             args = args.Where(a => a != "--diagnostics").ToArray();
         }
 
+        if (args[0] == "lint" || args.Contains("--catalog", StringComparer.Ordinal))
+            return await AnalysisCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args is ["validate", "--allow-root", var allowed, "--project", var project])
             return await ValidateProjectAsync(project, allowed, output, diagnostics, json, detailed, cancellationToken);
         ValidationDiagnostics? details = null;
@@ -107,8 +110,8 @@ internal static class ValidationCommand
         { return (new(ValidationStatus.Invalid, "InvalidAllowedRoots"), null); }
     }
 
-    private static async Task<int> ValidateProjectAsync(string project, string root, TextWriter output,
-        TextWriter diagnostics, bool json, bool detailed, CancellationToken token)
+    internal static async Task<int> ValidateProjectAsync(string project, string root, TextWriter output,
+        TextWriter diagnostics, bool json, bool detailed, CancellationToken token, AnalysisCommand.CatalogCheck? catalog = null)
     {
         Task<int> Invalid(string code) => CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", code, 2);
         try
@@ -127,7 +130,10 @@ internal static class ValidationCommand
             int failed = 0;
             foreach (var target in targets)
             {
-                var (result, report) = await ValidateFileAsync(target, root, detailed || !json, token);
+                ValidationResult result;
+                object? report;
+                if (catalog is null) (result, report) = await ValidateFileAsync(target, root, detailed || !json, token);
+                else (result, report) = await catalog.ValidateAsync(target, root, token);
                 token.ThrowIfCancellationRequested();
                 if (result.Status == ValidationStatus.Interrupted) throw new OperationCanceledException();
                 if (result.Status != ValidationStatus.Valid) failed++;
@@ -143,8 +149,14 @@ internal static class ValidationCommand
         catch (Exception) { return await Invalid("InvalidProject"); }
     }
 
-    private static async Task WriteDiagnosticsAsync(TextWriter diagnostics, ValidationDiagnostics details, string prefix)
+    internal static async Task WriteDiagnosticsAsync(TextWriter diagnostics, object report, string prefix)
     {
+        if (report is AnalysisReport analysis)
+        {
+            await AnalysisCommand.WriteDiagnosticsAsync(diagnostics, analysis, prefix);
+            return;
+        }
+        var details = (ValidationDiagnostics)report;
         foreach (var item in details.Diagnostics)
         {
             var position = item.Start is { } start ? $":{start.Line}:{start.Column}" : "";

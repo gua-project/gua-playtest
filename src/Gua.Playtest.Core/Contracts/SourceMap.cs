@@ -6,7 +6,7 @@ using YamlDotNet.Core.Events;
 
 namespace Gua.Playtest.Core.Contracts;
 
-internal readonly record struct SourceSpan(SourcePosition Start, SourcePosition End);
+public readonly record struct SourceSpan(SourcePosition Start, SourcePosition End);
 
 /// <summary>Private token locations for one bounded document. Raw keys never form display strings.</summary>
 internal sealed class SourceMap

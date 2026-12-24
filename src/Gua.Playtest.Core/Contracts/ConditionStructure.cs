@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Numerics;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Gua.Playtest.Core.Assertions;
 
@@ -18,6 +21,37 @@ public static class ConditionStructure
         }
         catch (Exception ex) when (ex is ContractException or InvalidOperationException or FormatException or ArgumentException)
         { throw new AssertionConfigurationException(ex is ContractException ce ? ce.Code : "ConditionShapeInvalid"); }
+    }
+
+    /// <summary>Project a world selector state number identically for comparison
+    /// and dispatch. Keep signed and unsigned integer results without
+    /// rounding them through binary64. This does not grant permission to execute a query.</summary>
+    public static object ReadSelectorStateNumber(JsonElement number)
+    {
+        string token = number.GetRawText();
+        double floating = number.GetDouble();
+        if (!double.IsFinite(floating))
+            throw new InvalidOperationException("World selector number cannot be represented exactly.");
+        int exponentAt = token.IndexOfAny(['e', 'E']);
+        string mantissa = exponentAt < 0 ? token : token[..exponentAt];
+        int dot = mantissa.IndexOf('.');
+        string digits = mantissa.Replace(".", "", StringComparison.Ordinal);
+        bool negative = digits.StartsWith('-');
+        digits = digits.TrimStart('-').TrimStart('0');
+        if (digits.Length == 0) return 0L;
+        if (exponentAt >= 0 && !int.TryParse(token[(exponentAt + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
+            throw new InvalidOperationException("World selector exponent is out of range.");
+        long scale = (exponentAt < 0 ? 0 : int.Parse(token[(exponentAt + 1)..], CultureInfo.InvariantCulture)) - (dot < 0 ? 0L : mantissa.Length - dot - 1);
+        int trimmedLength = digits.TrimEnd('0').Length;
+        scale += digits.Length - trimmedLength; digits = digits[..trimmedLength];
+        if (scale < 0) return floating;
+        if (scale > 309) throw new InvalidOperationException("World selector integer is out of range.");
+        var integer = BigInteger.Parse((negative ? "-" : "") + digits, CultureInfo.InvariantCulture) * BigInteger.Pow(10, (int)scale);
+        if (integer >= long.MinValue && integer <= long.MaxValue) return (long)integer;
+        if (integer >= 0 && integer <= ulong.MaxValue) return (ulong)integer;
+        if (new BigInteger(floating) != integer)
+            throw new InvalidOperationException("World selector number cannot be represented exactly.");
+        return floating;
     }
 
     public static void Validate(JsonObject condition)

@@ -9,6 +9,7 @@
 | [`init`](authoring.md#init) | なし | 購入例、ローカルスキーマと一括検証の設定を生成します。 |
 | [`inspect`](authoring.md#inspect) | `--network-profile` で明示した起動済みゲームを読み取る。保存済みカタログは接続不要 | `--json` の `details` に Player 向けの公開情報が入ります。 |
 | [`validate`](authoring.md) | なし | 文書やスキーマを検証します。終了 0 は検証の成功です。`--json --diagnostics` で位置と候補を取得できます。 |
+| [`validate --catalog` と `lint`](scenario-analysis.md) | なし | 公開定義との照合、矛盾や重複の警告を別々に実行します。`lint --fix` のみ明示した Scenario を修正します。 |
 | [`explain`](authoring.md) | なし | 診断コードの意味と例を表示します。 |
 | [`schema export`](authoring.md) | なし | 補完用のスキーマ・設定・例を指定したローカルディレクトリに書き出します。 |
 | `doctor --native` | なし | インストール済みの Gua SDK のネイティブ配布物を検査します。 |
@@ -39,6 +40,8 @@ inspect --catalog <catalog.json>
 validate [--diagnostics] --allow-root <existing-directory> --project <playtest.json>
 validate [--diagnostics] --allow-root <existing-directory> <json-or-yaml-file>
 validate [--diagnostics] --gua-schema <packaged-schema-name> <json-file>
+validate [--diagnostics] --allow-root <root> --catalog <catalog.json> (--build-id <id> | --environment <file>) (<file> | --project <playtest.json>)
+lint --allow-root <root> [--environment <file>] [--suppress <rule>]... [--fail-on-warning] [--fix] <scenario>
 explain <diagnostic-code>
 schema export --output <local-directory>
 doctor --native
