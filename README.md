@@ -9,7 +9,7 @@
 [AGENTS.md](AGENTS.md) を参照する。独立調査には
 [$playtest-bug-hunt](.agents/skills/playtest-bug-hunt/SKILL.md) を使う。
 
-C#/.NET 10 のゲーム外 Playtest 基盤。五つのプロジェクトで文書検証、ゲームの起動・接続、シナリオ実行と結果保存を扱う。
+C#/.NET 10 のゲーム外 Playtest 基盤。六つの製品プロジェクトで文書検証、ゲームの起動・接続、シナリオ実行と結果保存を扱う。
 
 [Scenario の表示情報と Checkpoint](docs/scenario-checkpoints.md) では、宝箱を任意の順に回収する例で、レビュー用の説明、Planner に渡す目的、合否条件の書き分けを紹介する。
 Explore と Replay では、開始時の所持、実行中の取得・再取得、観測の欠損を録画なしで確認できる。実行コマンドに `--json` を付けると、各項目の結果が `details.checkpoints` に残る。

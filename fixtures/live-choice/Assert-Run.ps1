@@ -4,35 +4,39 @@
 param([Parameter(Mandatory)][string]$OutputDirectory)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$command = Get-Content "$OutputDirectory/command.json" -Raw | ConvertFrom-Json
+. "$PSScriptRoot/Test-Fields.ps1"
+$command = Get-Content -LiteralPath "$OutputDirectory/command.json" -Raw | ConvertFrom-Json -NoEnumerate
 $d = $command.details
-if ($command.status -cne 'Passed' -or $command.code -cne 'GoalSatisfied' -or
-    $d.phase -cne 'Execution' -or $d.origin -cne 'Condition' -or $d.persistence -cne 'None' -or
-    $d.postProcessingComplete -isnot [bool] -or !$d.postProcessingComplete -or
-    $d.postProcessing -isnot [array] -or $d.postProcessing.Count -ne 0 -or $d.driver -cne 'live-ui-explore' -or
-    $d.runId -cnotmatch '^[0-9a-f]{32}$' -or $d.actions -ne 3 -or $d.decisions -ne 3) {
+if (!(Test-LiveFields $command @{status='Passed'; code='GoalSatisfied'}) -or
+    !(Test-LiveFields $d @{phase='Execution'; origin='Condition'; persistence='None'; postProcessingComplete=$true
+        driver='live-ui-explore'; actions=3L; decisions=3L; plannerRequests=3L}) -or
+    $d.postProcessing -isnot [array] -or $d.postProcessing.Count -ne 0 -or
+    $d.runId -isnot [string] -or $d.runId -cnotmatch '\A[0-9a-f]{32}\z') {
     throw 'Expected a persisted GoalSatisfied Run with exactly three decisions and actions.'
 }
 $live = $d.live.session
-if (!$live.sessionClosed -or !$live.releaseConfirmed -or $live.failure -or
-    $live.requests -ne 3 -or $live.outputsSent -ne 3 -or $live.responses.responses -ne 3 -or
-    $live.encodedFrames -lt 6 -or $live.videoBytes -le 0 -or $d.live.turns.Count -ne 3) {
+if (!(Test-LiveFields $live @{model='gpt-live-1.2'; backend='gpt-5.4-mini'; sessionClosed=$true
+        releaseConfirmed=$true; failure=$null; requests=3L; outputsSent=3L}) -or
+    !(Test-LiveFields $live.responses @{responses=3L}) -or
+    $live.encodedFrames -isnot [long] -or $live.encodedFrames -lt 6 -or
+    $live.videoBytes -isnot [long] -or $live.videoBytes -le 0 -or
+    $d.live.turns -isnot [array] -or $d.live.turns.Count -ne 3) {
     throw 'The WebRTC session, proposals, feedback or shutdown were not confirmed.'
 }
 $root = Join-Path "$OutputDirectory/artifacts" $d.runId
 $primary = & "$PSScriptRoot/Assert-Result.ps1" -Directory $root -RunId $d.runId
-$files = @(Get-ChildItem "$root/trace" -Filter events.jsonl -Recurse -File)
+$files = @(Get-ChildItem -LiteralPath "$root/trace" -Filter events.jsonl -Recurse -File)
 if ($files.Count -ne 1) { throw 'Expected one local Gua Trace.' }
 $events = Get-Content -LiteralPath $files[0].FullName | ForEach-Object { $_ | ConvertFrom-Json }
 $approvals = @($events | Where-Object type -CEQ planner.reference)
 $actions = @($events | Where-Object type -CEQ runner.explore-ui-click)
 $confirmed = @($actions | Where-Object { $_.data.receipt.Status -ceq 'Succeeded' })
-$facts = Get-Content "$OutputDirectory/save/game.jsonl" | ForEach-Object { $_ | ConvertFrom-Json }
+$facts = Get-Content -LiteralPath "$OutputDirectory/save/game.jsonl" | ForEach-Object { $_ | ConvertFrom-Json }
 $manual = @($facts | Where-Object kind -CEQ manual)
 $clicks = @($facts | Where-Object kind -CEQ click)
 $views = @($facts | Where-Object kind -CEQ frame)
-if ($facts[0].kind -cne 'start' -or $facts[0].first -notin 0,1 -or $manual.Count -ne 0 -or
-    $clicks.Count -ne 3 -or $approvals.Count -ne 3 -or $primary.decisions.Count -ne 3 -or
+if ($facts[0].kind -cne 'start' -or $facts[0].first -isnot [long] -or $facts[0].first -notin 0,1 -or $manual.Count -ne 0 -or
+    $clicks.Count -ne 3 -or $approvals.Count -ne 3 -or $primary.decisions -isnot [array] -or $primary.decisions.Count -ne 3 -or
     $confirmed.Count -ne 3 -or @($actions.data.receipt.ActionExecutionId | Sort-Object -Unique).Count -ne 3 -or
     @($clicks.RequestId | Sort-Object -Unique).Count -ne 3 -or
     @($d.live.turns.decisionRequestId | Sort-Object -Unique).Count -ne 3) {
@@ -40,27 +44,60 @@ if ($facts[0].kind -cne 'start' -or $facts[0].first -notin 0,1 -or $manual.Count
 }
 & "$PSScriptRoot/Assert-Frames.ps1" -Views $views
 $first = @('left','right')[$facts[0].first]
+$cursor = 0
 for ($i = 0; $i -lt 3; $i++) {
     $turn = $d.live.turns[$i]
     $entry = $confirmed[$i].data
     $click = $clicks[$i]
     $approval = $approvals[$i].data
-    if ($turn.status -cne 'Completed' -or !$turn.frameSequence -or $turn.durationMilliseconds -le 0 -or
-        $turn.decisionRequestId -cne $approval.decisionId -or $approval.code -cne 'Approved' -or
-        $approval.observationId -cne $primary.decisions[$i].observationId -or
-        $turn.decisionRequestId -cne $primary.decisions[$i].decisionId -or
-        $turn.decisionRequestId -cne $entry.decisionReference.DecisionRequestId -or
-        $turn.basedOnObservationId -cne $entry.decisionReference.BasedOnObservationId -or
-        $d.runId -cne $entry.decisionReference.RunId -or $d.runId -cne $entry.receipt.RunId -or
-        $entry.receipt.Stage -cne 'HostCompleted' -or $entry.receipt.NodeId -cne $click.id -or
-        $entry.receipt.RequestId -ne $click.RequestId -or ($click.id -ceq $first) -ne ($i -lt 2) -or
-        $click.before -ne $i -or $click.correct -ne ($i + 1) -or $views[$i + 1].correct -ne $i -or
+    $receipt = $entry.receipt
+    $reference = @{RunId=$d.runId; DecisionRequestId=$turn.decisionRequestId; BasedOnObservationId=$turn.basedOnObservationId}
+    $identity = @{RunId=$d.runId; Profile='Player'; ActionId='click'; ActionExecutionId=$receipt.ActionExecutionId
+        RequestId=$click.RequestId; NodeId=$click.id; DispatchBegan=$true; DispatchError=$null}
+    # A synchronous completion has no queued receipt. Otherwise the original
+    # queued attempt and the confirmed host result must refer to the same click.
+    if ($actions[$cursor].data.receipt.Status -ceq 'Pending') {
+        $pending = $actions[$cursor].data
+        $cursor++
+        if (!(Test-LiveFields $pending.decisionReference $reference) -or
+            !(Test-LiveFields $pending.receipt $identity) -or
+            !(Test-LiveFields $pending.receipt @{Status='Pending'; Stage='Enqueued'; Succeeded=$null; GuaErrorCode=$null}) -or
+            !(Test-LiveFields $pending.receipt.Selector.id @{value=$click.id}) -or
+            $pending.runMilliseconds -isnot [long] -or $pending.runMilliseconds -gt $entry.runMilliseconds -or
+            $pending.runMilliseconds -lt ($turn.runMilliseconds + $turn.durationMilliseconds)) {
+            throw "Inconsistent queued receipt at decision $($i + 1)."
+        }
+    }
+    if (!(Test-LiveFields $turn @{status='Completed'}) -or
+        $turn.decisionRequestId -isnot [string] -or !$turn.decisionRequestId -or
+        $turn.basedOnObservationId -isnot [string] -or !$turn.basedOnObservationId -or
+        $turn.frameSequence -isnot [long] -or $turn.frameSequence -le 0 -or
+        $turn.durationMilliseconds -isnot [long] -or $turn.durationMilliseconds -le 0 -or
+        $turn.runMilliseconds -isnot [long] -or $turn.runMilliseconds -lt 0 -or
+        $entry.runMilliseconds -isnot [long] -or $approval.observationId -isnot [string] -or !$approval.observationId -or
+        !(Test-LiveFields $approval @{decisionId=$turn.decisionRequestId; code='Approved'; actionId='click'}) -or
+        !(Test-LiveFields $primary.decisions[$i] @{decisionId=$turn.decisionRequestId
+            observationId=$approval.observationId; reasonCode='Approved'; actionId='click'}) -or
+        !(Test-LiveFields $entry.decisionReference $reference) -or
+        $click.RequestId -isnot [long] -or $click.RequestId -le 0 -or
+        $click.id -isnot [string] -or $click.id -cnotin 'left','right' -or ($click.id -ceq $first) -ne ($i -lt 2) -or
+        $receipt.ActionExecutionId -isnot [string] -or !$receipt.ActionExecutionId -or
+        !(Test-LiveFields $actions[$cursor].data.receipt @{Status='Succeeded'; ActionExecutionId=$receipt.ActionExecutionId}) -or
+        !(Test-LiveFields $receipt $identity) -or
+        !(Test-LiveFields $receipt @{Stage='HostCompleted'; Status='Succeeded'; Succeeded=$true; GuaErrorCode=0L}) -or
+        !(Test-LiveFields $receipt.Selector.id @{value=$click.id}) -or
+        !(Test-LiveFields $click @{before=[long]$i; correct=($i + 1L)}) -or
+        !(Test-LiveFields $views[$i + 1] @{correct=[long]$i}) -or
+        $click.tick -isnot [long] -or $views[$i + 1].tick -isnot [long] -or
         $views[$i + 1].tick -ge $click.tick -or $entry.runMilliseconds -lt ($turn.runMilliseconds + $turn.durationMilliseconds) -or
-        ($i -gt 0 -and ($views[$i + 1].tick -le $clicks[$i - 1].tick -or
+        ($i -gt 0 -and ($turn.frameSequence -le $d.live.turns[$i - 1].frameSequence -or
+            $views[$i + 1].tick -le $clicks[$i - 1].tick -or
             $turn.runMilliseconds -lt $confirmed[$i - 1].data.runMilliseconds))) {
         throw "Inconsistent Planner, Runner, host or game evidence at decision $($i + 1)."
     }
+    $cursor++
 }
+if ($cursor -ne $actions.Count) { throw 'Unexpected additional click receipt.' }
 [pscustomobject]@{
     runId = $d.runId
     result = $command.code

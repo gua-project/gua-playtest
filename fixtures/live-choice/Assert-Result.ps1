@@ -4,11 +4,12 @@
 param([Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)][string]$RunId)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/Test-Fields.ps1"
 function Read-LiveEvidence([string]$Name) {
     $file = Join-Path $Directory "$Name.json"
     if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing saved $Name." }
-    $item = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
-    if ($item -isnot [pscustomobject] -or $item.runId -isnot [string] -or $item.runId -cne $RunId) {
+    $item = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -NoEnumerate
+    if (!(Test-LiveFields $item @{runId=$RunId})) {
         throw "Unexpected saved $Name Run."
     }
     return $item
@@ -16,23 +17,21 @@ function Read-LiveEvidence([string]$Name) {
 $primary = Read-LiveEvidence 'primary'
 $completion = Read-LiveEvidence 'completion'
 $result = Read-LiveEvidence 'result'
-if ($primary.kind -cne 'playtestPrimaryStorage' -or $primary.storageVersion -ne 1 -or
-    $primary.result.status -cne 'Passed' -or $primary.result.exitCode -ne 0 -or
-    $primary.result.cause.reason -cne 'GoalSatisfied' -or $primary.result.cause.phase -cne 'Execution' -or
-    $primary.result.cause.origin -cne 'Condition') {
+if (!(Test-LiveFields $primary @{kind='playtestPrimaryStorage'; storageVersion=1L}) -or
+    !(Test-LiveFields $primary.result @{status='Passed'; exitCode=0L}) -or
+    !(Test-LiveFields $primary.result.cause @{reason='GoalSatisfied'; phase='Execution'; origin='Condition'})) {
     throw 'Expected a saved machine GoalSatisfied primary.'
 }
-if ($completion.kind -cne 'playtestCompletionStorage' -or $completion.storageVersion -ne 1 -or
+if (!(Test-LiveFields $completion @{kind='playtestCompletionStorage'; storageVersion=1L}) -or
     $completion.postProcessing -isnot [array] -or $completion.postProcessing.Count -ne 0 -or
-    $completion.artifacts.Count -ne 2 -or
-    @($completion.artifacts | Where-Object { $_.kind -ceq 'Trace' -and $_.state -ceq 'Saved' }).Count -ne 1 -or
-    @($completion.artifacts | Where-Object { $_.kind -ceq 'Recording' -and $_.state -ceq 'NotExecuted' }).Count -ne 1) {
+    $completion.artifacts -isnot [array] -or $completion.artifacts.Count -ne 2 -or
+    @($completion.artifacts | Where-Object { Test-LiveFields $_ @{kind='Trace'; state='Saved'} }).Count -ne 1 -or
+    @($completion.artifacts | Where-Object { Test-LiveFields $_ @{kind='Recording'; state='NotExecuted'} }).Count -ne 1) {
     throw 'Expected a saved Trace and no cleanup failures.'
 }
-if ($result.kind -cne 'result' -or $result.schemaVersion -ne 1 -or
-    $result.status -cne $primary.result.status -or $result.reason -cne $primary.result.cause.reason -or
-    $result.phase -cne $primary.result.cause.phase -or $result.origin -cne $primary.result.cause.origin -or
-    $result.postProcessing.complete -isnot [bool] -or !$result.postProcessing.complete -or
+if (!(Test-LiveFields $result @{kind='result'; schemaVersion=1L; status=$primary.result.status
+        reason=$primary.result.cause.reason; phase=$primary.result.cause.phase; origin=$primary.result.cause.origin}) -or
+    !(Test-LiveFields $result.postProcessing @{complete=$true}) -or
     $result.postProcessing.reasons -isnot [array] -or $result.postProcessing.reasons.Count -ne 0) {
     throw 'Saved result is incomplete or disagrees with the primary.'
 }
