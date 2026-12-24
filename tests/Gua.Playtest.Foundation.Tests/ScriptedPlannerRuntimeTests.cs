@@ -10,6 +10,28 @@ namespace Gua.Playtest.Foundation.Tests;
 public sealed partial class ObservationRuntimeTests
 {
     [Fact]
+    public async Task PlannerWaitReachesTheRequestedBoundaryAndRemainsCancellable()
+    {
+        var clock = new ObservationRunCommand.Clock();
+        // Include the packaged script's wait and a remainder that a single millisecond timer truncates.
+        foreach (var duration in new[] { TimeSpan.FromMilliseconds(60), TimeSpan.FromTicks(9_999) })
+        {
+            var start = clock.Elapsed;
+            await clock.DelayAsync(duration, CancellationToken.None);
+            var elapsed = clock.Elapsed - start;
+            Assert.True(elapsed >= duration, $"Wait returned after {elapsed.Ticks} ticks, expected at least {duration.Ticks}.");
+        }
+        using var caller = new CancellationTokenSource();
+        var waiting = clock.DelayAsync(TimeSpan.FromMinutes(1), caller.Token).AsTask();
+        caller.Cancel();
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => waiting.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(caller.Token, error.CancellationToken);
+        Assert.True(clock.DelayAsync(TimeSpan.Zero, caller.Token).IsCanceled);
+        Assert.True(clock.DelayAsync(TimeSpan.FromTicks(1), caller.Token).IsCanceled);
+    }
+
+    [Fact]
     public async Task PlannerDigestsRedactBeforeHashingWithoutRaisingWriterLimits()
     {
         var fixtures = Path.Combine(Repository, "fixtures", "contracts");

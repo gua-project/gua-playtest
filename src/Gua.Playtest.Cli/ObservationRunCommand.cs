@@ -21,11 +21,15 @@ namespace Gua.Playtest.Cli;
 /// Uses existing preparation/execution/result/artifact owners; never an alternate evaluator or Planner.</summary>
 internal static class ObservationRunCommand
 {
-    private sealed class Clock : IClock
+    internal sealed class Clock : IClock
     {
         private readonly Stopwatch timer = Stopwatch.StartNew();
         public TimeSpan Elapsed => timer.Elapsed;
-        public ValueTask DelayAsync(TimeSpan duration, CancellationToken token) => new(Task.Delay(duration, token));
+        // An early timer wake must not finish a scripted wait before the condition clock reaches its boundary.
+        public ValueTask DelayAsync(TimeSpan duration, CancellationToken token)
+            => new(duration > TimeSpan.Zero && !token.IsCancellationRequested
+                ? FiniteOperation.DelayIndependentAsync(duration, token)
+                : Task.Delay(duration, token));
     }
     private sealed class ObserverAvailable : IPreparationPlannerCheck
     { public ValueTask<bool> CheckAsync(CancellationToken token) { token.ThrowIfCancellationRequested(); return ValueTask.FromResult(true); } }
