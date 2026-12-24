@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Gua.Playtest.Cli;
 using Xunit;
@@ -26,6 +27,11 @@ public abstract class AnalysisFixture : IDisposable
     }
 
     protected string Save(string name, JsonNode document) => Save(name, document.ToJsonString());
+
+    protected static JsonObject Reference(string path) => new()
+    {
+        ["path"] = Path.GetFileName(path), ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))
+    };
 
     protected static async Task<(int Exit, string Output, string Error)> Invoke(string[] args, CancellationToken token = default)
     {

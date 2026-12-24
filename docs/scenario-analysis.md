@@ -39,7 +39,7 @@ gua-playtest explain CatalogNotObserved
 - **読み取り** は source と ID と名前の組で照合します。world は空の ID です。UI・オブジェクトは完全一致の `selector.id.value` で照合し、親 ID と距離の基準 ID も確認します。ロールや正規表現、追加の絞り込みを含む検索の成立は `CatalogSelectorUnknown` です。標準フィールドは Core の型規則を使い、動的な型や getter の型の欠落は `CatalogTypeUnknown` にします。`type`、`elementType`、`enumType` は全部一致が必要です。列挙メンバーや実際の観測可否は実行時の確認事項です。
 - **Environment** が検証対象なら `permissions.reads` と `permissions.actionIds` を調べます。`--environment` で渡すだけなら照合先の指定に使います。Navigation には専用の実行条件があるため未確認とします。
 - **実引数** は `plannerDecision` の単一操作・Timed Segment と Replay Plan が固定参照する Gua Recording にあります。Goal には手順を書きません。Plan の初期条件、検証点、固定 Scenario も確認します。Core が拒否した文書やハッシュの異なる参照の解析は行いません。
-- **セマンティック操作** は ID、操作、引数型、保持可能なボタンか、axis1d や vector2 の各座標が許容範囲か、text の Unicode スカラー数が制限内かを調べます。既存の範囲と追加の上下限は両方有効です。長さの上限は最大 40 です。秘密参照は解決せず `CatalogSecretUnknown`、未対応の操作や汎用の追加引数は `CatalogUnsupported` になります。UI 操作は指定したノードの操作一覧と照合します。実行時の同意や権限を与えるものではありません。
+- **セマンティック操作** は ID、操作、引数型、axis1d や vector2 の各座標が許容範囲か、text の Unicode スカラー数が制限内かを調べます。ボタンの `set` と `release` は `holdable: true` が必要です。保持できないボタンには `press` を使います。既存の範囲と追加の上下限は両方有効です。長さの上限は最大 40 です。秘密参照は解決せず `CatalogSecretUnknown`、未対応の操作や汎用の追加引数は `CatalogUnsupported` になります。UI 操作は指定したノードの操作一覧と照合します。実行時の同意や権限を与えるものではありません。
 
 ### 診断と終了コード
 

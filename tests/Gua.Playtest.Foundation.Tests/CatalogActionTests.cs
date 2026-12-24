@@ -20,8 +20,10 @@ public sealed class CatalogActionTests : AnalysisFixture
     [Theory]
     [InlineData("guard", "set", "true", null)]
     [InlineData("guard", "set", "1", "CatalogArgumentType")]
+    [InlineData("guard", "release", null, null)]
     [InlineData("jump", "press", null, null)]
     [InlineData("jump", "set", "true", "CatalogOperationMismatch")]
+    [InlineData("jump", "release", null, "CatalogOperationMismatch")]
     [InlineData("speed", "press", null, "CatalogOperationMismatch")]
     [InlineData("speed", "set", "-1", null)]
     [InlineData("speed", "set", "0.8", null)]
@@ -50,6 +52,51 @@ public sealed class CatalogActionTests : AnalysisFixture
             Assert.StartsWith("/decision/action/", (string?)item["pointer"]);
             if (error == "CatalogIdMissing") Assert.Equal("speed", (string?)Assert.Single(item["suggestions"]!.AsArray()));
         }
+    }
+
+    [Theory]
+    [InlineData("json", false)]
+    [InlineData("yaml", false)]
+    [InlineData("json", true)]
+    [InlineData("yaml", true)]
+    public async Task OnlyHoldableButtonsCanBeReleasedInSegmentsAndRecordings(string extension, bool recording)
+    {
+        JsonNode document;
+        string pointer;
+        if (recording)
+        {
+            var steps = Save("r." + extension, """
+                {"schemaVersion":2,"steps":[
+                 {"action":"game_input","operation":"release_game_input_action","arguments":{"actionId":"guard"},
+                  "relativeMilliseconds":0,"preRevision":1,"postRevision":1,"sensitive":false},
+                 {"action":"game_input","operation":"release_game_input_action","arguments":{"actionId":"jump"},
+                  "relativeMilliseconds":1,"preRevision":1,"postRevision":1,"sensitive":false}]}
+                """);
+            document = JsonNode.Parse(Fixture("contracts/plan.json"))!;
+            document["scenario"] = Reference(Save("s.yaml", Fixture("authoring/shop.scenario.yaml")));
+            document["recording"] = Reference(steps);
+            document["checkpoints"] = new JsonArray();
+            pointer = "/steps/1/arguments/actionId";
+        }
+        else
+        {
+            document = Decision(new JsonObject());
+            document["decision"] = JsonNode.Parse("""
+                {"kind":"execute","mode":"timed","segment":{"schemaVersion":1,"durationMilliseconds":10,
+                 "maxLatenessMilliseconds":0,"executionTimeoutMilliseconds":50,"cleanupTimeoutMilliseconds":50,
+                 "inputs":[{"offsetMilliseconds":0,"kind":1,"operation":3,"target":"guard"},
+                           {"offsetMilliseconds":1,"kind":1,"operation":3,"target":"jump","semanticValueType":1}]}}
+                """);
+            pointer = "/decision/segment/inputs/1/target";
+        }
+        var path = Save("entry." + extension, document);
+        await Check(0, "Valid", ["validate", "--allow-root", Root, path]);
+        var report = await Catalog(path, Definitions(), "CatalogMismatch");
+        var error = Diagnostic(report, "CatalogOperationMismatch");
+        Assert.Equal(recording ? "entry/recording" : "entry", (string?)error["documentId"]);
+        Assert.Equal(pointer, (string?)error["pointer"]);
+        Assert.Equal(1, (int)report["coverage"]!["conflicts"]!);
+        Assert.Equal(recording ? 3 : 1, (int)report["coverage"]!["matched"]!);
     }
 
     [Theory]

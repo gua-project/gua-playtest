@@ -138,7 +138,7 @@ public sealed partial class CatalogAnalyzer
                 declared != (type switch { "button" => 1, "axis1d" => 2, "vector2" => 3, _ => 4 }))
                 Error("CatalogArgumentType", new(file, declared is null ? path : path + "/semanticValueType"));
             else if (operation == "press" && type != "button" ||
-                operation == "set" && type == "button" && !action.Holdable ||
+                operation != "press" && type == "button" && !action.Holdable ||
                 operation != "set" && (value is not null || sensitive))
                 Error("CatalogOperationMismatch", point);
             else if (sensitive) Unknown("CatalogSecretUnknown", point);

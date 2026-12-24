@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Gua.Playtest.Core.Contracts;
 using Xunit;
@@ -289,10 +288,5 @@ public sealed class CatalogAnalysisTests : AnalysisFixture
         step["value"] = "Backspace";
         step["modifiers"] = 1;
         await CheckStep(ui, "CatalogMatched", 0, controls);
-
-        static JsonObject Reference(string path) => new()
-        {
-            ["path"] = Path.GetFileName(path), ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))
-        };
     }
 }
