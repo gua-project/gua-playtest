@@ -8,7 +8,7 @@
 | `--provider gpt-live-1.2 --share-video player --live-key-source stdin` | その Run だけ、Player の映像と公開情報を共有します。判断ごとに 1 個の UI を選びます。 |
 | `--provider codex` | [既存の変換・検証経路](codex-protocol.md)を維持しています。App Server の起動と隔離は [#13](https://github.com/gua-project/gua-playtest/issues/13) の範囲で、現在の CLI は `CodexRuntimeUnavailable` で終了します。 |
 
-プロバイダーを省略できません。自動切替はありません。従来の `explore` はオフラインの入力検証のままです。`validate`、`replay`、`replay-run`、`report`、保存済み Run の閲覧には API キー、ブラウザ、Live 接続は不要です。Cloud Runner、pipeline、保存済みプロファイルや LAN 接続から Live を有効にする経路はありません。
+プロバイダーを省略できません。自動切替はありません。台本を指定しない `explore` はオフラインで入力を検証します。複数手の台本を外部モデルなしで実行するには [`explore --planner-script`](planner-exploration.md) を使います。`validate`、`replay`、`replay-run`、`report`、保存済み Run の閲覧には API キー、ブラウザ、Live 接続は不要です。Cloud Runner、pipeline、保存済みプロファイルや LAN 接続から Live を有効にする経路はありません。
 
 ## 試してみる
 

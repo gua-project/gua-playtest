@@ -69,6 +69,7 @@ if (!$BuildOnly) {
         if ($LASTEXITCODE) { throw 'Fixture integration failed.' }
         $results = ([xml](Get-Content -Raw -LiteralPath "$stage/engine.trx")).TestRun.Results.UnitTestResult
         foreach ($name in @('Purchase_replays_the_explored_goal_and_never_retries_a_lost_response',
+            'Planner_rechecks_the_purchase_and_never_resends_after_consumption',
             'Combined_input_meets_the_fixed_wall_and_tick_expectation_in_both_spaces',
             'Guarded_input_command_distinguishes_two_presses_from_an_attack_that_misses',
             'One_scenario_loads_a_shop_on_launch_and_authenticated_attach_without_taking_process_ownership',

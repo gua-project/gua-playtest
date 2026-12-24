@@ -23,7 +23,11 @@ public sealed record BridgeSessionIdentity(string SourceId, ulong SessionEpoch, 
     public ulong WorldRevision { get; init; }
 }
 public sealed record UiSnapshotIdentity(string SourceId, ulong SessionEpoch, string Profile, ulong Revision, ulong FrameSequence);
-public sealed record UiSnapshotReads(UiSnapshotIdentity Identity, IReadOnlyList<BridgeReadCollection> Collections);
+public sealed record UiSnapshotReads(UiSnapshotIdentity Identity, IReadOnlyList<BridgeReadCollection> Collections)
+{
+    // The source still supplies a real timestamp for an explicitly empty public scope.
+    public DateTimeOffset? CapturedAt { get; init; }
+}
 public sealed record PlayerFrame(byte[] Png, ulong FrameSequence);
 
 /// <summary>A connection and cursor owned by one Run. Construct a separate instance against
@@ -100,12 +104,17 @@ public sealed class BridgeObservations : IDisposable
     public UiSnapshotReads ReadUiSnapshot(IReadOnlyList<JsonObject> reads)
         => ReadUiSnapshot(reads, completeSearch: false);
 
-    private UiSnapshotReads ReadUiSnapshot(IReadOnlyList<JsonObject> reads, bool completeSearch)
+    public UiSnapshotReads ReadPlayerSnapshot(IReadOnlyList<JsonObject> reads)
+        => profile == GuaObservationProfile.Player
+            ? ReadUiSnapshot(reads, completeSearch: false, allowEmpty: true)
+            : throw new InvalidOperationException("PlayerProfileRequired");
+
+    private UiSnapshotReads ReadUiSnapshot(IReadOnlyList<JsonObject> reads, bool completeSearch, bool allowEmpty = false)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed || Volatile.Read(ref interrupted) != 0, this);
-            if (reads.Count == 0 || reads.Count > maxNodes || reads.Any(read =>
+            if (!allowEmpty && reads.Count == 0 || reads.Count > maxNodes || reads.Any(read =>
                 read["target"]?["source"]?.GetValue<string>() != "ui" || read["region"]?.GetValue<string>() != "standard"))
                 throw new ArgumentException("UiSnapshotReadRequired");
             var before = ParseTransport(ObservationCallDiagnostics.Call("observe-snapshot", context.GetObserveSnapshotJson)).GetProperty("document");
@@ -150,7 +159,7 @@ public sealed class BridgeObservations : IDisposable
                 collections.Add(entries.Count == 0 && !completeSearch ? Failure(ReadAvailability.Unavailable, "target-unavailable") :
                     new(capturedAt, ReadAvailability.Available, entries.AsReadOnly()));
             }
-            return new(identity, collections.AsReadOnly());
+            return new(identity, collections.AsReadOnly()) { CapturedAt = capturedAt };
         }
     }
 

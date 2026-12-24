@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "decisions": [
+    {
+      "kind": "observe",
+      "reads": [
+        {
+          "target": { "source": "ui", "selector": { "id": { "value": "purchase" } } },
+          "region": "standard", "field": "visible", "valueType": { "type": "bool" }
+        }
+      ]
+    },
+    {
+      "kind": "wait",
+      "condition": {
+        "kind": "assertion",
+        "read": {
+          "target": { "source": "ui", "selector": { "id": { "value": "purchase" } } },
+          "region": "standard", "field": "visible", "valueType": { "type": "bool" }
+        },
+        "quantifier": "one", "operator": "equals", "expected": { "type": "bool", "value": true }
+      },
+      "timeoutMilliseconds": 3000
+    },
+    {
+      "kind": "execute", "mode": "single",
+      "action": { "kind": "ui", "selector": { "id": { "value": "purchase" } }, "operation": "click" }
+    }
+  ]
+}

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.GuaIntegration;
 using Gua.Playtest.Cli;
 using Gua.Playtest.Runner.Execution;

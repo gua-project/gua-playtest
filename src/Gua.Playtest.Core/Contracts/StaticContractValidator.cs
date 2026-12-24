@@ -9,17 +9,28 @@ namespace Gua.Playtest.Core.Contracts;
 public sealed class ValidatedFile
 {
     private readonly byte[] bytes;
+    private readonly Lazy<SourceMap> locations;
     public string Path { get; }
+    public string DocumentId { get; }
     public string Sha256 { get; }
     public int ByteLength => bytes.Length;
     internal JsonObject Json { get; }
-    internal ValidatedFile(string path, byte[] contents, JsonObject json)
+    internal ValidatedFile(string path, byte[] contents, JsonObject json, string documentId)
     {
         Path = path; bytes = contents; Json = json;
+        DocumentId = documentId;
         Sha256 = Convert.ToHexStringLower(SHA256.HashData(contents));
+        locations = new(() =>
+        {
+            var map = new SourceMap();
+            ContractDecoder.Decode(bytes, System.IO.Path.GetExtension(Path), map);
+            return map;
+        });
     }
-    internal void SelectSource(DiagnosticCollector diagnostics, string id) =>
-        diagnostics.Begin(bytes, System.IO.Path.GetExtension(Path), id);
+    /// <summary>Resolve a JSON Pointer against the retained bytes, without reopening the file.</summary>
+    public SourceSpan? Locate(string pointer) => locations.Value.Root.Find(global::Json.Pointer.JsonPointer.Parse(pointer))?.Value;
+    internal void SelectSource(DiagnosticCollector diagnostics) =>
+        diagnostics.Begin(bytes, System.IO.Path.GetExtension(Path), DocumentId);
     public byte[] CopyBytes() => (byte[])bytes.Clone();
     public JsonObject CopyJson() => (JsonObject)Json.DeepClone();
 }
@@ -88,11 +99,21 @@ public sealed class StaticContractValidator
     public async ValueTask<(ValidationResult Result, ValidationDiagnostics Details)> DiagnoseFileAsync(
         string file, CancellationToken cancellationToken = default)
     {
+        var (result, details, _) = await DiagnoseWithFilesAsync(file, cancellationToken);
+        return (result, details);
+    }
+
+    /// <summary>Returns the admitted files only on success. Consumers must analyze
+    /// this same snapshot, including the exact bytes of all fixed references.</summary>
+    public async ValueTask<(ValidationResult Result, ValidationDiagnostics Details, StaticValidationReport? Report)>
+        DiagnoseWithFilesAsync(string file, CancellationToken cancellationToken = default)
+    {
         var diagnostics = new DiagnosticCollector();
         ValidationResult result;
+        StaticValidationReport? report = null;
         try
         {
-            var report = await ValidateFileAsync(file, new Inputs(cancellationToken, diagnostics));
+            report = await ValidateFileAsync(file, new Inputs(cancellationToken, diagnostics));
             result = ContractValidatorAdapter.ToResult(report);
         }
         catch (Exception error) when (error is InvalidDataException or FormatException)
@@ -107,7 +128,7 @@ public sealed class StaticContractValidator
         // its authoritative code and pointer.
         if (result.Status != ValidationStatus.Interrupted && result.Pointer is null && diagnostics.FirstError is { } first)
             result = new(ValidationStatus.Invalid, first.Code) { Pointer = first.Pointer };
-        return (result, diagnostics.Complete(result));
+        return (result, diagnostics.Complete(result), result.Status == ValidationStatus.Valid ? report : null);
     }
 
     private async ValueTask<StaticValidationReport> ValidateFileAsync(string file, Inputs inputs)
@@ -180,9 +201,8 @@ public sealed class StaticContractValidator
         var extension = System.IO.Path.GetExtension(path);
         inputs.Diagnostics?.Begin(bytes, extension, documentId);
         var json = ContractDecoder.Decode(bytes, extension);
-        var result = new ValidatedFile(path, bytes, json);
+        var result = new ValidatedFile(path, bytes, json, documentId);
         files.Add(path, result);
-        inputs.Diagnostics?.Register(result);
         return result;
     }
 
@@ -193,7 +213,7 @@ public sealed class StaticContractValidator
         diagnostics?.Focus(owner, reference["path"]);
         var path = ResolveFile(reference["path"]!.GetValue<string>(), System.IO.Path.GetDirectoryName(owner.Path)!);
         if (path.Equals(owner.Path, StringComparison.Ordinal)) throw new ContractException("ReferenceCycle");
-        var id = diagnostics is null ? "" : diagnostics.DocumentId(owner) + DiagnosticCollector.Pointer(reference);
+        var id = owner.DocumentId + DiagnosticCollector.Pointer(reference);
         var value = await ReadAsync(path, inputs, id);
         if (value.Sha256 != reference["sha256"]!.GetValue<string>())
         {

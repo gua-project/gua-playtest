@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Gua.Playtest.Core.Contracts;
 
 namespace Gua.Playtest.Runner.Artifacts;
 
@@ -163,38 +164,48 @@ public sealed class PersistenceRedactor
     /// <summary>Host-only bounded JSON projection for a foreign writer. Sensitive fields
     /// become null before its buffers/queues/hashes, without changing the original document.</summary>
     public JsonElement RedactDocument(JsonElement document, ArtifactLimits limits)
+        => RedactDocument(document, limits.MaxFileBytes, limits.MaxItems, limits.MaxStringChars, 32);
+
+    // Only for the digest of a contract already bounded by the JSON decoder.
+    // Re-encoding one input byte as a JSON Unicode escape can require six bytes.
+    // The stored summary and every writer still use the Environment ceilings.
+    internal JsonElement RedactPlannerInput(JsonElement document)
+        => RedactDocument(document, 6 * PlannerExchange.MaxBytes, PlannerExchange.MaxNodes,
+            PlannerExchange.MaxBytes, PlannerExchange.MaxDepth);
+
+    private JsonElement RedactDocument(JsonElement document, int maxBytes, int maxItems, int maxChars, int maxDepth)
     {
-        if (System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(document).Length > limits.MaxFileBytes)
+        if (System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(document).Length > maxBytes)
             throw new ArtifactLimitException();
         var count = 0;
         var safe = Visit(document, 0);
-        using var encoding = new BoundedProjection(limits.MaxFileBytes);
+        using var encoding = new BoundedProjection(maxBytes);
         JsonSerializer.Serialize(encoding, safe);
         using var encoded = JsonDocument.Parse(encoding.Bytes);
         var result = encoded.RootElement.Clone();
         return result;
         JsonNode? Visit(JsonElement value, int depth)
         {
-            if (depth > 32 || ++count > limits.MaxItems) throw new ArtifactLimitException();
+            if (depth > maxDepth || ++count > maxItems) throw new ArtifactLimitException();
             switch (value.ValueKind)
             {
                 case JsonValueKind.Object:
                     if ((value.TryGetProperty("sensitive", out var marked) && marked.ValueKind == JsonValueKind.True) ||
                         (value.TryGetProperty("mask", out var mask) && mask.ValueKind == JsonValueKind.True))
                     {
-                        if (depth == 32 || ++count > limits.MaxItems || "redacted".Length > limits.MaxStringChars)
+                        if (depth == maxDepth || ++count > maxItems || "redacted".Length > maxChars)
                             throw new ArtifactLimitException();
                         return new JsonObject { ["redacted"] = Sensitive("redacted") ? null : JsonValue.Create(true) };
                     }
                     var output = new JsonObject();
                     foreach (var property in value.EnumerateObject())
                     {
-                        if (property.Name.Length > limits.MaxStringChars) throw new ArtifactLimitException();
+                        if (property.Name.Length > maxChars) throw new ArtifactLimitException();
                         var name = Redact(property.Name);
                         if (output.ContainsKey(name)) throw new InvalidDataException("RedactionNameCollision");
                         if (Sensitive(property.Name))
                         {
-                            if (depth == 32 || ++count > limits.MaxItems) throw new ArtifactLimitException();
+                            if (depth == maxDepth || ++count > maxItems) throw new ArtifactLimitException();
                             output[name] = null;
                         }
                         else output[name] = Visit(property.Value, depth + 1);
@@ -206,7 +217,7 @@ public sealed class PersistenceRedactor
                     return array;
                 case JsonValueKind.String:
                     var text = value.GetString()!;
-                    if (text.Length > limits.MaxStringChars) throw new ArtifactLimitException();
+                    if (text.Length > maxChars) throw new ArtifactLimitException();
                     return JsonValue.Create(Redact(text));
                 case JsonValueKind.True: case JsonValueKind.False: case JsonValueKind.Number: case JsonValueKind.Null:
                     var raw = System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(value);

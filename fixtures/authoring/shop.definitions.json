@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "buildId": "sample-shop",
+  "profile": "player",
+  "scope": "build",
+  "completeness": "complete",
+  "source": "public-definitions",
+  "declaredStates": [
+    { "source": "world", "runtimeId": "", "name": "purchaseCount", "type": "integer", "elementType": null, "enumType": null },
+    { "source": "world", "runtimeId": "", "name": "balance", "type": "integer", "elementType": null, "enumType": null },
+    { "source": "object", "runtimeId": "shop", "name": "items", "type": "list", "elementType": "string", "enumType": null }
+  ],
+  "declaredUi": [
+    { "id": "purchase", "actions": ["click", "focus"] },
+    { "id": "cancel", "actions": ["click"] }
+  ],
+  "objectIds": ["shop"],
+  "declaredActions": [
+    { "id": "guard", "argumentType": "button", "range": null, "holdable": true, "risk": "safe", "requiresConfirmation": false },
+    { "id": "move", "argumentType": "vector2", "range": { "minimum": -1, "maximum": 1 }, "holdable": false,
+      "x": { "minimum": -0.5, "maximum": null }, "y": { "minimum": null, "maximum": 0.75 }, "risk": "safe", "requiresConfirmation": false }
+  ]
+}

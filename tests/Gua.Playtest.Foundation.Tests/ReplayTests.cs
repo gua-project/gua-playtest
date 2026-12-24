@@ -1803,6 +1803,24 @@ public sealed class ReplayTests
         Assert.True(host.Releases > 0); Assert.Equal(1, host.Ends);
     }
     [Fact]
+    public async Task TimedAcknowledgementWithoutGuardPreservesReplayContractFailure()
+    {
+        using var files = new Fixture(gameInput: true);
+        var clock = new MonotonicClock();
+        var host = new SimulationHost { OmitBoundaryAt = 0 };
+        var playback = new GuaTimedReplay(host, (_, _) => ReplayCheck.Approved,
+            new(1000, 100, 100, GuaSegmentClock.Simulation, false, false));
+        var result = await Run(await files.Load(), new(clock), playback, clock);
+        await host.Ended.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(RunReason.InvalidContract, result.Run.Primary.Cause.Reason);
+        Assert.Equal(1, result.Progress.DispatchedSteps);
+        Assert.Equal(0, result.Progress.CompletedSteps);
+        Assert.False(result.Progress.PlanCompleted);
+        Assert.Equal(1, host.Sends);
+        Assert.Equal(0, host.OrdinaryReceipts);
+        Assert.True(host.Releases > 0);
+    }
+    [Fact]
     public async Task SimulationGuardUsesSerializedOwnerWithoutNestedQueueDeadlock()
     {
         using var files = new Fixture(gameInput: true); var replay = await files.Load();
@@ -1963,7 +1981,7 @@ public sealed class ReplayTests
         Assert.Equal(exit, result.Run.ExitCode); Assert.Equal(0, result.Progress.DispatchedSteps);
         if (mode is "sync" or "async" or "typed" or "clock") Assert.Contains(result.Run.Exceptions, e => e.Type == typeof(IOException).FullName);
     }
-    private sealed class SimulationHost : IGuaTimedSegmentHost
+    internal sealed class SimulationHost : IGuaTimedSegmentHost
     {
         public Exception? CapabilityFault { get; set; }
         public Action? OnPlaybackCapability { get; set; }
@@ -1986,11 +2004,17 @@ public sealed class ReplayTests
         public string? SimulationScope => "controlled-fixture";
         public double SimulationMilliseconds { get; set; }
         public Action? BeforeSend { get; set; }
+        public int? OmitBoundaryAt { get; init; }
         public string? ExecutionFailureCode => null;
         public bool IsNeutral => true;
         public int Begins, Sends, Ends, Releases, OrdinaryReceipts, CleanupReceipts;
         public void Begin(GuaTimedSegment segment) { Begins++; }
-        public ulong Send(GuaTimedInput input, JsonElement? value, Action boundary) { BeforeSend?.Invoke(); boundary(); Sends++; OnSend?.Invoke(); return (ulong)Sends; }
+        public ulong Send(GuaTimedInput input, JsonElement? value, Action boundary)
+        {
+            BeforeSend?.Invoke();
+            if (Sends != OmitBoundaryAt) boundary();
+            Sends++; OnSend?.Invoke(); return (ulong)Sends;
+        }
         public GuaTimedCompletion? Poll(ulong id)
         {
             if (id == 100) { CleanupReceipts++; return new(true); }

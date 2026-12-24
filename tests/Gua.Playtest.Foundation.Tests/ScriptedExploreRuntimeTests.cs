@@ -23,6 +23,7 @@ public sealed class ScriptedExploreRuntimeTests
     [InlineData("roundtrip", 0, 1)]
     [InlineData("condition-roundtrip", 0, 1)]
     [InlineData("objective-only", 5, 1)]
+    [InlineData("objective-no-click", 5, 0)]
     [InlineData("failure-at-start", 1, 0)]
     [InlineData("private-failure", 2, 0)]
     [InlineData("ui-click-host-already", 0, 0)]
@@ -55,16 +56,17 @@ public sealed class ScriptedExploreRuntimeTests
         scenario["constraints"]!["maxDurationMilliseconds"] = 3000;
         if (mode == "zero") scenario["constraints"]!["maxActions"] = 0;
         environment["profile"] = mode == "debug" ? "Debug" : "Player";
+        var clickTarget = mode == "objective-no-click" ? "unavailable-button" : "start";
         environment["permissions"]!["reads"] = new JsonArray(read.DeepClone());
         if (mode != "missing-public-permission")
-            foreach (var approved in PlayerUiExplore.PublicReads("start")) environment["permissions"]!["reads"]!.AsArray().Add(approved);
+            foreach (var approved in PlayerUiExplore.PublicReads(clickTarget)) environment["permissions"]!["reads"]!.AsArray().Add(approved);
         environment["permissions"]!["actionIds"] = new JsonArray("click");
         environment["limits"]!["maxDurationMilliseconds"] = 3000;
         environment["limits"]!["prepareTimeoutMilliseconds"] = 5000;
         environment["limits"]!["cleanupTimeoutMilliseconds"] = 3000;
         environment["limits"]!["waitTimeoutMilliseconds"] = 1000;
         environment["limits"]!["maxDecisions"] = 4;
-        var nativeProgress = expectedClicks == 1;
+        var nativeProgress = expectedClicks == 1 || mode == "objective-no-click";
         if (nativeProgress)
         {
             // Native composition checks real clicks and independent Goal outcomes,
@@ -105,7 +107,12 @@ public sealed class ScriptedExploreRuntimeTests
                 ["condition"] = optional, ["exposeToPlanner"] = true, ["useForStagnation"] = true
             });
         }
-        if (mode == "objective-only") scenario["goal"]!.AsObject().Remove("success");
+        if (mode is "objective-only" or "objective-no-click") scenario["goal"]!.AsObject().Remove("success");
+        if (mode == "objective-no-click")
+        {
+            environment["limits"]!["maxDecisions"] = 6;
+            environment["limits"]!["recoveryDecisionLimit"] = 3;
+        }
         if (mode == "condition-roundtrip")
         {
             var checkedNow = scenario["goal"]!["success"]!.DeepClone();
@@ -142,7 +149,7 @@ public sealed class ScriptedExploreRuntimeTests
         using var hostTiming = Gua.Playtest.TestSupport.ReplayTimingJournal.Create(pid);
         string[] args = [mode == "click-cancel-before-start" ? "click-run" : "scripted-explore-run", "--json", "--allow-root", Repository, "--allow-root", Path.GetDirectoryName(executable)!,
             "--scenario", Path.Combine(root,"scenario.json"), "--environment", Path.Combine(root,"environment.json"), "--executable", executable,
-            "--executable-sha256", hash, "--working-directory", Repository, "--output-root", root, "--target-id", "start",
+            "--executable-sha256", hash, "--working-directory", Repository, "--output-root", root, "--target-id", clickTarget,
             "--argument", probe, "--argument", mode == "metadata-gap" ? "ui-click-host" : "scripted-" +
                 (mode == "cancel-consumed" ? "ui-click-host-no-result" : mode.StartsWith("ui-click-", StringComparison.Ordinal) ? mode : "ui-click-host"), "--argument", pid];
         using var output = new StringWriter(); // Outer harness includes preparation, Running, cleanup and persistence.
@@ -179,6 +186,15 @@ public sealed class ScriptedExploreRuntimeTests
         {
             Assert.Equal("Unverified", result.RootElement.GetProperty("status").GetString());
             Assert.Equal("ExplorationFinished", result.RootElement.GetProperty("code").GetString());
+            Assert.Equal(2, details.GetProperty("plannerRequests").GetInt32());
+        }
+        if (mode == "objective-no-click")
+        {
+            Assert.Equal("Unverified", result.RootElement.GetProperty("status").GetString());
+            Assert.Equal("RecoveryExhausted", result.RootElement.GetProperty("code").GetString());
+            Assert.Equal("Budget", details.GetProperty("origin").GetString());
+            Assert.Equal(5, details.GetProperty("plannerRequests").GetInt32());
+            Assert.Equal(0, details.GetProperty("recordedActions").GetInt32());
         }
         if (mode == "failure-at-start") Assert.Equal("FailureCondition", result.RootElement.GetProperty("code").GetString());
         if (mode is "ui-click-host-no-result" or "cancel-consumed")

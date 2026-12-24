@@ -168,6 +168,8 @@ if (args is ["replay-plan-host", var replayMode, var dispatchLog])
     }
 }
 bool refreshUiFixture = args is ["scripted-ui-click-host-refresh", _];
+bool exploreInputs = args is ["scripted-explore-inputs", _];
+if (exploreInputs) args[0] = "ui-click-host";
 if (refreshUiFixture) args[0] = "scripted-ui-click-host-no-result";
 bool scriptedUiFixture = args.Length == 2 && args[0].StartsWith("scripted-ui-click-host", StringComparison.Ordinal);
 if (scriptedUiFixture) args[0] = args[0][9..];
@@ -177,6 +179,12 @@ if (args is [var clickMode, var clickPid] && clickMode is "ui-click-host" or "ui
 {
     using var replayTiming = Gua.Playtest.TestSupport.ReplayTimingJournal.OpenHost(clickPid); File.WriteAllText(clickPid, Environment.ProcessId.ToString()); File.WriteAllText(clickPid + ".clicks", "0");
     using var host = new GuaRuntime();
+    if (exploreInputs)
+    {
+        var capabilities = GuaGameInputCapabilities.Semantic | GuaGameInputCapabilities.Keyboard;
+        host.EnableGameInput(capabilities, () => { }, capabilities);
+        host.PublishGameInputActions("explore", [new("move", "Move", GuaGameInputValueType.Button)]);
+    }
     if (scriptedUiFixture)
     {
         host.EnableGameInput(GuaGameInputCapabilities.Semantic, () => { }, GuaGameInputCapabilities.Semantic);
@@ -208,7 +216,7 @@ if (args is [var clickMode, var clickPid] && clickMode is "ui-click-host" or "ui
             host.BeginFrame("play"); host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10), Checked: true)); host.EndFrame();
             File.WriteAllText(clickPid + ".goal", "published-after-completion"); goalAt = null;
         }
-        if (semanticFixture && host.TryConsumeGameInput(out var input))
+        if ((semanticFixture || exploreInputs) && host.TryConsumeGameInput(out var input))
         {
             File.WriteAllText(clickPid + ".clicks", (++count).ToString());
             host.CompleteGameInput(input, true);

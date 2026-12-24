@@ -37,6 +37,8 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
     private bool setupStarted;
     internal PreparedCondition? ReplayInitial { get; init; }
     internal IReadOnlyList<MilestoneDefinition> ScenarioCheckpoints { get; init; } = [];
+    internal PrivateProgressReads? ProgressReads { get; init; }
+    internal ProgressObservation? LatestProgress { get; private set; }
     internal ConditionObservationUnit? InitialUnit { get; private set; }
     private (string Source, ulong Epoch)? boundSession;
     internal static void RequireSameSequenceHost((string Source, ulong Epoch) expected, string source, ulong epoch)
@@ -262,7 +264,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
     // Cache only immutable request bindings, never observations or cursor evidence.
     // Replay can switch Plan conditions between captures, including at step zero.
     private sealed record Layout(PreparedCondition? Setup, PreparedCondition? Plan, List<JsonObject> Requests,
-        int[] Slots, bool UiOnly);
+        int[] Slots, int JudgementReads, int[] ProgressSlots, bool UiOnly);
     private Layout? layout;
     private Layout BindReads(PreparedCondition? setup, PreparedCondition? plan)
     {
@@ -282,7 +284,15 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         }
         Add(success); Add(failure); Add(setup); Add(plan, reuse: true);
         foreach (var point in ScenarioCheckpoints) Add(point.Condition, reuse: true);
-        return layout = new(setup, plan, requests, slots.ToArray(), requests.All(RuntimeConditionReads.UiPoint));
+        var judgementReads = requests.Count;
+        var progressSlots = new List<int>();
+        foreach (var read in ProgressReads?.Reads ?? [])
+        {
+            var slot = requests.FindIndex(existing => JsonNode.DeepEquals(existing, read));
+            if (slot < 0) { slot = requests.Count; requests.Add(read); }
+            progressSlots.Add(slot);
+        }
+        return layout = new(setup, plan, requests, slots.ToArray(), judgementReads, progressSlots.ToArray(), requests.All(RuntimeConditionReads.UiPoint));
     }
 
     private ReplayObservation Capture(PreparedCondition? checkpoint, bool includePrecondition = false)
@@ -290,7 +300,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         var setup = includePrecondition ? precondition : null;
         // One cursor poll and one timestamp cover all active trees. A separate
         // Checkpoint read could consume a Goal change or delay the next send.
-        var (_, _, requests, slots, oneTree) = BindReads(setup, checkpoint);
+        var (_, _, requests, slots, judgementReads, progressSlots, oneTree) = BindReads(setup, checkpoint);
         var identity = Identify(out var before);
         if (includePrecondition && identity.HasOutstandingRequests)
             throw new PreparationException(PreparationStage.Identity, PreparationCode.OutstandingRequests);
@@ -321,7 +331,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             if (collection.Reads.Any(r => r.Identity is { } i && (i.SourceId != before.SourceId ||
                 i.SessionEpoch != before.SessionEpoch || i.Profile != before.Profile)))
                 throw new InvalidOperationException("ObservationIdentityChanged");
-            traceIds[i] = recordCapture(collection, identity);
+            if (i < judgementReads) traceIds[i] = recordCapture(collection, identity);
         }
         int index = 0;
         var projected = ScenarioCheckpoints.Count == 0 ? null : new Dictionary<(int, string), ConditionLeafObservation>();
@@ -379,6 +389,8 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             }
             run = run with { Checkpoints = new(points, capturedAt) };
         }
+        LatestProgress = ProgressReads?.Project(capturedAt, i =>
+            Project(collections[progressSlots[i]], $"progress-{i}", null));
         return new(run, plan);
     }
     internal static bool SameBoundary(BridgeSessionIdentity before, BridgeSessionIdentity end, JsonObject read) =>

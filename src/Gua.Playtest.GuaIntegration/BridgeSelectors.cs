@@ -1,7 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Globalization;
-using System.Numerics;
 using Gua.Core;
 using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.Core.Contracts;
@@ -65,39 +63,12 @@ internal static class BridgeSelectors
         {
             var e = JsonSerializer.SerializeToElement(v);
             scalar = e.ValueKind switch { JsonValueKind.String => e.GetString(), JsonValueKind.True => true,
-                JsonValueKind.False => false, JsonValueKind.Number => Number(e), _ => null };
+                JsonValueKind.False => false, JsonValueKind.Number => ConditionStructure.ReadSelectorStateNumber(e), _ => null };
         }
         return new(Text(s, "id"), Match(s, "id"), Text(s, "kind"), Match(s, "kind"), Text(s, "label"), Match(s, "label"),
             Text(s, "tag"), Match(s, "tag"), s["scope"]?["parentId"]?.GetValue<string>(), s["scope"]?["directChild"]?.GetValue<bool>() ?? false,
             Bool(s, "visibleToPlayer"), Bool(s, "active"), s["state"] is null ? null : new(s["state"]!["key"]!.GetValue<string>(), scalar))
         { Near = s["near"] is null ? null : new(s["near"]!["relativeToObjectId"]!.GetValue<string>(), JsonSerializer.SerializeToElement(s["near"]!["maxDistance"]!).GetDouble()),
             Limit = limit };
-    }
-    private static object Number(JsonElement number)
-    {
-        string token = number.GetRawText();
-        double floating = number.GetDouble();
-        if (!double.IsFinite(floating))
-            throw new InvalidOperationException("World selector number cannot be represented exactly.");
-        int exponentAt = token.IndexOfAny(['e', 'E']);
-        string mantissa = exponentAt < 0 ? token : token[..exponentAt];
-        int dot = mantissa.IndexOf('.');
-        string digits = mantissa.Replace(".", "", StringComparison.Ordinal);
-        bool negative = digits.StartsWith('-');
-        digits = digits.TrimStart('-').TrimStart('0');
-        if (digits.Length == 0) return 0L;
-        if (exponentAt >= 0 && !int.TryParse(token[(exponentAt + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
-            throw new InvalidOperationException("World selector exponent is out of range.");
-        long scale = (exponentAt < 0 ? 0 : int.Parse(token[(exponentAt + 1)..], CultureInfo.InvariantCulture)) - (dot < 0 ? 0L : mantissa.Length - dot - 1);
-        int trimmedLength = digits.TrimEnd('0').Length;
-        scale += digits.Length - trimmedLength; digits = digits[..trimmedLength];
-        if (scale < 0) return floating;
-        if (scale > 309) throw new InvalidOperationException("World selector integer is out of range.");
-        var integer = BigInteger.Parse((negative ? "-" : "") + digits, CultureInfo.InvariantCulture) * BigInteger.Pow(10, (int)scale);
-        if (integer >= long.MinValue && integer <= long.MaxValue) return (long)integer;
-        if (integer >= 0 && integer <= ulong.MaxValue) return (ulong)integer;
-        if (new BigInteger(floating) != integer)
-            throw new InvalidOperationException("World selector number cannot be represented exactly.");
-        return floating;
     }
 }

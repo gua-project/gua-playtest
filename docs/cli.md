@@ -9,6 +9,7 @@
 | [`init`](authoring.md#init) | なし | 購入例、ローカルスキーマと一括検証の設定を生成します。 |
 | [`inspect`](authoring.md#inspect) | `--network-profile` で明示した起動済みゲームを読み取る。保存済みカタログは接続不要 | `--json` の `details` に Player 向けの公開情報が入ります。 |
 | [`validate`](authoring.md) | なし | 文書やスキーマを検証します。終了 0 は検証の成功です。`--json --diagnostics` で位置と候補を取得できます。 |
+| [`validate --catalog` と `lint`](scenario-analysis.md) | なし | 公開定義との照合、矛盾や重複の警告を別々に実行します。`lint --fix` のみ明示した Scenario を修正します。 |
 | [`explain`](authoring.md) | なし | 診断コードの意味と例を表示します。 |
 | [`schema export`](authoring.md) | なし | 補完用のスキーマ・設定・例を指定したローカルディレクトリに書き出します。 |
 | `doctor --native` | なし | インストール済みの Gua SDK のネイティブ配布物を検査します。 |
@@ -19,7 +20,8 @@
 | `device add` / `device update` / `deploy-ios` / `runtime-network` | [端末登録と LAN 接続](#開発用-runtime-の-lan-観測) | 登録には認証済みゲームのビルド照合が必要です。 |
 | `dashboard` | なし | 保存済み Run の一覧をローカルで表示します。 |
 | `plan create` / `plan accept` | なし | Plan 候補を作り、保存された試行の証拠に基づいて明示採用します。 |
-| `explore` / 接続先指定のない `replay` | なし。入力の検証と上限の解決まで | 有効な入力でも終了 2 の `ProductionRuntimeUnavailable` を返します。 |
+| 台本指定のない `explore` / 接続先指定のない `replay` | なし。入力の検証と上限の解決まで | 有効な入力でも終了 2 の `ProductionRuntimeUnavailable` を返します。 |
+| [`explore --planner-script`](planner-exploration.md) | Windows の Player を起動し、JSON の提案を1件ずつ検証して実行 | 観測・待機・UI クリック・ボタンと物理キーの単発入力・有限回復。操作許可と公開範囲は実行者が指定します。 |
 | [`observe-run`](observation-runtime.md) | Windows でゲームを起動・接続し、観測のみ | 実行ファイルと接続先の所有権を確かめ、Scenario を評価します。 |
 | [`click-run`](single-ui-runtime.md) | Windows で明示した UI を最大１回クリック | 開始時に Goal が成立していればクリックを省きます。クリックした場合は操作の完了と Goal の成立を別々に確かめます。 |
 | [`input-run`](gua-bridge.md#input-run) | ゲームが公開したボタンまたは物理キーを順に押す | Scenario と Environment の許可を照合し、ホストの応答と Goal を別々に記録します。 |
@@ -39,6 +41,8 @@ inspect --catalog <catalog.json>
 validate [--diagnostics] --allow-root <existing-directory> --project <playtest.json>
 validate [--diagnostics] --allow-root <existing-directory> <json-or-yaml-file>
 validate [--diagnostics] --gua-schema <packaged-schema-name> <json-file>
+validate [--diagnostics] --allow-root <root> --catalog <catalog.json> (--build-id <id> | --environment <file>) (<file> | --project <playtest.json>)
+lint --allow-root <root> [--environment <file>] [--suppress <rule>]... [--fail-on-warning] [--fix] <scenario>
 explain <diagnostic-code>
 schema export --output <local-directory>
 doctor --native

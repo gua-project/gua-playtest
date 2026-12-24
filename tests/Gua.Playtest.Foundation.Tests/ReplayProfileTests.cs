@@ -42,7 +42,7 @@ public sealed class ReplayProfileTests
         {
             // Read the actual host document without supplying an expected profile.
             // The assertion must detect an omitted Player setting, not just compare dictionaries.
-            var actual = await ReadInitialProfileAsync(() =>
+            var actual = await WaitForProfileAsync(() =>
             {
                 Assert.False(child.HasExited, "Native profile probe exited before connection");
                 using var context = new GuaWebSocketContext($"ws://127.0.0.1:{port}", TimeSpan.FromSeconds(1));
@@ -59,7 +59,7 @@ public sealed class ReplayProfileTests
         }
     }
 
-    private static async Task<string> ReadInitialProfileAsync(Func<string> read, CancellationToken deadline)
+    private static async Task<string> WaitForProfileAsync(Func<string> read, CancellationToken deadline)
     {
         while (true)
         {
@@ -82,11 +82,11 @@ public sealed class ReplayProfileTests
     }
 
     [Fact]
-    public async Task A_probe_connection_timeout_does_not_cancel_the_remaining_startup_budget()
+    public async Task Readiness_can_outlive_an_individual_connection_timeout()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var attempts = 0;
-        var profile = await ReadInitialProfileAsync(() => ++attempts == 1
+        var profile = await WaitForProfileAsync(() => ++attempts == 1
             ? throw new TaskCanceledException()
             : """{"document":{"profile":"debug"}}""", deadline.Token);
         Assert.Equal(2, attempts);
@@ -97,7 +97,7 @@ public sealed class ReplayProfileTests
     public async Task A_malformed_probe_profile_is_not_retried()
     {
         var attempts = 0;
-        await Assert.ThrowsAsync<JsonException>(() => ReadInitialProfileAsync(() => ++attempts == 1
+        await Assert.ThrowsAsync<JsonException>(() => WaitForProfileAsync(() => ++attempts == 1
             ? """{"document":{"profile":null}}"""
             : """{"document":{"profile":"player"}}""", CancellationToken.None));
         Assert.Equal(1, attempts);
@@ -106,11 +106,11 @@ public sealed class ReplayProfileTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task An_expired_probe_deadline_rejects_both_timeout_and_late_success(bool returnsSnapshot)
+    public async Task Expired_readiness_never_adopts_a_late_profile_or_restarts(bool returnsSnapshot)
     {
         using var deadline = new CancellationTokenSource();
         var attempts = 0;
-        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReadInitialProfileAsync(() =>
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WaitForProfileAsync(() =>
         {
             attempts++;
             deadline.Cancel();

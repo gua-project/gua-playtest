@@ -93,6 +93,8 @@ public static class CliApplication
             help += "\ngua-playtest schema export --output <local-directory>";
             help += "\ngua-playtest init [--output <local-directory>] [--editor] [--ai]";
             help += "\ngua-playtest validate [--diagnostics] --allow-root <existing-directory> --project <playtest.json>";
+            help += "\ngua-playtest validate --allow-root <root> --catalog <catalog.json> (--build-id <id> | --environment <file>) (<file> | --project <playtest.json>)";
+            help += "\ngua-playtest lint --allow-root <root> [--environment <file>] [--suppress <rule>]... [--fail-on-warning] [--fix] <scenario> (read-only preview by default)";
             help += "\ngua-playtest inspect --network-profile <local-json> --export <new-catalog.json> (Player, read-only)";
             help += "\ngua-playtest inspect --catalog <catalog.json> (offline)";
             help += "\ngua-playtest runtime-network store-key|observe --profile <local-json>";
@@ -112,6 +114,7 @@ public static class CliApplication
             help += "\nApproved fixture load on action commands requires --setup-click <fixture-id>=<ui-id> for launch or --attach-setup-click <fixture-id>=<ui-id> for authenticated attach.";
             help += "\ngua-playtest fixed-click-run (Windows Player launch options) --target-id <id> ... (ordered guarded clicks; see docs/guild-herb.md)";
             help += "\ngua-playtest scripted-explore-run (explicit Windows launch options) --target-id <ui-id> (Player-only scripted Planner/Explore; see docs/scripted-explore-runtime.md)";
+            help += "\ngua-playtest explore --planner-script <json> [--explore-policy <json>] [--target-id <id>] [--allow-button <id>] [--allow-key <key>] (explicit Windows launch options, see docs/planner-exploration.md)";
             help += "\ngua-playtest explore-run --provider scripted|gpt-live-1.2 (explicit Windows launch options) --target-id <ui-id> (Live requires --share-video player --live-key-source stdin; see docs/live-planner.md)";
             help += "\ngua-playtest plan create --managed-root <private-root> --allow-root <root> --scenario <file> (--from-run <directory> | --recording <file>) --timing <conditionSynchronized|recorded>";
             help += "\ngua-playtest plan accept --managed-root <private-root> --plan <managed-plan.json> --trial <id> --approve --approve-expectations";
@@ -120,7 +123,7 @@ public static class CliApplication
             await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "HelpShown", help }) : help);
             return 0;
         }
-        if (args.FirstOrDefault() is "validate" or "explain")
+        if (args.FirstOrDefault() is "validate" or "explain" or "lint")
             return await ValidationCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "inspect")
             return await InspectCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
@@ -159,7 +162,8 @@ public static class CliApplication
             return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics, sequence: true, attemptRunId: attemptRunId);
         if (args.FirstOrDefault() == "click-run")
             return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, singleClick: true, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics, attemptRunId: attemptRunId);
-        if (args.FirstOrDefault() == "scripted-explore-run")
+        if (args.FirstOrDefault() == "scripted-explore-run" ||
+            args.FirstOrDefault() == "explore" && args.Where((_, i) => i % 2 == 1).Contains(ScriptedExploreOptions.ScriptOption, StringComparer.Ordinal))
             return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, scriptedExplore: true, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics, attemptRunId: attemptRunId);
         if (args.FirstOrDefault() == "explore-run" && admission is null && attemptRunId is null)
             return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, scriptedExplore: true);

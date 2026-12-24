@@ -44,6 +44,13 @@ try {
     if ($LASTEXITCODE -ne 0 -or $project.details.results.Count -ne 2) { throw 'Native-free project validation failed' }
     $catalog = & dotnet $dll inspect --json --catalog (Join-Path $root 'fixtures/authoring/shop.catalog.json') | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $catalog.details.observedStates[0].name -ne 'purchaseCount') { throw 'Offline catalog failed' }
+    $samples = Join-Path $root 'fixtures/authoring'
+    $shop = Join-Path $samples 'shop.scenario.yaml'
+    $analysis = & dotnet $dll validate --json --allow-root $samples --catalog (Join-Path $samples 'shop.catalog.json') --build-id sample-shop $shop | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $analysis.code -ne 'CatalogMatched' -or $analysis.details.coverage.completeness -ne 'partial' -or
+        $analysis.details.coverage.matched -ne 2) { throw 'Native-free catalog analysis failed' }
+    $lint = & dotnet $dll lint --json --allow-root $samples --fail-on-warning $shop | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $lint.code -ne 'LintClean' -or $lint.details.count -ne 0) { throw 'Native-free lint failed' }
     $lines = & dotnet $dll doctor --json --native
     if ($LASTEXITCODE -ne 2 -or (($lines -join "`n") | ConvertFrom-Json).code -ne 'native-package-unavailable-or-incompatible') { throw 'Missing-native control did not fail' }
 } finally { Set-Location $previous }
@@ -53,7 +60,7 @@ try {
     guaVersion = '1.4.1'
     nativeFilesRemoved = $native.Count
     authoring = @{ export=$manifest.code; diagnosticVersion=$report.details.version; errors=$report.details.diagnostics.Count
-        init=$init.code; project=$project.code; catalog=$catalog.code }
+        init=$init.code; project=$project.code; catalog=$catalog.code; analysis=$analysis.code; lint=$lint.code }
     tests = $checks
     scope = 'Actual published CLI with Gua native payload removed; static forms/paths only. No host, engine, Planner or Goal scoring.'
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $stage 'evidence.json') -Encoding utf8NoBOM

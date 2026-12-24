@@ -30,7 +30,7 @@ internal static class RuntimeConditionReads
         read["valueType"]?["elementType"]?.GetValue<string>() is "bool" or "integer" or "number" or "string";
 
     internal static bool Permitted(ScenarioDocument scenario, EnvironmentDocument environment, RuntimeReadLane lane,
-        ReplayPlanDocument? plan = null)
+        ReplayPlanDocument? plan = null, IReadOnlyList<JsonObject>? progressReads = null)
     {
         bool sequence = lane == RuntimeReadLane.FixedClicks;
         bool scripted = lane == RuntimeReadLane.ScriptedExplore;
@@ -75,6 +75,11 @@ internal static class RuntimeConditionReads
         if (scenario.Goal.Failure is { } failure && !Bind(failure, false)) return false;
         foreach (var point in scenario.Checkpoints ?? [])
             if (!Bind(point.Condition, false, checkpoint: true)) return false;
+        foreach (var read in progressReads ?? [])
+        {
+            if (!scripted || !environment.Permissions.Reads.Any(allowed => JsonNode.DeepEquals(allowed, read))) return false;
+            if (!checkpointReads.Any(existing => JsonNode.DeepEquals(existing, read))) checkpointReads.Add(read);
+        }
         var runningLeaves = reads.Count;
         if (scenario.Setup is { } initial && !Bind(initial, true) ||
             plan?.Initial is { } start && !Bind(start, false)) return false;

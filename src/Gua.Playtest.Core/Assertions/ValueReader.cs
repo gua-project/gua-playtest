@@ -5,9 +5,11 @@ using Gua.Playtest.Core.Contracts;
 
 namespace Gua.Playtest.Core.Assertions;
 
-internal sealed record ValueTypeIdentity(string Kind, string ElementKind, string EnumType)
+public sealed record ValueTypeIdentity(string Kind, string ElementKind, string EnumType)
 {
     public bool IsCollection => Kind is "list" or "set";
+    /// <summary>For an operator already admitted by the condition schema.</summary>
+    public bool SupportsOperator(string operation) => ContractSemantics.SupportsOperator(operation, Kind);
     public static ValueTypeIdentity Read(JsonNode node) => new(ContractSemantics.Text(node, "type"), ContractSemantics.Text(node, "elementType"), ContractSemantics.Text(node, "enumType"));
 }
 

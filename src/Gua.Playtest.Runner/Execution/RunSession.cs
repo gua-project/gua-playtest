@@ -615,9 +615,10 @@ public sealed class RunSession
             if (State != ExecutionState.Running || executorClosing || callerCancellation.IsCancellationRequested || AbandonedEvaluation || operations.Any(x => x.IsOpen) ||
                 IsConfirmingWork || HasQueuedTerminalEvidence || now >= RunningOrigin!.Value + Limits.MaxDuration || Budget.Closed ||
                 (!finalPlannerPermit && ActionsClosingWithoutProbe)) return null;
+            var actionTimeout = segment.ExecutionTimeout is { } proposed ? Min(proposed, Limits.ActionTimeout) : Limits.ActionTimeout;
             if (segment.Duration > TimeSpan.Zero)
             {
-                var deadline = Min(now + Min(window, Limits.ActionTimeout), RunningOrigin.Value + Limits.MaxDuration);
+                var deadline = Min(now + Min(window, actionTimeout), RunningOrigin.Value + Limits.MaxDuration);
                 if (deadline - now <= segment.Duration)
                 {
                     if (finalPlannerPermit) return null;
@@ -627,7 +628,7 @@ public sealed class RunSession
             var reservation = count == 0 ? null : Budget.Reserve(count);
             if (count > 0 && reservation is null) return null;
             var operation = new ApprovedOperation(this, Min(now + window + (elapsedWait ?? TimeSpan.Zero), RunningOrigin.Value + Limits.MaxDuration), reservation,
-                count > 0 ? Min(now + Limits.ActionTimeout, RunningOrigin.Value + Limits.MaxDuration) : null,
+                count > 0 ? Min(now + actionTimeout, RunningOrigin.Value + Limits.MaxDuration) : null,
                 waitCompletesAt: waitCompletesAt, observationWindow: elapsedWait.HasValue ? window : null, requiresSettlement: requiresSettlement,
                 segment: segment) { DiagnosticClock = (beforeClock, afterClock, now.Ticks) };
             operations.Add(operation);

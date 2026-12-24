@@ -21,6 +21,7 @@
     <EmbeddedResource Include="../../fixtures/authoring/playtest.code-workspace;../../fixtures/authoring/typo.scenario.json;../../fixtures/authoring/typo.scenario.yaml"
                       LogicalName="Authoring.%(Filename)%(Extension)" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <ProjectReference Include="../Gua.Playtest.Analysis/Gua.Playtest.Analysis.csproj" />
     <ProjectReference Include="../Gua.Playtest.Runner/Gua.Playtest.Runner.csproj" />
     <ProjectReference Include="../Gua.Playtest.GuaIntegration/Gua.Playtest.GuaIntegration.csproj" />
     <ProjectReference Include="../Gua.Playtest.Planners.Codex/Gua.Playtest.Planners.Codex.csproj" />

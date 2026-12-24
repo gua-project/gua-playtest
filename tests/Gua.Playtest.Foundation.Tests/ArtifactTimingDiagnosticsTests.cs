@@ -144,6 +144,52 @@ public sealed partial class RunTests
         finally { pending.TrySetResult(true); await finishing.WaitAsync(TimeSpan.FromSeconds(1)); }
     }
 
+    [Theory]
+    [InlineData(RunReason.ActionsExhausted, "primary.encode.returned", 592)]
+    [InlineData(RunReason.FailureCondition, "primary.flush.start", 500)]
+    public async Task LatePrimarySavePreservesFailureAndRelease(RunReason reason, string phase, int elapsedMs)
+    {
+        // Reproduce the two observed Windows save delays with a controlled clock.
+        // The original 3 s budget is shared by the snapshot and seven more stages.
+        var clock = new Clock();
+        var limits = Limits();
+        var run = Running(clock, limits: new(limits.MaxDuration, limits.PreparationTimeout, TimeSpan.FromSeconds(3),
+            limits.PlannerTimeout, limits.WaitTimeout, limits.ActionTimeout, limits.MaxActions, limits.MaxDecisions,
+            limits.RecoveryDecisions, limits.MaxEvidenceItems));
+        var origin = reason == RunReason.ActionsExhausted ? RunOrigin.Budget : RunOrigin.Condition;
+        run.Evaluate(candidates: [new(reason, RunPhase.Execution, origin)]);
+        var cleanup = new OwnedCleanup();
+        var completed = 0;
+        foreach (var stage in new[] { CleanupStage.Diagnostics, CleanupStage.InputRelease, CleanupStage.InputRelease,
+            CleanupStage.ResourceRelease, CleanupStage.OwnershipRelease, CleanupStage.OwnershipRelease, CleanupStage.OwnershipRelease })
+            cleanup.Register(stage, _ => { completed++; return ValueTask.FromResult(true); });
+
+        var directory = Path.Combine(AppContext.BaseDirectory, "primary-share-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = RunArtifactStore.Create(directory, new(1024 * 1024, 8 * 1024 * 1024, 1000, 65536), new([], []));
+            using var save = new ArtifactTimingDiagnosticsTests.Events(store, controlledPhase: name =>
+            {
+                if (name == phase) clock.At(elapsedMs);
+            });
+            using var stages = new ArtifactTimingDiagnosticsTests.Events(run);
+            var outcome = await cleanup.CompleteAsync(run, clock, confirmPrimary: (snapshot, token) =>
+                ValueTask.FromResult(store.ConfirmPrimary(snapshot, [], [], token).Saved));
+            var first = Assert.Single(stages.Snapshot(), e => e.Phase == "cleanup.stage.start" && e.Detail == (int)CleanupStage.PrimarySnapshot);
+            Assert.Equal(first.Remaining!.Value / 8, first.Budget);
+            Assert.InRange(first.Budget!.Value, 1, TimeSpan.FromMilliseconds(375).Ticks);
+            Assert.Equal(TimeSpan.FromMilliseconds(elapsedMs), clock.Elapsed);
+            Assert.Equal(1, Assert.Single(save.Snapshot(), e => e.Phase == "primary.saved").Detail);
+            Assert.Equal(new[] { PostProcessingReason.CleanupTimeout, PostProcessingReason.PrimarySnapshotFailed },
+                outcome.PostProcessing.Select(x => x.Reason));
+            Assert.False(outcome.PostProcessingComplete);
+            Assert.Equal(reason, outcome.Primary.Cause.Reason);
+            Assert.Equal(1, outcome.ExitCode);
+            Assert.Equal(7, completed);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
     // Controlled delay/clock injection, not the historical natural I/O failure.
     [Theory]
     [InlineData(true)]

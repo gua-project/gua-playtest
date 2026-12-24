@@ -21,6 +21,8 @@ public sealed class LiveCliTests
     [InlineData("--provider scripted --share-video player", "RuntimeArgumentsInvalid")]
     [InlineData("--provider scripted --live-key-source stdin", "RuntimeArgumentsInvalid")]
     [InlineData("--provider scripted --provider gpt-live-1.2", "RuntimeArgumentsInvalid")]
+    [InlineData("--provider gpt-live-1.2 --share-video player --live-key-source stdin --planner-script script.json", "RuntimeArgumentsInvalid")]
+    [InlineData("--provider gpt-live-1.2 --share-video player --live-key-source stdin --allow-button move", "RuntimeArgumentsInvalid")]
     [InlineData("--provider gpt-live-1.2 --live-key-source stdin", "LiveConsentRequired")]
     [InlineData("--provider gpt-live-1.2 --share-video player", "LiveConsentRequired")]
     [InlineData("--provider gpt-live-1.2 --share-video desktop --live-key-source stdin", "LiveConsentRequired")]
@@ -35,6 +37,15 @@ public sealed class LiveCliTests
             .. options.Split(' ', StringSplitOptions.RemoveEmptyEntries)], stdout, stderr));
         Assert.Equal(reason, JsonElement.Parse(stdout.ToString()).Text("code"));
         Assert.DoesNotContain(Dummy, stdout.ToString() + stderr);
+    }
+
+    [Fact]
+    public void Scripted_turns_cannot_opt_into_a_live_provider()
+    {
+        var error = Assert.Throws<InvalidDataException>(() => ObservationRunCommand.Parse(
+            ["explore", "--planner-script", "script.json", "--provider", LivePlanner.Model,
+                "--share-video", "player", "--live-key-source", "stdin"], true, false, scriptedTurns: true));
+        Assert.Equal("RuntimeArgumentsInvalid", error.Message);
     }
 
     [Fact]

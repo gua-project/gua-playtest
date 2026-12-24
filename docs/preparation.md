@@ -39,7 +39,7 @@ the owner's token normalization; unrelated provider cancellation remains a failu
 
 右辺の `load` はゲームが公開済みのロード用 UI ID です。ゲーム側でシーン、セーブ、チェックポイントを選んでロードするボタンを用意します。実行者はそのボタンが対象の fixture を読み込むことを確認してから、1つの対応だけを許可します。ファイル名や任意コマンドの実行機能はありません。既存ゲームへのロードはゲーム状態を変更します。起動用の引数を流用すると実行前に拒否されます。接続手順は [LAN プロファイル](cli.md#起動済みゲームの-scenario-と-replay) を参照してください。
 
-- `click-run`、`input-run`、`replay-run` で起動と認証付き接続を選べます。`fixed-click-run`、`scripted-explore-run` は起動時のみです。`observe-run` は現在の状態の検査専用です。
+- `click-run`、`input-run`、`replay-run` で起動と認証付き接続を選べます。`fixed-click-run`、`scripted-explore-run`、[`explore --planner-script`](planner-exploration.md) は起動時のみです。`observe-run` は現在の状態の検査専用です。
 - 名前付き fixture は `Scenario.setup`、正の操作上限、Environment と Scenario での `click` 許可を必要とします。プレイの `--target-id` にロード用 ID を重ねられません。対応の不足や取り違えは `RuntimeFixtureNotApproved` です。
 - 準備中に通常の Gua 操作で最大1回ロードします。準備の残り時間と `waitTimeoutMilliseconds` の短い方が上限です。応答が不明でも再送しません。ロード用の接続を閉じ、同じ source で build と epoch を再確認してから購読を開始します。確認済みのロード以外で epoch が変わると古い Run の判定・操作には使えません。
 - ロード要求は `details.setupClick` に、応答は Trace の `runner.setup-click` に残ります。受付応答が返る前に期限や中断を迎えた場合も、`runner.action-unconfirmed` に送信試行と確認できた段階が残ります。未取得の要求 ID は空のままです。

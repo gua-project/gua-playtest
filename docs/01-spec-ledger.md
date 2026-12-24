@@ -904,7 +904,7 @@ plan createは候補のみ。allow-candidateは候補試験を許すだけ。pla
 
 ### PACK-001 C#単一実装
 
-C#/.NET 10でCore/Runner/GuaIntegration/Planners.Codex/Cliを構成し、ゲーム外で実行する。TypeScript版RunnerとC#版Runnerの二系統は作らない。
+C#/.NET 10 で Core / Analysis / Runner / GuaIntegration / Planners.Codex / Planners.Live / Cli を構成し、ゲーム外で実行する。TypeScript版RunnerとC#版Runnerの二系統は作らない。
 
 **主担当案:** `P-02`　**協力:** `P-16`
 
@@ -913,6 +913,8 @@ C#/.NET 10でCore/Runner/GuaIntegration/Planners.Codex/Cliを構成し、ゲー�
 ### PACK-002 依存境界
 
 Coreは純粋な契約・意味規則、Runnerは抽象窓口、具体連携はmodule、CLIは組立/表示。Gua実装/schemaは公開packageを利用し、別実装へコピーしない。
+
+#107、#109 の [Analysis](scenario-analysis.md) は Core のみを参照する。CLI が明示した公開カタログと静的検証済みの文書を照合する。完全な公開定義の欠落と観測範囲外を区別する。任意の lint は必須検証、実行時の許可、採点に影響しない。配布 CLI からオフラインで両機能を検証する。
 
 **主担当案:** `P-02`　**協力:** `G-06` / `P-07`
 

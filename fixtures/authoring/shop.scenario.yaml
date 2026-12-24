@@ -1,0 +1,22 @@
+kind: scenario
+schemaVersion: 1
+scenarioId: shop.purchase
+definitionVersion: v1
+name: 購入テスト
+goal:
+  objective: ショップで商品を一つ購入する。
+  success:
+    kind: assertion
+    read:
+      target: {source: world}
+      region: property
+      name: purchaseCount
+      valueType: {type: integer}
+    quantifier: one
+    operator: equals
+    expected: {type: integer, value: 1}
+constraints:
+  maxDurationMilliseconds: 30000
+  maxActions: 50
+  # ゲームが公開する操作だけを許可する。
+  allowedActionIds: [click]

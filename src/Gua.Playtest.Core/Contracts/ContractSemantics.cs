@@ -180,7 +180,7 @@ internal static class ContractSemantics
         if (actual is null && declared is not ("bool" or "integer" or "number" or "string")) throw new ContractException("TypeMismatch");
     }
 
-    private static bool SupportsOperator(string op, string kind)
+    internal static bool SupportsOperator(string op, string kind)
     {
         if (op == "approximatelyEquals") return kind == "number";
         if (op is "greaterThan" or "greaterThanOrEqual" or "lessThan" or "lessThanOrEqual")
