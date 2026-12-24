@@ -36,11 +36,7 @@ if ($facts[0].kind -cne 'start' -or $facts[0].first -notin 0,1 -or $manual.Count
     @($d.live.turns.decisionRequestId | Sort-Object -Unique).Count -ne 3) {
     throw 'Missing, repeated or manually triggered actions.'
 }
-# One local preflight frame, then the three frames used for decisions.
-if ($views.Count -ne 4 -or $views[1].sha256 -cnotmatch '^[0-9A-F]{64}$' -or
-    $views[1].sha256 -cne $views[2].sha256 -or $views[2].sha256 -ceq $views[3].sha256) {
-    throw 'Expected identical pixels for decisions one and two, followed by a board change.'
-}
+& "$PSScriptRoot/Assert-Frames.ps1" -Views $views
 $first = @('left','right')[$facts[0].first]
 for ($i = 0; $i -lt 3; $i++) {
     $turn = $d.live.turns[$i]

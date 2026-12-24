@@ -232,8 +232,7 @@ internal sealed class PlayerUiExplore : IExploreObservationFeed, IPlannerAuthori
                 if (Live is null) return createRecording(click).Start(before, timeout, token);
                 return click.Click(target, () =>
                 {
-                    before();
-                    if (!Live.BeginDispatch(dispatch.ClickProposal.DecisionRequestId))
+                    if (!Live.BeginDispatch(dispatch.ClickProposal.DecisionRequestId, before))
                         throw new RunFailureException(new(RunReason.PlannerConnectionFailure, RunPhase.Execution, RunOrigin.Planner));
                 }, token);
             }

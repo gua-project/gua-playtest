@@ -22,7 +22,7 @@ namespace Gua.Playtest.Foundation.Tests;
 public sealed partial class LivePlannerTests
 {
     private const string Pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-    private sealed class Board : IClock, IRunObservationFeed
+    private sealed class Board(int goal = 2) : IClock, IRunObservationFeed
     {
         private readonly Stopwatch time = Stopwatch.StartNew();
         public volatile bool Expired, Changed;
@@ -32,7 +32,7 @@ public sealed partial class LivePlannerTests
         public TimeSpan Elapsed => time.Elapsed + (Expired ? TimeSpan.FromSeconds(10) : TimeSpan.Zero);
         public ValueTask DelayAsync(TimeSpan delay, CancellationToken token) => new(Task.Delay(delay, token));
         public ValueTask<RunObservation> CaptureAsync(CancellationToken token) =>
-            ValueTask.FromResult(new RunObservation(Elapsed, RunTests.Unit(Clicks.Count == 2 ? "true" : "false"), new([])));
+            ValueTask.FromResult(new RunObservation(Elapsed, RunTests.Unit(Clicks.Count == goal ? "true" : "false"), new([])));
         public ValueTask WaitForChangeAsync(CancellationToken token) => new(Task.Delay(50, token));
         public void Draw(GuaRuntime host)
         {
@@ -86,11 +86,12 @@ public sealed partial class LivePlannerTests
     [InlineData("expired")]
     [InlineData("disconnect")]
     [InlineData("wrong-id")]
+    [InlineData("loss-at-commit")]
     public async Task Native_player_admits_only_live_current_proposals_and_machine_goal(string mode)
     {
         var peer = new Peer();
         var planner = new LivePlanner(peer);
-        var board = new Board();
+        var board = new Board(mode == "loss-at-commit" ? 1 : 2);
         using var host = new GuaRuntime();
         var endpoint = new Uri(StartPlayer(host, board));
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -101,6 +102,10 @@ public sealed partial class LivePlannerTests
             8, 3, 1, 100000, 1024, 1024, 100000);
         var run = new RunSession(new(TimeSpan.FromSeconds(20), Bound, Bound, TimeSpan.FromSeconds(7), Bound,
             TimeSpan.FromSeconds(1), max, max, 1, 100), board, board, RunTests.Condition());
+        // Inject a disconnect exactly as the committed action becomes visible.
+        // Before commit we can still refuse for free. Afterwards no provider
+        // may veto an input already charged to the Runner as attempted.
+        if (mode == "loss-at-commit") peer.IsLost = () => run.Budget.Snapshot.Actions != 0;
         var connection = new GuaObservationConnection(endpoint, "fixture", "Player", board, null, null,
             100, 65536, Bound, () => { }, (_, _) => { });
         var confirmed = new ConcurrentQueue<string>();
@@ -152,6 +157,13 @@ public sealed partial class LivePlannerTests
             Assert.True(await planner.BeginClose().WaitAsync(Bound));
             Assert.True(board.Frames >= max + 1);
             Assert.Equal(max, run.Budget.Snapshot.Decisions);
+            if (mode == "loss-at-commit")
+            {
+                Assert.Equal(run.Budget.Snapshot.Actions, board.Clicks.Count);
+                Assert.Equal(["left"], board.Clicks);
+                Assert.Single(confirmed);
+                return;
+            }
             Assert.Equal(mode == "two" ? 2 : 0, run.Budget.Snapshot.Actions);
             Assert.Equal(mode == "two", run.GoalVerified);
             if (mode == "two")

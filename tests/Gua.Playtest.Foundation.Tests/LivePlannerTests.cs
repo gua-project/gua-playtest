@@ -25,7 +25,9 @@ public sealed partial class LivePlannerTests
         public readonly CancellationTokenSource Lost = new();
         public CancellationToken Disconnected => Lost.Token;
         public string Stage => "Test";
-        public bool Connected { get; private set; }
+        private bool connected;
+        public Func<bool>? IsLost;
+        public bool Connected => connected && IsLost?.Invoke() != true;
         public int Opens, Shows, Releases;
         public bool FailedClose, FailedRelease, StalledVideo, WrongUpdate;
         public JsonElement Configuration;
@@ -36,7 +38,7 @@ public sealed partial class LivePlannerTests
             token.ThrowIfCancellationRequested();
             Configuration = JsonSerializer.SerializeToElement(session);
             Opens++;
-            Connected = true;
+            connected = true;
             return Task.CompletedTask;
         }
         public Task<MediaSample> ShowAsync(byte[] png, CancellationToken token)
@@ -74,18 +76,24 @@ public sealed partial class LivePlannerTests
         public Task<bool> ReleaseAsync(bool closed)
         {
             Closed = closed;
-            Connected = false;
+            connected = false;
             Releases++;
             Sequence.Enqueue("release");
             Released.TrySetResult();
             return Task.FromResult(!FailedRelease);
         }
         public void Push(object item) => incoming.Writer.TryWrite(JsonSerializer.SerializeToElement(item));
-        public void Drop() { Connected = false; incoming.Writer.TryComplete(new IOException("Private failure data")); }
+        public void Drop() { connected = false; incoming.Writer.TryComplete(new IOException("Private failure data")); }
         public async Task RequestedAsync() => await requests.Reader.ReadAsync().AsTask().WaitAsync(Bound);
         public void Event(object data, string owner = "delegation") =>
             Push(new { type = "response.event", delegation_id = owner, @event = data });
-        public void Created(int n = 1) => Event(new { type = "response.created", response = new { id = $"response-{n}" } });
+        public void Created(int n = 1, string owner = "delegation", bool? announce = null, string? announcedResponse = null)
+        {
+            if (announce ?? n == 1)
+                Push(new { type = "session.delegation.created", delegation = new
+                    { id = owner, target = "responses", response_id = announcedResponse ?? $"response-{n}" } });
+            Event(new { type = "response.created", response = new { id = $"response-{n}" } }, owner);
+        }
         public static string Arguments(int n) => JsonSerializer.Serialize(new
         {
             runId = Input().RunId, decisionRequestId = Input(n).DecisionRequestId,
@@ -97,7 +105,7 @@ public sealed partial class LivePlannerTests
             type = "response.output_item.done",
             item = new { type = "function_call", name, status, call_id = callId ?? $"call-{n}", arguments = args ?? Arguments(n) }
         }, owner);
-        public void Completed(int n = 1, string status = "completed", object[]? output = null) => Event(new
+        public void Completed(int n = 1, string status = "completed", object[]? output = null, string owner = "delegation") => Event(new
         {
             type = "response.completed",
             response = new
@@ -105,7 +113,7 @@ public sealed partial class LivePlannerTests
                 id = $"response-{n}", status, output = output ?? [],
                 usage = new { input_tokens = 200, input_tokens_details = new { cached_tokens = 100 }, output_tokens = 30 }
             }
-        });
+        }, owner);
         public void Propose(int n = 1) { Created(n); Call(n); Completed(n); }
         public JsonElement[] Items(string kind) => Sent.Where(e => e.Text("type") == "response.item.create")
             .Select(e => e.GetProperty("item")).Where(e => e.Text("type") == kind).ToArray();
@@ -126,12 +134,12 @@ public sealed partial class LivePlannerTests
             Assert.Equal(n - 1, peer.Results.Length);
             Assert.False(planner.MayDispatch(request.DecisionRequestId));
             peer.Push(new { type = "session.usage.updated", usage = new { seconds = 9 } });
-            if (n == 1) peer.Push(new { type = "session.delegation.created", delegation = new { id = "delegation", target = "responses" } });
-            peer.Created(n);
+            var owner = n == 3 ? "delegation-next" : "delegation";
+            peer.Created(n, owner, announce: n != 2);
             peer.Event(new { type = "response.function_call_arguments.delta", delta = "untrusted" });
-            peer.Call(n);
+            peer.Call(n, owner: owner);
             Assert.False(deciding.IsCompleted);
-            peer.Completed(n);
+            peer.Completed(n, owner: owner);
             var reply = await deciding.WaitAsync(Bound);
             Assert.Equal(LiveStatus.Completed, reply.Status);
             var parsed = PlannerExchange.Validate(reply.Decision!, "plannerDecision");
@@ -142,9 +150,11 @@ public sealed partial class LivePlannerTests
             Assert.Equal(request.BasedOnObservationId, proposal.BasedOnObservationId);
             Assert.Equal(n == 3 ? "right" : "left", proposal.Decision["action"]!["selector"]!["id"]!["value"]!.GetValue<string>());
             Assert.True(planner.MayDispatch(request.DecisionRequestId));
-            Assert.False(planner.BeginDispatch("different"));
-            Assert.True(planner.BeginDispatch(request.DecisionRequestId));
-            Assert.False(planner.BeginDispatch(request.DecisionRequestId));
+            var authorizations = 0;
+            Assert.False(planner.BeginDispatch("different", () => authorizations++));
+            Assert.True(planner.BeginDispatch(request.DecisionRequestId, () => authorizations++));
+            Assert.False(planner.BeginDispatch(request.DecisionRequestId, () => authorizations++));
+            Assert.Equal(1, authorizations);
             planner.RecordResult(request.DecisionRequestId, n == 3 ? LiveResult.Failed : LiveResult.Succeeded);
             planner.RecordResult(request.DecisionRequestId, LiveResult.Failed);
             Assert.False(planner.MayDispatch(request.DecisionRequestId));
@@ -190,6 +200,35 @@ public sealed partial class LivePlannerTests
             Assert.Equal("input_image", content[1].Text("type"));
         }
         Assert.Equal(LiveStatus.Cancelled, (await planner.DecideAsync(Input(), Image, default)).Status);
+    }
+
+    [Theory]
+    [InlineData("missing-first")]
+    [InlineData("switched")]
+    [InlineData("response-mismatch")]
+    public async Task A_response_cannot_bind_itself_to_an_unannounced_delegation(string mode)
+    {
+        var peer = new Peer();
+        var planner = new LivePlanner(peer);
+        var n = mode == "missing-first" ? 1 : 2;
+        if (n == 2)
+        {
+            var first = planner.DecideAsync(Input(), Image, default);
+            await peer.RequestedAsync();
+            peer.Propose();
+            Assert.Equal(LiveStatus.Completed, (await first.WaitAsync(Bound)).Status);
+            Assert.True(planner.BeginDispatch("request-1", () => { }));
+            planner.RecordResult("request-1", LiveResult.Succeeded);
+        }
+        var turn = planner.DecideAsync(Input(n), Image, default);
+        await peer.RequestedAsync();
+        peer.Created(n, "unexpected", mode == "response-mismatch", "other-response");
+        peer.Call(n, owner: "unexpected");
+        peer.Completed(n, owner: "unexpected");
+        Assert.Equal(LiveStatus.OutputInvalid, (await turn.WaitAsync(Bound)).Status);
+        Assert.False(planner.MayDispatch(Input(n).DecisionRequestId));
+        Assert.True(await planner.BeginClose().WaitAsync(Bound));
+        Assert.Equal(n - 1, peer.Results.Length);
     }
 
     [Theory]
@@ -247,7 +286,7 @@ public sealed partial class LivePlannerTests
         if (kind == "mismatched-run") Assert.Equal("RunMismatch", planner.Summary.Failure);
         if (kind == "outside-targets") Assert.Equal("TargetDenied", planner.Summary.Failure);
         Assert.Null(rejected.Decision);
-        Assert.False(planner.BeginDispatch(Input().DecisionRequestId));
+        Assert.False(planner.BeginDispatch(Input().DecisionRequestId, () => throw new InvalidOperationException()));
         Assert.True(await planner.BeginClose().WaitAsync(Bound));
         Assert.True(peer.Closed);
         Assert.Empty(peer.Results);
@@ -284,7 +323,7 @@ public sealed partial class LivePlannerTests
         Assert.Null(reply.Decision);
         peer.Propose();
         Assert.True(await planner.BeginClose().WaitAsync(Bound));
-        Assert.False(planner.BeginDispatch("request-1"));
+        Assert.False(planner.BeginDispatch("request-1", () => throw new InvalidOperationException()));
         Assert.NotEqual(LiveStatus.Completed, (await planner.DecideAsync(Input(2), Image, default)).Status);
         Assert.Equal(1, peer.Opens);
         Assert.Equal(1, peer.Releases);
@@ -310,7 +349,7 @@ public sealed partial class LivePlannerTests
         else if (reason == "spontaneous") peer.Created(2);
         else peer.Lost.Cancel();
         await peer.Released.Task.WaitAsync(Bound);
-        Assert.False(planner.BeginDispatch("request-1"));
+        Assert.False(planner.BeginDispatch("request-1", () => throw new InvalidOperationException()));
         Assert.Equal(["NotSent"], peer.Results);
         Assert.Equal(1, peer.Shows);
     }
@@ -331,7 +370,7 @@ public sealed partial class LivePlannerTests
         await peer.RequestedAsync();
         peer.Propose();
         Assert.Equal(LiveStatus.Completed, (await first.WaitAsync(Bound)).Status);
-        Assert.True(planner.BeginDispatch("request-1"));
+        Assert.True(planner.BeginDispatch("request-1", () => { }));
         if (cause != "unconfirmed") planner.RecordResult("request-1", LiveResult.Succeeded);
         var second = planner.DecideAsync(cause switch
         {
@@ -342,13 +381,13 @@ public sealed partial class LivePlannerTests
         if (cause is "duplicate-response" or "duplicate-call" or "old-decision")
         {
             await peer.RequestedAsync();
-            peer.Created(cause == "duplicate-response" ? 1 : 2);
+            peer.Created(cause == "duplicate-response" ? 1 : 2, announce: false);
             peer.Call(2, cause == "old-decision" ? Peer.Arguments(1) : null, callId: cause == "duplicate-call" ? "call-1" : "call-2");
             peer.Completed(2);
         }
         Assert.Equal(LiveStatus.OutputInvalid, (await second.WaitAsync(Bound)).Status);
         if (cause == "wrong-update") Assert.Single(peer.Sequence, entry => entry == "response.create");
-        Assert.False(planner.BeginDispatch("request-2"));
+        Assert.False(planner.BeginDispatch("request-2", () => throw new InvalidOperationException()));
         Assert.True(await planner.BeginClose().WaitAsync(Bound));
         Assert.Equal(cause == "unconfirmed" ? "Unconfirmed" : "Succeeded", Assert.Single(peer.Results));
     }

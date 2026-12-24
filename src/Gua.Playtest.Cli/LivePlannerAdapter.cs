@@ -95,7 +95,7 @@ internal sealed class LivePlannerAdapter(LivePlanner planner, string[] targets, 
     }
 
     internal bool MayDispatch(string requestId) => planner.MayDispatch(requestId);
-    internal bool BeginDispatch(string requestId) => planner.BeginDispatch(requestId);
+    internal bool BeginDispatch(string requestId, Action authorize) => planner.BeginDispatch(requestId, authorize);
 
     internal void Record(string requestId, GuardedUiReceipt receipt)
     {

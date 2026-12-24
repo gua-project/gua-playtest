@@ -28,7 +28,7 @@ public sealed class LivePlanner
     private Task<bool>? closing;
     private Task? reader;
     private CancellationTokenRegistration mediaLoss;
-    private string? run, failure;
+    private string? run, failure, activeDelegation;
     private LiveStatus? failed;
     private Turn? current;
     private (string Id, TaskCompletionSource Ready)? updating;
@@ -42,7 +42,7 @@ public sealed class LivePlanner
     {
         public readonly LiveInput Input = request;
         public readonly TaskCompletionSource<byte[]> Proposal = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public string? DelegationId, ResponseId;
+        public string? DelegationId, AnnouncedResponseId, ResponseId;
         public JsonElement? Call;
     }
 
@@ -66,11 +66,15 @@ public sealed class LivePlanner
             pending?.RequestId == decisionRequestId && pending.Result == LiveResult.NotSent;
     }
 
-    public bool BeginDispatch(string decisionRequestId)
+    /// <summary>Serialize revocation with the Runner's final synchronous
+    /// authorization. No provider check may intervene after it consumes budget.
+    /// The callback never performs the actual transport operation.</summary>
+    public bool BeginDispatch(string decisionRequestId, Action authorize)
     {
         lock (gate)
         {
             if (!MayDispatch(decisionRequestId)) return false;
+            authorize();
             pending = pending! with { Result = LiveResult.Unconfirmed };
             return true;
         }
@@ -235,7 +239,9 @@ public sealed class LivePlanner
                 var delegation = envelope.GetProperty("delegation");
                 if (current is null || current.DelegationId is not null || delegation.Text("target") != "responses")
                     throw new InvalidDataException();
-                current.DelegationId = delegation.Id("id");
+                current.DelegationId = activeDelegation = delegation.Id("id");
+                if (delegation.TryGetProperty("response_id", out var announced) && announced.ValueKind != JsonValueKind.Null)
+                    current.AnnouncedResponseId = delegation.Id("response_id");
                 break;
             case "response.event": ReceiveBackend(envelope); break;
         }
@@ -249,7 +255,9 @@ public sealed class LivePlanner
             or "response.incomplete" or "response.failed" or "response.error")) return;
         var turn = current ?? throw new InvalidDataException();
         var delegation = envelope.Id("delegation_id");
-        turn.DelegationId ??= delegation;
+        // A continuation can keep the last announced delegation. A new
+        // response envelope cannot assign itself a different owner.
+        turn.DelegationId ??= activeDelegation;
         if (turn.DelegationId != delegation) throw new InvalidDataException();
         if (type == "response.output_item.done")
         {
@@ -266,7 +274,8 @@ public sealed class LivePlanner
         var id = response.Id("id");
         if (type == "response.created")
         {
-            if (turn.ResponseId is not null || !responseIds.Add(id)) throw new InvalidDataException();
+            if (turn.ResponseId is not null || turn.AnnouncedResponseId is { } expected && expected != id ||
+                !responseIds.Add(id)) throw new InvalidDataException();
             turn.ResponseId = id; return;
         }
         if (id != turn.ResponseId) throw new InvalidDataException();
