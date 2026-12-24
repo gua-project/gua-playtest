@@ -187,14 +187,18 @@ public sealed class ReplayDriver
             outcome.Primary.Status == ResultStatus.Passed && !planCompleted ? dispatched : null, run.GoalVerified), replay, trialStore?.RunId);
     }
 
+    internal static void RequireApproval(ReplayCheck check)
+    {
+        if (check != ReplayCheck.Approved)
+            throw Failure(RunReason.ActionFailed, check == ReplayCheck.InsufficientTime ? RunOrigin.Budget : RunOrigin.Host);
+    }
+
     private static (bool Simulation, TimeSpan Cleanup) CheckPlayback(IReplayPlayback playback, ReplayBatch batch,
         bool starting, CancellationToken token, CancellationToken caller)
     {
         try
         {
-            var check = playback.Check(batch, starting);
-            if (check != ReplayCheck.Approved)
-                throw Failure(RunReason.ActionFailed, !starting && check == ReplayCheck.Unsupported ? RunOrigin.Budget : RunOrigin.Host);
+            RequireApproval(playback.Check(batch, starting));
             var cleanup = playback.CleanupTimeout;
             if (cleanup < TimeSpan.Zero) throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
             if (cleanup >= batch.Timeout) throw Failure(RunReason.ActionFailed, RunOrigin.Budget);

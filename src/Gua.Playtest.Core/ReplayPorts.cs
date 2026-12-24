@@ -24,7 +24,7 @@ public sealed record ReplayBatch(int BeforeStep, int Count, string RecordingJson
         throw new ArgumentException("ReplayOffsetsInvalid");
     }
 }
-public enum ReplayCheck { Approved, Unsupported, PermissionDenied, DefinitionChanged, SecretUnavailable, InputsNotNeutral }
+public enum ReplayCheck { Approved, Unsupported, PermissionDenied, DefinitionChanged, SecretUnavailable, InputsNotNeutral, InsufficientTime }
 public enum ReplayReceiptStatus { Succeeded, Failed, Unconfirmed }
 public sealed record ReplayReceipt(ReplayReceiptStatus Status, int CompletedSteps, bool NeutralConfirmed, Exception? OriginalException = null)
 {

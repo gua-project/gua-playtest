@@ -38,7 +38,7 @@ public sealed class GuaTimedReplay : IReplayPlayback
     public ReplayCheck Check(ReplayBatch batch, bool starting = true)
     {
         Exception? providerFault = null;
-        GuaTimedSegment segment;
+        GuaTimedSegment? segment;
         try
         {
             segment = Import(batch, valueType is null ? null : name =>
@@ -50,6 +50,7 @@ public sealed class GuaTimedReplay : IReplayPlayback
         catch (Exception exception) when (providerFault is null && exception is (JsonException or InvalidDataException or ArgumentException or
             OverflowException or InvalidOperationException or KeyNotFoundException or FormatException))
         { return ReplayCheck.Unsupported; }
+        if (segment is null) return ReplayCheck.InsufficientTime;
         if (secretResolver is null && segment.Inputs.Any(input => input.Sensitive)) return ReplayCheck.SecretUnavailable;
         if (!host.OrderedApplication || segment.Clock == GuaSegmentClock.Simulation && string.IsNullOrWhiteSpace(host.SimulationScope) ||
             (segment.RequireApplicationTimes || segment.RequireSameTickApplication) && !host.ApplicationTimes ||
@@ -71,7 +72,8 @@ public sealed class GuaTimedReplay : IReplayPlayback
             GuaTimedSegmentResult result;
             try
             {
-                result = await GuaTimedSegmentReplay.ReplayAsync(queued, Import(batch), secretResolver is null ? null : name =>
+                var segment = Import(batch) ?? throw new InvalidDataException("ReplayWindowExceeded");
+                result = await GuaTimedSegmentReplay.ReplayAsync(queued, segment, secretResolver is null ? null : name =>
                 {
                     try { return secretResolver(name); }
                     catch (Exception exception) { secretFault = exception; throw; }
@@ -113,7 +115,7 @@ public sealed class GuaTimedReplay : IReplayPlayback
         }
         return true;
     }
-    private GuaTimedSegment Import(ReplayBatch batch, Func<string, GuaGameInputValueType?>? importValueType = null)
+    private GuaTimedSegment? Import(ReplayBatch batch, Func<string, GuaGameInputValueType?>? importValueType = null)
     {
         if (batch.Timing is not ("recorded" or "conditionSynchronized") || batch.OffsetBaseMilliseconds < 0)
             throw new InvalidDataException("ReplayTimingInvalid");
@@ -129,6 +131,9 @@ public sealed class GuaTimedReplay : IReplayPlayback
         var duration = steps[^1]!["relativeMilliseconds"]!.GetValue<long>();
         if (duration > policy.MaxSegmentMilliseconds) throw new InvalidDataException("ReplaySegmentTooLong");
         var execution = checked((long)batch.Timeout.TotalMilliseconds - policy.CleanupMilliseconds);
+        // Gua's public importer requires a strictly larger execution window.
+        // Distinguish this budget refusal from malformed input or missing capabilities.
+        if (execution <= duration + policy.MaxLatenessMilliseconds) return null;
         var segment = GuaTimedSegmentImport.FromRecording(json.ToJsonString(), duration, policy.MaxLatenessMilliseconds,
             execution, policy.CleanupMilliseconds, importValueType ?? valueType) with
         {

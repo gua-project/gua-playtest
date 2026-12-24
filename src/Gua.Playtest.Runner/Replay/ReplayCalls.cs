@@ -81,13 +81,13 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
             if (operation.DispatchClosedByGoal) throw new ReplayDispatchClosedException();
             if (index != next || index < 0 || index >= operation.Actions!.Deliveries.Count)
                 throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
-            if (check() != ReplayCheck.Approved) throw Failure(RunReason.ActionFailed, RunOrigin.Host);
+            ReplayDriver.RequireApproval(check());
             token.ThrowIfCancellationRequested();
             return callback(verify =>
             {
                 if (began || published?.IsCompleted == true) throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
                 token.ThrowIfCancellationRequested();
-                if (check() != ReplayCheck.Approved) throw Failure(RunReason.ActionFailed, RunOrigin.Host);
+                ReplayDriver.RequireApproval(check());
                 operation.BeginDispatch(index, verify is null ? null : () =>
                 {
                     try { verify(); }

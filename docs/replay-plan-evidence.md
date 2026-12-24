@@ -25,6 +25,8 @@
 
 | 受け入れ条件 | 違反例 | 試験と検査する結果 |
 | --- | --- | --- |
+| AT-REPLAY-002 / AT-REPLAY-003 | 別セッションで成立した条件に従ってクリックする | `GuardedWaitMustBelongToThePreparedDispatchSession` では、前後の状態とツリーを一緒に差し替えた場合と、送信直前に同じ世代の別ソースへ切り替えた場合を検査。どちらも送信 0 回で受領証なし。 |
+| AT-RUN-004 / AT-CLOCK-007 | 時間不足をホストの能力不足と混同する | `TimedReplayDistinguishesInsufficientWindowFromHostRefusal` で開始も送信も 0 回、遅延上限を含めて期限ちょうどか超過なら `Budget`、ホストが拒否した場合は時間枠の再計算後も `Host`。 |
 | AT-RUN-004 / AT-CLOCK-007 | 送信前の予算不足でも送信時刻を残す、短い Run に収まるリースを拒む | `InsufficientCleanupAtEnqueueCannotCreatePhantomTimedSend` はホスト送信 0 回、送信時刻なし、中立確認ありを照合。`InitialLeaseCheckUsesTheActualRunWindow` は同じ残り時間でリース 750 ms を許可し、500 ms は拒否。 |
 | AT-REPLAY-002 / AT-REPLAY-003 | 待機成立時だけ異なる UI を返す | `LeasedUiWaitChecksTheSampleThatActuallySatisfiedTheWait` でセッション・リビジョンの不一致と ID 重複では送信 0 回、世代を省略した正しい応答では 1 回。 |
 | AT-INPUT-003 / AT-FILE-006 / AT-CLI-001 | 子引数でローカル起動を許す、省略された入力の供給可否を失う | `ChildArgumentCannotAuthorizeMacAttach` は起動引数と接続先指定を区別。UI 操作列の `sensitive-omitted` は供給可否だけをキーと共に保存し、後半が未送信で採用証拠も作られないことを検査。 |

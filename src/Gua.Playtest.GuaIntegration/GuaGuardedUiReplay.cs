@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Gua.Core;
 using Gua.Playtest.Core;
 using Gua.Testing;
@@ -73,18 +74,41 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
         private GuardedUiClick? active;
         private bool pending;
         private readonly UiReplayWait wait = new(recording);
+        private string? source;
         public int Completed { get; private set; }
         public bool Uncertain => active?.Receipt?.State == GuaRemoteDispatchState.Uncertain;
+        private GuardedUiClick CurrentOwner()
+        {
+            // A consistent tree from another session still cannot authorize
+            // this prepared dispatch. Advancing may replace the guard only.
+            var click = owner();
+            source ??= click.SourceId;
+            if (source != click.SourceId) throw new InvalidDataException("ReplayTreeChanged");
+            wait.RequireEpoch(click.SessionEpoch);
+            return click;
+        }
+
         private T Read<T>(Func<IGuaContext, T> read) => calls.ReadAsync(() =>
         {
             gate.CheckRead();
             verify();
-            return owner().ReadForRecording(read);
+            return CurrentOwner().ReadForRecording(read);
         }, token).AsTask().GetAwaiter().GetResult();
 
         public GuaVersion GetVersion() => Read(c => c.GetVersion());
         public GuaContextStatus GetContextStatus() => Read(c => c.GetContextStatus());
-        public string GetUiTreeJson() => Read(c => wait.ReadTree(c, policy));
+        public string GetUiTreeJson() => Read(c =>
+        {
+            try { return wait.ReadTree(c, policy); }
+            catch (InvalidDataException error) when (active?.Receipt is { State: GuaRemoteDispatchState.Rejected }
+                or { State: GuaRemoteDispatchState.Completed, Succeeded: false })
+            {
+                // Gua 1.4.1 requests diagnostic JSON while constructing a
+                // failure. Reject stale data through its unavailable-snapshot
+                // path so the original rejection or failed reply survives.
+                throw new JsonException("ReplayDiagnosticTreeInvalid", error);
+            }
+        });
 
         public GuaQueryResult Query(GuaSelector selector)
         {
@@ -117,7 +141,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             {
                 verify();
                 if (absolute != 0) advance(token);
-                var click = active = owner();
+                var click = active = CurrentOwner();
                 if (click.Receipt is not null) throw new InvalidOperationException("GuardedReplayAlreadyUsed");
                 ObservationCallDiagnostics.Replay(30);
                 GuardedUiReceipt result;

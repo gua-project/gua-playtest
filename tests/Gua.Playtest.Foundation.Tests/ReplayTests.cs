@@ -1405,6 +1405,30 @@ public sealed class ReplayTests
     }
 
     [Theory]
+    [InlineData(501, false, RunOrigin.Budget)]
+    [InlineData(300, false, RunOrigin.Budget)]
+    [InlineData(0, false, RunOrigin.Host)]
+    [InlineData(0, true, RunOrigin.Host)]
+    public async Task TimedReplayDistinguishesInsufficientWindowFromHostRefusal(int duration, bool shrink, RunOrigin origin)
+    {
+        using var files = new Fixture(gameInput: true);
+        files.SetOffsets(0, duration);
+        var clock = new CheckpointBoundaryClock();
+        var host = new SimulationHost();
+        var playback = new GuaTimedReplay(host, (_, starting) =>
+        {
+            if (!starting) return ReplayCheck.Unsupported;
+            if (shrink) clock.MoveTo(TimeSpan.FromMilliseconds(9500));
+            return ReplayCheck.Approved;
+        }, new(1000, 100, 100, GuaSegmentClock.Realtime, duration == 0 && !shrink, false));
+        var outcome = await Run(await files.Load(), new(clock), playback, clock, duration: shrink ? 10000 : 500);
+        Assert.Equal(0, host.Begins);
+        Assert.Equal(0, host.Sends);
+        Assert.Equal(RunReason.ActionFailed, outcome.Run.Primary.Cause.Reason);
+        Assert.Equal(origin, outcome.Run.Primary.Cause.Origin);
+    }
+
+    [Theory]
     [InlineData(500, true)]
     [InlineData(200, false)]
     public async Task TimedReplayHonorsTheShorterRunWindowIncludingGuaLateness(int remaining, bool fits)

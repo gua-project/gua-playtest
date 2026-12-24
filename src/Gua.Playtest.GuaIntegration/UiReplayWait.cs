@@ -37,6 +37,12 @@ internal sealed class UiReplayWait(GuaRecording recording)
     internal void Succeeded(int completed) => valueId = ValueId(recording, completed);
     internal bool MatchesEpoch(ulong epoch) => observedEpoch is null || observedEpoch == epoch;
 
+    internal void RequireEpoch(ulong epoch)
+    {
+        if (!MatchesEpoch(epoch)) throw new InvalidDataException("ReplayTreeChanged");
+        observedEpoch = epoch;
+    }
+
     // Validate the exact sample returned to Gua. A later, valid selector
     // resolution cannot establish the identity of a previous wait sample.
     internal string ReadTree(IGuaContext context, GuardedUiReplayPolicy? policy = null)

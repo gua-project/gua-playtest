@@ -112,7 +112,9 @@ Both UI adapters validate the v1 wait shape and each tree read by Gua.
 Status reads around the sample must agree on the session and revision.
 The tree must match that revision and any supplied epoch, with unique node
 IDs. A numeric or boolean value cannot satisfy a string wait. A later
-selector query cannot validate a discarded sample. The leased adapter resolves all sensitive
+selector query cannot validate a discarded sample. Guarded reads must also
+belong to the prepared session, and each new dispatch guard must retain
+its source and epoch. The leased adapter resolves all sensitive
 supplies in the batch before its first action. The [guarded CLI](replay-runtime.md#sensitive-ui-input)
 checks them across all batches before launching the game.
 
@@ -138,6 +140,11 @@ execution and cleanup and must still pass Gua's duration and lateness checks.
 The initial lease check uses this shorter window. A known shortfall stops
 dispatch before Gua stamps a send time. A slow final timing check can still
 close dispatch before the host receives an action.
+Gua's timed importer requires execution time strictly above the segment
+duration plus allowed lateness. When the window is too short, the adapter
+reports `ReplayCheck.InsufficientTime` and the Runner records `ActionFailed`
+with origin `Budget`. An unsupported capability has origin `Host`, including
+when the Runner rechecks a shorter window.
 Public timed playback starts a new origin per segment. A `recorded` or game-input Plan
 requiring an automatic chunk (more than 1000 steps between synchronization boundaries)
 is rejected as `ReplayAutomaticTimingUnsupported` during resolution, before dispatch.

@@ -172,6 +172,67 @@ public sealed class GuardedReplayTests
         Assert.Equal(failedPrefix ? ReplayReceiptStatus.Failed : ReplayReceiptStatus.Succeeded, result!.Status);
         Assert.Equal(1, result.CompletedSteps);
     }
+    [Theory]
+    [InlineData("different-epoch")]
+    [InlineData("different-source")]
+    public async Task GuardedWaitMustBelongToThePreparedDispatchSession(string mode)
+    {
+        using var host = new GuaRuntime();
+        var endpoint = Start(host);
+        using var other = new GuaRuntime();
+        using var replacement = new BridgeObservations(Start(other), GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        using var second = replacement.CreateGuardedUiClick();
+        var waiting = false;
+        var samples = 0;
+        await using var proxy = new GuardedReplyProxy(endpoint, _ => false, (type, reply) =>
+        {
+            if (!Volatile.Read(ref waiting) || type is not ("get_ui_tree" or "get_context_status")) return reply;
+            var root = JsonNode.Parse(reply)!;
+            var result = root["result"]!;
+            // Both bracketing status reads agree with this tree. Only that
+            // temporary session reports the value that satisfies the wait.
+            if (mode == "different-epoch") result["sessionEpoch"] = result["sessionEpoch"]!.GetValue<ulong>() + 1;
+            if (type == "get_ui_tree")
+            {
+                result["nodes"]![0]!["value"] = "42";
+                Assert.True(GuaDistribution.ValidateJson("ui-tree.schema.json", result.ToJsonString()));
+                Interlocked.Increment(ref samples);
+            }
+            return System.Text.Encoding.UTF8.GetBytes(root.ToJsonString());
+        });
+        using var observation = new BridgeObservations(proxy.Endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        using var click = observation.CreateGuardedUiClick();
+        Assert.NotEqual(click.SourceId, second.SourceId);
+        Assert.Equal(click.SessionEpoch, second.SessionEpoch);
+        var current = click;
+        var recording = JsonNode.Parse(Batch().RecordingJson)!;
+        recording["steps"]![0]!["waitCondition"] = "value:start:42";
+        var batch = Batch() with { RecordingJson = recording.ToJsonString() };
+        var read = JsonNode.Parse("""
+            {"target":{"source":"ui","selector":{"id":{"value":"start"}}},"region":"standard","field":"value","valueType":{"type":"string"}}
+            """)!.AsObject();
+        var replay = new GuaGuardedUiReplay(new(["click"], [read], 100, 65536), () => current,
+            _ => throw new InvalidOperationException("UnexpectedSuffix"), () => { }, _ => { }, (_, _) => { }, TimeSpan.FromMilliseconds(5));
+        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        var calls = new Calls(before: () =>
+        {
+            Volatile.Write(ref waiting, false);
+            if (mode == "different-source") current = second;
+        }, after: () =>
+        {
+            var target = mode == "different-source" ? other : host;
+            Assert.True(target.TryConsumeAction(GuaActionType.Click, "start", out var request));
+            target.EmitActionResult(request, true);
+        });
+        Volatile.Write(ref waiting, true);
+        var error = await Record.ExceptionAsync(() => replay.PlayAsync(batch, calls, default).AsTask());
+        Assert.True(samples > 0);
+        Assert.Equal(0, calls.Sends);
+        Assert.Null(click.Receipt);
+        Assert.Null(second.Receipt);
+        Assert.Equal("ReplayTreeChanged", error?.Message);
+    }
+
     private static string Start(GuaRuntime host)
     {
         host.BeginFrame("title"); host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10))); host.EndFrame();
@@ -290,6 +351,11 @@ public sealed class GuardedReplayTests
             var result = await replay.PlayAsync(batch, calls, cancel.Token);
             Assert.Equal(mode == "success" ? ReplayReceiptStatus.Succeeded : mode == "reset-after" ? ReplayReceiptStatus.Unconfirmed : ReplayReceiptStatus.Failed, result.Status);
             Assert.Equal(mode is "success" or "failed" ? 1 : 0, result.CompletedSteps);
+            if (mode == "stale")
+            {
+                Assert.Equal(GuaRemoteDispatchState.Rejected, click.Receipt!.State);
+                Assert.Equal(GuaActionFailureKind.Rejected, Assert.IsType<GuaActionException>(result.OriginalException).Kind);
+            }
             Assert.Equal(1, calls.Sends);
         }
         var sends = calls.Sends;
