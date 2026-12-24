@@ -84,10 +84,17 @@ if ($runExit -eq 0) { ./fixtures/live-choice/Assert-Run.ps1 -OutputDirectory $ou
 | 4 | `a902666` | 左 | 左 左 右 | 6692 / 2108 / 2162 | GoalSatisfied |
 | 5 | `a902666` | 右 | 右 右 左 | 7240 / 1810 / 2076 | GoalSatisfied |
 | 6 | `a902666` | ランダム・左 | 左 左 右 | 5553 / 1667 / 1704 | GoalSatisfied |
+| 7 | `7a45f59` | ランダム・右 | 右 右 左 | 8989 / 2899 / 4061 | GoalSatisfied |
+| 8 | `7a45f59` ZIP | 左 | 左 左 右 | 6280 / 1713 / 1862 | GoalSatisfied |
+| 9 | `7a45f59` .NET Tool | 右 | 右 右 左 | 4572 / 1730 / 1715 | GoalSatisfied。後処理で ResourceReleaseUnconfirmed、終了コード 11 |
+| 10 | `27e8b6d` .NET Tool | 右 | 右 右 左 | 4992 / 1947 / 1995 | GoalSatisfied |
+| 11 | `27e8b6d` ZIP | 左 | 左 左 右 | 7626 / 3987 / 4144 | GoalSatisfied |
 
-修正版では 3 回中 3 回、開発中を含めると 6 回中 4 回が合格です。全回で終了通知と解放を確認しました。別に、公開した静止画 1 枚から 9069 ms で右の STAR を選ぶ提案を受け、操作せずに結果を返して終了する先行試験を 1 回行いました。これはプレイ成功数に含めていません。先行試験を含む Live 利用は報告値 105 秒、概算 0.1225 ドルです。バックエンドは把握できた分で 0.02286525 ドル、試行 2・3 の費用は不明です。
+開発中を含む 11 回で Goal 到達は 9 回、後処理までの成功は 8 回でした。全回で Live の終了通知を確認しました。試行 9 では専用ブラウザの一時ファイルが残り、解放を確認できませんでした。Windows で遅れて解放されるファイルを使って失敗を再現し、ホスト停止と並行してロック解除を待つよう修正しました。修正後の試行 10・11 は配布物からの起動で 2 回とも成功しました。試行 8 の前に、検査用にネイティブ DLL を除いた展開先から起動した際は接続前に拒否されました。この起動は Live の試行に含めていません。
 
-試行 4〜6 ではそれぞれ 3 回の明示要求、3 組の承認とホスト完了、3 回の結果送信を確認しました。前半 2 枚の PNG の SHA-256 は一致し、3 枚目では変化しました。`details.live.turns` の `decisionRequestId` と `basedOnObservationId` で、Trace の `runner.explore-ui-click` にある `decisionReference` と対応付けられます。`runMilliseconds` は Running 起点で、turn では判断開始、クリック記録では Runner が応答を取り込んだ時刻です。ゲームの `tick`、Gua の `frameSequence`、動画の PTS は別の値です。
+別に、公開用の静止画 1 枚から 9069 ms で右の STAR を選ぶ提案を受け、操作せずに結果を返して終了する先行試験を 1 回行いました。プレイ成功数には含めていません。先行試験を含む Live 利用は報告値 180 秒、概算 0.21 ドルです。バックエンドは把握できた分で 0.05006775 ドル、試行 2・3 の費用は不明です。
+
+試行 4〜8、10、11 ではそれぞれ 3 回の明示要求、3 組の承認とホスト完了、3 回の結果送信を確認しました。判断用の最初の 2 枚の PNG の SHA-256 は一致し、3 枚目では変化しました。`details.live.turns` の `decisionRequestId` と `basedOnObservationId` で、Trace の `runner.explore-ui-click` にある `decisionReference` と対応付けられます。`runMilliseconds` は Running 起点で、turn では判断開始、クリック記録では Runner が応答を取り込んだ時刻です。ゲームの `tick`、Gua の `frameSequence`、動画の PTS は別の値です。
 
 `--share-video` はローカル録画・Cloud 共有を有効にしません。この経路で保存するのは操作の Trace です。再生用の Gua Recording は生成しません。検証したベースには [#99 の動画収録](https://github.com/gua-project/gua-playtest/issues/99) がなく、録画有効時の動画と履歴の照合は未検証です。
 
@@ -97,6 +104,8 @@ if ($runExit -eq 0) { ./fixtures/live-choice/Assert-Run.ps1 -OutputDirectory $ou
 
 ```powershell
 dotnet test tests/Gua.Playtest.Foundation.Tests -c Release --no-restore --filter 'FullyQualifiedName~LivePlannerTests|FullyQualifiedName~LiveCliTests|FullyQualifiedName~PlannerGateTests|FullyQualifiedName~ExploreTests'
+node --test tools/fixture-oracle.test.mjs tools/live-peer.test.mjs
+./tools/live-frames.test.ps1
 ```
 
 | 防ぐ違反 | 検査内容 |
@@ -105,5 +114,6 @@ dotnet test tests/Gua.Playtest.Foundation.Tests -c Release --no-restore --filter
 | 古い画面への回答の採用、複数実行、部分応答、更新通知の取り違え | [模擬接続試験](../tests/Gua.Playtest.Foundation.Tests/LivePlannerTests.cs)で Run・要求・観測、委譲、応答・呼び出し ID を入れ替え、拒否と送信件数を検査します。 |
 | 終了後の操作や通信継続 | 同じ模擬接続で無応答時の取消、切断、遅延応答、解放失敗、利用量の欠損を検査します。[実 Gua 通信試験](../tests/Gua.Playtest.Foundation.Tests/LiveRuntimeTests.cs)では合成画像と模擬モデルを使い、正常時 2 回、盤面変更・期限切れ・取消・切断・ID 不一致では 0 回の入力を確認します。 |
 | 予算の迂回や画面の静止を根拠にした誤判定 | [PlannerGateTests](../tests/Gua.Playtest.Foundation.Tests/PlannerGateTests.cs) と [ExploreTests](../tests/Gua.Playtest.Foundation.Tests/ExploreTests.cs) で予算予約、判断・実行の中断、指定したチェックポイントだけが進捗に寄与することを検査します。 |
+| 停止後の映像再開や破損した画像記録の受け入れ | [ピアの試験](../tools/live-peer.test.mjs)で画像展開、トラック交換、送信統計などを待つ間に停止します。[画像の検査](../tools/live-frames.test.ps1)では準備時を含む各画面のハッシュを壊し、拒否を確認します。 |
 
 実機での照合は [Assert-Run.ps1](../fixtures/live-choice/Assert-Run.ps1) を使います。テストの模擬モデルが成功しても、実際の WebRTC 接続と有料モデルの動作は確認できません。
