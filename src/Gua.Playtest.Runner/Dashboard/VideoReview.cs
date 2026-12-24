@@ -3,7 +3,7 @@ using Gua.Playtest.Runner.Artifacts;
 
 namespace Gua.Playtest.Runner.Dashboard;
 
-internal sealed record ReviewScene(string CheckpointId, int Occurrence, int Frame, long MediaUs, long OffsetUs);
+internal sealed record ReviewScene(string CheckpointId, int Occurrence, int Frame, long MediaUs, decimal OffsetUs);
 internal sealed record ReviewAction(string Id, long RunUs, string Kind, string Name);
 internal sealed record ReviewState(string Id, long RunUs, Dictionary<string, JsonElement> Values);
 internal sealed record VideoReview(string State, string? Mime = null, string? Sha256 = null,
@@ -156,7 +156,8 @@ public sealed partial class DashboardIndex
             media[i] = (long)us;
             if (frame.RunUs is not { } at) continue;
             if (at <= previous || at > MaxTimeUs) throw new InvalidDataException();
-            previous = at; observed.Add(at, i);
+            // A reach one tick past a measured frame may already be in a gap.
+            previous = at; observed.Add(at * TimeSpan.TicksPerMicrosecond, i);
         }
         var times = observed.Keys.ToArray();
         var scenes = new List<ReviewScene>();
@@ -170,8 +171,8 @@ public sealed partial class DashboardIndex
             void Match(Execution.CheckpointReach reach, int occurrence)
             {
                 if (reach.UsesConfirmationTime) return;
-                long runUs = reach.RunElapsed.Ticks / 10;
-                var position = Array.BinarySearch(times, runUs);
+                long ticks = reach.RunElapsed.Ticks;
+                var position = Array.BinarySearch(times, ticks);
                 if (position < 0)
                 {
                     position = ~position - 1;
@@ -180,7 +181,8 @@ public sealed partial class DashboardIndex
                         frames[observed.Values[position + 1]].GapBefore) return;
                 }
                 var index = observed.Values[position];
-                scenes.Add(new(point.Label.Id, occurrence, index, media[index], times[position] - runUs));
+                scenes.Add(new(point.Label.Id, occurrence, index, media[index],
+                    (times[position] - ticks) / (decimal)TimeSpan.TicksPerMicrosecond));
             }
         }
         return scenes.ToArray();

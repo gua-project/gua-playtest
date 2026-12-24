@@ -6,6 +6,9 @@ const state = {snapshot:null, view:'overview', scenario:null, run:null};
 let cancelReview, releaseReview;
 const order = (a,b) => (!b.startedOrder) - (!a.startedOrder) ||
   (b.startedOrder || '').localeCompare(a.startedOrder || '') || a.key.localeCompare(b.key);
+// Undated candidates prevent claiming a latest result within a target, but
+// should not hide a dated target when first opening the dashboard.
+const preferredTarget = runs => runs.find(r => r.startedOrder) || runs[0];
 const shorten = value => value?.length > 28 ? value.slice(0,13) + '…' + value.slice(-10) : value || '不明';
 const selected = id => $(id).value === '*' ? $('manual-' + id).value.trim() : $(id).value;
 const target = () => ({build:selected('build'),environment:selected('environment').toLowerCase()});
@@ -49,7 +52,7 @@ function environments(reset) {
   const build = selected('build');
   const runs = state.snapshot.runs.filter(r => r.buildId === build && r.environmentSha256);
   if (reset && runs.length) $('environment').replaceChildren();
-  options('environment', runs.map(r => r.environmentSha256), runs[0]?.environmentSha256);
+  options('environment', runs.map(r => r.environmentSha256), preferredTarget(runs)?.environmentSha256);
 }
 
 function list() {
@@ -191,7 +194,7 @@ async function load(refresh = false) {
     }
     state.snapshot = snapshot;
     snapshot.runs.sort(order);
-    const first = snapshot.runs.find(r => r.buildId && r.environmentSha256);
+    const first = preferredTarget(snapshot.runs.filter(r => r.buildId && r.environmentSha256));
     options('build',snapshot.runs.map(r => r.buildId),first?.buildId);
     environments(false);
     const filter = $('run-filter').value;

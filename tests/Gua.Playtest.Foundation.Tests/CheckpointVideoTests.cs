@@ -113,6 +113,31 @@ public sealed partial class CheckpointReportTests
     }
 
     [Theory]
+    [InlineData(400000, "gap", 1)]
+    [InlineData(400001, "gap", null)]
+    [InlineData(400001, "", 1)]
+    [InlineData(1450000, "", 4)]
+    [InlineData(1450001, "", null)]
+    public async Task SeekChecksOriginalTicksBeforeRoundingToMicroseconds(long ticks, string problem, int? frame)
+    {
+        var evidence = Evidence();
+        var a = evidence[0];
+        var time = TimeSpan.FromTicks(ticks);
+        var index = ticks < 1000000 ? 0 : 1;
+        var reaches = a.Reaches.ToArray();
+        reaches[index] = reaches[index] with { RunElapsed = time, ConditionElapsed = time };
+        evidence[0] = a with { Reaches = reaches, FirstConfirmedAt = reaches[0].RunElapsed, LastConfirmedAt = reaches[1].RunElapsed };
+        var store = Save(evidence);
+        AddVideo(store, problem);
+        var detail = await Review(store);
+        Assert.Equal("Saved", detail.CheckpointState);
+        Assert.Equal("Saved", detail.Video.State);
+        var scene = detail.Video.Scenes!.SingleOrDefault(s => s.CheckpointId == "A" && s.Occurrence == index + 1);
+        Assert.Equal(frame, scene?.Frame);
+        if (scene is not null) Assert.Equal(ticks == 400001 ? -0.1m : 0m, scene.OffsetUs);
+    }
+
+    [Theory]
     [InlineData("other-run")]
     [InlineData("scenario")]
     [InlineData("version")]

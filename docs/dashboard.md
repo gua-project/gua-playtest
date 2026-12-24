@@ -11,6 +11,7 @@ gua-playtest dashboard --registry ./registry.json --artifact-root ./runs --allow
 ```
 
 初回は開始日時が新しい識別済み Run のビルドと実効 Environment が選ばれます。対象を切り替えると表示も変わります。まだ実行していない組み合わせには「別の値を入力…」を使います。環境には接続時の `effectiveEnvironmentSha256` を指定します。
+日時のある対象を優先して初期表示します。同じ対象・シナリオ・定義の履歴に日時不明の Run が混ざる場合や、最新の開始時刻が同じ場合は「最新を特定できません」と表示します。
 名前・ID と結果で絞り込み、Run ID または「履歴」から詳細へ進みます。過去の定義や別ビルドの結果は履歴に残ります。「すべての Run」には登録外・識別不明・読み取り不能の記録も含みます。ファイルの変更を反映するには「再読み込み」を押してください。終了は Ctrl+C です。
 
 詳細では最終目標と Run の主結果・理由を先に確認します。達成一覧の「定義順」は未評価や判定不能も含み、「到達順」は初期成立と記録済みの到達を観測順に並べます。同じ観測で成立した項目間の先後は分かりません。項目を開くと判定時刻、直前の操作番号、Game State 参照、欠測・省略を確認できます。Trace が省略された Run にも達成一覧を保存できます。
@@ -162,7 +163,8 @@ is limited to 4096 bytes. File and aggregate read limits also apply.
 
 Only measured monotonically increasing times within 24 hours are eligible.
 An initial occurrence has ordinal 0, subsequent occurrences start at 1.
-An exact match selects that frame. Between adjacent measured frames without
+An exact match selects that frame. Compare the original 100 ns ticks before
+converting the offset to microseconds. Between adjacent measured frames without
 a gap, the earlier frame is shown with its signed difference from the reach.
 There is no seek for a confirmation-only reach, a redacted ID, an unbounded
 interval or a gap. Presentation time uses PTS and its rational unit, independent

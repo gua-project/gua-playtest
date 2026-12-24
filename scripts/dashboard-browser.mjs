@@ -163,6 +163,22 @@ try {
   await shot('standalone');
   // Fault injection is isolated from the three independently checked real Runs.
   await page.setViewportSize({width:1440,height:1000});
+  // Isolated snapshot variants test initial selection without changing any real Run.
+  for (const changes of [{buildId:'undated'}, {environmentSha256:'e'.repeat(64)}, {}]) {
+    await page.route('**/api/snapshot',async route => {
+      const response = await route.fetch();
+      const snapshot = await response.json();
+      const known = snapshot.runs.find(r => r.runId === success.runId);
+      snapshot.runs = [known,{...known,...changes,key:'undated',runId:'undated',startedAt:null,startedOrder:null}];
+      await route.fulfill({response,json:snapshot});
+    },{times:1});
+    await page.goto(url);
+    await row('sample.start').waitFor();
+    assert.equal(await page.inputValue('#build'),success.build);
+    assert.equal(await page.inputValue('#environment'),success.environment);
+    assert.equal(await row('sample.start').locator('.badge').textContent(),
+      Object.keys(changes).length ? 'Passed' : '最新を特定できません');
+  }
   const synthetic = syntheticRun(runs,success,fixtures);
   await page.goto(url);
   await row('sample.start').waitFor();
@@ -202,7 +218,31 @@ try {
     await noOverflow();
     await shot(name);
   };
+  // A redacted ID and the legal token "null" must never share a seek target.
+  const checkHiddenId = async () => {
+    const result = await page.evaluate(async () => {
+      const saved = document.getElementById('saved');
+      const {detail,media} = saved ? JSON.parse(saved.textContent) :
+        {detail:await (await fetch('/api/runs/' + state.run)).json()};
+      const [hidden,visible] = detail.checkpoints.slice(1);
+      const scene = detail.video.scenes.find(s => s.occurrence === 0 && s.checkpointId === visible.evidence.id);
+      if (!scene) throw Error('Expected a scene for the initial occurrence');
+      hidden.evidence.id = null;
+      visible.evidence.id = 'null';
+      detail.video.scenes = [{...scene,checkpointId:'null'}];
+      const view = document.createElement('main');
+      const release = renderReview(view,detail,media);
+      const buttons = () => Array.from(view.querySelectorAll('.arrival'),row => row.querySelectorAll('.seek').length);
+      const definition = buttons();
+      view.querySelector('.switcher button:last-child').click();
+      const chronological = buttons();
+      release();
+      return {definition,chronological};
+    });
+    assert.deepEqual(result,{definition:[0,0,1],chronological:[0,1,0]});
+  };
   await seek('synthetic-video');
+  await checkHiddenId();
   const videoReport = join(out,'synthetic.html');
   const standalone = spawnSync(cli,['report','--json','--allow-root',out,
     '--run',synthetic.folder,'--output',videoReport],{...local,encoding:'utf8',timeout:30000});
@@ -210,6 +250,7 @@ try {
   assert.equal(JSON.parse(standalone.stdout).details.video.sha256,video.videoSha256);
   await page.goto(pathToFileURL(videoReport).href);
   await seek('synthetic-standalone');
+  await checkHiddenId();
   assert.deepEqual(inventory(runs),before);
   assert.deepEqual(errors,[]);
   const evidence = {browser:browser.version(),cliSha256:digest(cli),runs:oracle,checkedFiles:Object.keys(before).length,

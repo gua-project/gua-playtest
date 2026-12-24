@@ -13,6 +13,8 @@
 
 ## 実行の分け方
 
+境界の回帰試験には、異なる日時・同じ日時・日時不明を含む対象の初期選択、同一観測の矛盾、Run ID の大小文字とディレクトリの同一性、秘匿 ID と文字列 `"null"` の分離を含む。映像は欠測の直前と最終フレーム、QA は 24 時間ちょうどと、それぞれ 100 ns 後を分けて確認する。
+
 - [CI と同じ試験](../scripts/test-projects.ps1)で保存ファイルの異常系、実通信、CLI までを確認する。[配布試験](../scripts/package-smoke.ps1)は展開済み ZIP と新規インストールした .NET Tool を起動する。Windows では実 Gua ブリッジ経由の Explore、レポート、試行、採用、Replay も行う。試験用ホストはゲームエンジンとは分けて記録する。
 - [実ゲーム試験](../scripts/dashboard-sample.ps1)には Windows、[Gua Godot サンプル](https://github.com/link1345/gua-sample-godot)、対応する Gua アドオンを置いた `addons` の親、異なる実行ファイルの 2 ビルド（例は Godot 4.7 通常版と .NET 版）を使う。実行ファイルを固定し同一の GDScript ゲームを新しいディレクトリにコピーする。
 - 期待値は開始ボタンを 1 回押すと読み込みラベルが表示され、その ID は別の値にならないことに基づく。A では `sample.start` が Passed、`sample.guard` が全項目に達しても Failed / WaitExpired。B では `sample.start` が Passed かつ Trace 省略、他の 2 件が未実行。各 Run の結果と SHA-256 を比較して `expected.json` を出力する。

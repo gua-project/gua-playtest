@@ -58,14 +58,15 @@ internal static class CheckpointSharing
         var history = new List<CheckpointReach>();
         if (point.Initial is { } initial) history.Add(initial);
         history.AddRange(point.Reaches);
-        long? first = point.FirstConfirmedAt?.Ticks / 10, last = point.LastConfirmedAt?.Ticks / 10;
+        long? first = point.FirstConfirmedAt?.Ticks / TimeSpan.TicksPerMicrosecond;
+        long? last = point.LastConfirmedAt?.Ticks / TimeSpan.TicksPerMicrosecond;
         var reaches = new List<object>();
         bool complete = !point.HistoryTruncated;
         long previous = -1;
         foreach (var item in history)
         {
-            var us = item.RunElapsed.Ticks / 10;
-            if (item.UsesConfirmationTime || us <= previous || us > 86_400_000_000)
+            var us = item.RunElapsed.Ticks / TimeSpan.TicksPerMicrosecond;
+            if (item.UsesConfirmationTime || us <= previous || item.RunElapsed > TimeSpan.FromDays(1))
             {
                 complete = false;
                 break;

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Execution;
 
@@ -48,15 +49,30 @@ internal sealed record CheckpointArchive(int SchemaVersion, string RunId, RunIde
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, AllowDuplicateProperties = false,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, MaxDepth = 16,
         RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true,
-        IgnoreReadOnlyProperties = true, Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
+        IgnoreReadOnlyProperties = true, Converters = { new EnumName<CheckpointStatus>(), new EnumName<EvaluationCode>() }
     };
+
+    // StringEnumConverter also accepts comma-separated flag combinations on non-flag enums.
+    private sealed class EnumName<T> : JsonConverter<T> where T : struct, Enum
+    {
+        public override T Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        {
+            var name = reader.GetString();
+            return Enum.TryParse<T>(name, out var value) && Enum.GetName(value) == name ? value : throw new JsonException();
+        }
+        public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(Enum.GetName(value) ?? throw new JsonException());
+    }
+
+    // Trace references are opaque text, not Scenario IDs or file paths.
+    private static bool ValidReference(string? id) => id is { Length: <= 128 } && ScenarioReview.IsValidLabel(id);
 
     internal static CheckpointResult Redact(CheckpointResult point, PersistenceRedactor policy)
     {
         CheckpointReach Clean(CheckpointReach item)
         {
             var ids = policy.IsSensitiveField("traceObservationIds") ? [] :
-                item.TraceObservationIds.Where(id => CheckpointLabel.ValidId(id) && policy.Redact(id) == id).ToArray();
+                item.TraceObservationIds.Where(id => ValidReference(id) && policy.Redact(id) == id).ToArray();
             return item with { TraceObservationIds = ids,
                 TraceReferencesIncomplete = item.TraceReferencesIncomplete || ids.Length != item.TraceObservationIds.Count };
         }
@@ -73,6 +89,7 @@ internal sealed record CheckpointArchive(int SchemaVersion, string RunId, RunIde
             Checkpoints.Length is > 0 and <= 100 && Checkpoints.Length == definitions.Length);
         int history = 0, losses = 0;
         var captures = new SortedDictionary<long, (TimeSpan Real, TimeSpan Condition, bool Confirmation)>();
+        var actions = new Dictionary<long, (long? Number, bool Incomplete)>();
         void Capture(long number, TimeSpan time, TimeSpan condition, bool confirmation)
         {
             Require(number is >= 1 and <= 9007199254740991 && time >= TimeSpan.Zero && condition >= TimeSpan.Zero);
@@ -103,6 +120,8 @@ internal sealed record CheckpointArchive(int SchemaVersion, string RunId, RunIde
             var reached = point.InitiallyReached || point.ReachCount > 0;
             Require(point.FirstConfirmedAt.HasValue == reached && point.LastConfirmedAt.HasValue == reached &&
                 (!reached || point.FirstConfirmedAt >= TimeSpan.Zero && point.LastConfirmedAt >= point.FirstConfirmedAt));
+            if (!point.InitiallyReached && point.ReachCount == 1) Require(point.FirstConfirmedAt == point.LastConfirmedAt);
+            var arrivals = new HashSet<long>();
             long previous = 0;
             if (point.Initial is { } initial)
             {
@@ -121,8 +140,11 @@ internal sealed record CheckpointArchive(int SchemaVersion, string RunId, RunIde
                     (!reach.ActionReferenceIncomplete || reach.PreviousActionNumber is null) &&
                     (previous != 0 || point.FirstConfirmedAt == reach.RunElapsed) && reach.RunElapsed <= point.LastConfirmedAt &&
                     reach.TraceObservationIds.Count <= 16 && (reach.TraceObservationIds.Count > 0 || reach.TraceReferencesIncomplete) &&
-                    reach.TraceObservationIds.All(CheckpointLabel.ValidId));
+                    reach.TraceObservationIds.All(ValidReference));
                 Capture(reach.ObservationNumber, reach.RunElapsed, reach.ConditionElapsed, reach.UsesConfirmationTime);
+                var action = (reach.PreviousActionNumber, reach.ActionReferenceIncomplete);
+                if (!actions.TryAdd(reach.ObservationNumber, action)) Require(actions[reach.ObservationNumber] == action);
+                arrivals.Add(reach.ObservationNumber);
                 previous = reach.ObservationNumber;
             }
             if (reached && !point.HistoryTruncated)
@@ -133,6 +155,8 @@ internal sealed record CheckpointArchive(int SchemaVersion, string RunId, RunIde
                 if (item is null) throw new InvalidDataException();
                 Require(item.ObservationNumber > previous && (item.Missing || item.Gap || item.UnknownCode.HasValue) &&
                     (!item.Missing || !item.Gap && item.UnknownCode is null));
+                // A cursor gap alone can coexist with a latched True. Missing/Unknown cannot.
+                if (item.Missing || item.UnknownCode.HasValue) Require(!arrivals.Contains(item.ObservationNumber));
                 Capture(item.ObservationNumber, item.RunElapsed, item.ConditionElapsed, item.UsesConfirmationTime);
                 previous = item.ObservationNumber;
             }

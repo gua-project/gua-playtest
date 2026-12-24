@@ -166,7 +166,8 @@ function renderReview(container, detail, embeddedVideo) {
     const item = el('div', undefined, 'arrival');
     const text = (chronological ? point.name + ' · ' : '') + (number === 0 ? '初期成立' : number + ' 回目');
     item.append(el('strong', text + '　' + time(reach.runMilliseconds) + (reach.usesConfirmationTime ? '（確認時刻）' : '')));
-    const scene = scenes.get(point.evidence.id + ':' + number);
+    const id = point.evidence.id;
+    const scene = typeof id === 'string' && id.length ? scenes.get(id + ':' + number) : undefined;
     if (scene) item.append(button('映像で確認', () => seek(scene), 'seek'));
     else if (video.mime) item.append(el('small',' 対応フレームなし'));
     let action = reach.actionReferenceIncomplete ? '参照不明' : 'なし';

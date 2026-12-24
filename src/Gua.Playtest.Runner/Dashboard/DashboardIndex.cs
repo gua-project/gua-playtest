@@ -170,7 +170,7 @@ public sealed partial class DashboardIndex
         var run = await index.ReadRunAsync(directory, index.RunKey(directory), token, includeDetails: false);
         if (run.Result is null || run.ScenarioId != scenario.ScenarioId || run.DefinitionVersion != scenario.DefinitionVersion ||
             run.ScenarioSha256 != scenarioSha256) throw new InvalidDataException("RunScenarioMismatch");
-        var details = index.ReadDetails(directory, run.Key, run.Result, token, out var recording, out _);
+        var details = index.ReadDetails(directory, run.Key, run.RunId, run.Result, token, out var recording, out _);
         if (recording is not { FileName: "recording/recording.json" } ||
             !details.Any(d => d is { Kind: "Recording", State: "Saved" }))
             throw new InvalidDataException("SavedRecordingRequired");
@@ -192,7 +192,11 @@ public sealed partial class DashboardIndex
             using var document = ReadJson(Path.Combine(directory, "run.json"));
             var run = document.RootElement;
             var kind = Text(run, "kind");
-            if (!Token(runId) || Text(run, "runId") != runId) throw new InvalidDataException();
+            var savedId = Text(run, "runId");
+            if (!Token(runId) || !Token(savedId) || !RunArtifactReader.MatchesRunIdentity(directory, savedId!))
+                throw new InvalidDataException();
+            // Only the directory spelling may vary. IDs in documents and approvals are exact.
+            runId = savedId!;
             if (kind == "playtestRunStorage")
             {
                 if (run.GetProperty("storageVersion").GetInt32() != 1) throw new InvalidDataException();
@@ -282,6 +286,8 @@ public sealed partial class DashboardIndex
             using (var stream = Open(Path.Combine(directory, "result.json"))) { Charge(stream.Length); }
             var read = await RunArtifactReader.ReadResultAsync(directory,
                 new(limits.MaxFileBytes, Math.Max(limits.MaxFileBytes, limits.MaxIndexBytes), 10000, limits.MaxFileBytes), token);
+            if (metadataState == "Ready" && read.Result is { } verified && verified.RunId != runId)
+                throw new InvalidDataException();
             result = read.Result;
             state = read.State switch
             {
@@ -294,7 +300,7 @@ public sealed partial class DashboardIndex
         catch (OperationCanceledException) { throw; }
         catch (Exception e) when (ReadFailure(e)) { state = e is FileNotFoundException ? "Unsettled" : "ResultUnreadable"; }
         ReviewReceipt reviewReceipt = default;
-        var details = includeDetails ? ReadDetails(directory, key, result, token, out _, out reviewReceipt) : [];
+        var details = includeDetails ? ReadDetails(directory, key, runId, result, token, out _, out reviewReceipt) : [];
         if (metadataState == "RunUnreadable") { identity = null; scenarioId = null; state = "RunUnreadable"; }
         var displayedRunId = result?.RunId ?? (metadataState == "Ready" ? runId : "Unknown-" + key);
         var entry = new DashboardRun(key, displayedRunId, identity?.ScenarioId ?? scenarioId, identity?.DefinitionVersion, identity?.ScenarioSha256,
@@ -304,7 +310,7 @@ public sealed partial class DashboardIndex
         return entry;
     }
 
-    private IReadOnlyList<DashboardDetail> ReadDetails(string directory, string key, ResultDocument? result, CancellationToken token,
+    private IReadOnlyList<DashboardDetail> ReadDetails(string directory, string key, string runId, ResultDocument? result, CancellationToken token,
         out ArtifactFileReference? recording, out ReviewReceipt reviewReceipt)
     {
         recording = null;
@@ -315,7 +321,7 @@ public sealed partial class DashboardIndex
             using var doc = ReadJson(Path.Combine(directory, "completion.json"));
             var completion = doc.RootElement;
             if (Text(completion, "kind") != "playtestCompletionStorage" || completion.GetProperty("storageVersion").GetInt32() != 1 ||
-                Text(completion, "runId") != Path.GetFileName(directory)) throw new InvalidDataException();
+                Text(completion, "runId") != runId) throw new InvalidDataException();
             var observations = completion.GetProperty("observations");
             if (observations.ValueKind != JsonValueKind.Array) throw new InvalidDataException();
             foreach (var observation in observations.EnumerateArray())

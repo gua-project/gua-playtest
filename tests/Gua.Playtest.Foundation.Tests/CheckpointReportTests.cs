@@ -207,6 +207,12 @@ public sealed partial class CheckpointReportTests : IDisposable
     [InlineData("changed")]
     [InlineData("unknown-field")]
     [InlineData("invalid-status")]
+    [InlineData("composed-status")]
+    [InlineData("unknown-reach")]
+    [InlineData("missing-reach")]
+    [InlineData("different-action")]
+    [InlineData("different-action-incomplete")]
+    [InlineData("truncated-single-reach")]
     [InlineData("negative-count")]
     [InlineData("invalid-time")]
     [InlineData("null-item")]
@@ -216,6 +222,8 @@ public sealed partial class CheckpointReportTests : IDisposable
         var store = Save();
         var path = Path.Combine(store.DirectoryPath, "checkpoints.json");
         var pointFile = JsonNode.Parse(await File.ReadAllBytesAsync(path))!;
+        var a = pointFile["checkpoints"]![0]!;
+        var c = pointFile["checkpoints"]![2]!;
         switch (problem)
         {
             case "missing": File.Delete(path); break;
@@ -228,6 +236,42 @@ public sealed partial class CheckpointReportTests : IDisposable
             case "order": pointFile["checkpoints"]![0]!["id"] = "F"; break;
             case "unknown-field": pointFile["anything"] = "excluded"; break;
             case "invalid-status": pointFile["checkpoints"]![0]!["status"] = "NotReached"; break;
+            case "composed-status": a["status"] = "Reached, Reached"; break;
+            case "unknown-reach":
+            case "missing-reach":
+                var loss = a["losses"]![0]!;
+                loss["observationNumber"] = 3;
+                loss["runElapsed"] = JsonValue.Create(Ms(75));
+                loss["conditionElapsed"] = JsonValue.Create(Ms(75));
+                if (problem == "missing-reach")
+                {
+                    loss["missing"] = true;
+                    loss["gap"] = false;
+                    loss["unknownCode"] = null;
+                    a["unknownSamples"] = 0;
+                    a["lastUnknownCode"] = null;
+                    a["hadGap"] = false;
+                    a["missingSamples"] = 1;
+                }
+                break;
+            case "different-action":
+            case "different-action-incomplete":
+                var reach = c["reaches"]![0]!;
+                reach["observationNumber"] = 3;
+                reach["runElapsed"] = JsonValue.Create(Ms(75));
+                reach["conditionElapsed"] = JsonValue.Create(Ms(75));
+                c["firstConfirmedAt"] = JsonValue.Create(Ms(75));
+                c["lastConfirmedAt"] = JsonValue.Create(Ms(75));
+                if (problem == "different-action-incomplete")
+                {
+                    a["reaches"]![0]!["previousActionNumber"] = null;
+                    reach["actionReferenceIncomplete"] = true;
+                }
+                break;
+            case "truncated-single-reach":
+                c["reaches"] = new JsonArray();
+                c["lastConfirmedAt"] = JsonValue.Create(Ms(41));
+                break;
             case "negative-count": pointFile["checkpoints"]![0]!["reachCount"] = -1; break;
             case "invalid-time": pointFile["checkpoints"]![0]!["lastConfirmedAt"] = "00:00:00"; break;
             case "null-item": pointFile["checkpoints"]![2] = null; break;
@@ -250,6 +294,80 @@ public sealed partial class CheckpointReportTests : IDisposable
         Assert.Empty(review.Checkpoints);
         Assert.Equal("Passed", review.Run.State);
         Assert.Equal("OmittedOnSuccess", review.Run.Details[0].State);
+        var qa = await Report(true, "--allow-root", root, "--run", store.DirectoryPath,
+            "--approve-sharing", store.RunId, "--reviewed-for-secrets", "--qa-checkpoint", "A");
+        Assert.Equal(2, qa.Exit);
+        Assert.DoesNotContain("playtestProgress", qa.Text);
+    }
+
+    [Fact]
+    public async Task OpaqueTraceReferencesRetainSafeTextAndMarkOmittedValues()
+    {
+        var evidence = Evidence();
+        var initial = evidence[1].Initial! with { TraceObservationIds = ["状態:1", "private-echo", "a\nb"] };
+        evidence[1] = evidence[1] with { Initial = initial };
+        var detail = await Review(Save(evidence));
+        var reach = detail.Checkpoints[1].Evidence.Initial!;
+        Assert.Equal("状態:1", Assert.Single(reach.TraceObservationIds));
+        Assert.True(reach.TraceReferencesIncomplete);
+    }
+
+    [Fact]
+    public async Task TrueDuringACursorGapAndConsistentSharedActionAreValid()
+    {
+        var evidence = Evidence();
+        var a = evidence[0];
+        evidence[0] = a with { UnknownSamples = 0, LastUnknownCode = null,
+            Losses = [new(Ms(75), Ms(75), false, 3, false, true, null)] };
+        evidence[2] = evidence[2] with { Reaches = [a.Reaches[0]], FirstConfirmedAt = Ms(75), LastConfirmedAt = Ms(75) };
+        var detail = await Review(Save(evidence));
+        Assert.Equal("Saved", detail.CheckpointState);
+        Assert.True(Assert.Single(detail.Checkpoints[0].Evidence.Losses).Gap);
+        Assert.Equal(1, Assert.Single(detail.Checkpoints[2].Evidence.Reaches).PreviousActionNumber);
+    }
+
+    [Fact]
+    public async Task AlternatePathCaseRequiresTheSameDirectoryAndPreservesExactDocumentAndApprovalIds()
+    {
+        var store = Enumerable.Range(0, 16).Select(_ => Save()).First(s => s.RunId != s.RunId.ToUpperInvariant());
+        var upper = store.RunId.ToUpperInvariant();
+        var alternate = Path.Combine(Runs, upper);
+        string[] args = ["--allow-root", root, "--run", alternate];
+        if (!Directory.Exists(alternate))
+        {
+            Directory.CreateDirectory(alternate);
+            foreach (var file in Directory.GetFiles(store.DirectoryPath))
+                File.Copy(file, Path.Combine(alternate, Path.GetFileName(file)));
+            Assert.NotEqual(FileIdentity.ReadDirectory(store.DirectoryPath), FileIdentity.ReadDirectory(alternate));
+            Assert.Equal(2, (await Report(true, args)).Exit);
+        }
+        else
+        {
+            var displayed = await Report(true, args);
+            Assert.Equal(0, displayed.Exit);
+            using var output = JsonDocument.Parse(displayed.Text);
+            var detail = output.RootElement.GetProperty("details");
+            Assert.Equal("Passed", detail.GetProperty("run").GetProperty("state").GetString());
+            Assert.Equal(store.RunId, detail.GetProperty("run").GetProperty("runId").GetString());
+            Assert.Equal("Saved", detail.GetProperty("checkpointState").GetString());
+            string[] share = [..args, "--qa-checkpoint", "A", "--reviewed-for-secrets", "--approve-sharing"];
+            Assert.Equal(0, (await Report(true, [..share, store.RunId])).Exit);
+            Assert.Equal(2, (await Report(true, [..share, upper])).Exit);
+        }
+
+        void ChangeId(string name)
+        {
+            var file = Path.Combine(store.DirectoryPath, name + ".json");
+            var value = JsonNode.Parse(File.ReadAllBytes(file))!;
+            value["runId"] = upper;
+            File.WriteAllText(file, value.ToJsonString());
+        }
+        ChangeId("result");
+        var mismatch = await Review(store);
+        Assert.Equal("ResultUnreadable", mismatch.Run.State);
+        Assert.Null(mismatch.Run.Result);
+        ChangeId("completion");
+        Assert.Equal("CompletionUnreadable", (await Review(store)).CheckpointState);
     }
 
     [Fact]
@@ -375,6 +493,28 @@ public sealed partial class CheckpointReportTests : IDisposable
         Assert.True(point.GetProperty("historyOmitted").GetBoolean());
         Assert.Empty(point.GetProperty("reaches").EnumerateArray());
         Assert.Equal(JsonValueKind.Null, point.GetProperty("lastRunUs").ValueKind);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    public async Task QaTimeLimitAppliesBeforeConvertingToMicroseconds(int extraTicks, bool omit)
+    {
+        var evidence = Evidence();
+        var reaches = evidence[0].Reaches.ToArray();
+        var time = TimeSpan.FromDays(1) + TimeSpan.FromTicks(extraTicks);
+        reaches[1] = reaches[1] with { RunElapsed = time };
+        evidence[0] = evidence[0] with { Reaches = reaches, LastConfirmedAt = time };
+        var store = Save(evidence);
+        var (exit, text) = await Report(true, "--allow-root", root, "--run", store.DirectoryPath,
+            "--approve-sharing", store.RunId, "--reviewed-for-secrets", "--qa-checkpoint", "A");
+        Assert.Equal(0, exit);
+        using var doc = JsonDocument.Parse(text);
+        var point = doc.RootElement.GetProperty("details").GetProperty("playtestProgress").GetProperty("checkpoints")[0];
+        Assert.Equal(2, point.GetProperty("reachCount").GetInt32());
+        Assert.Equal(omit ? 0 : 2, point.GetProperty("reaches").GetArrayLength());
+        if (omit) Assert.Equal(JsonValueKind.Null, point.GetProperty("lastRunUs").ValueKind);
+        else Assert.Equal(86_400_000_000L, point.GetProperty("lastRunUs").GetInt64());
     }
 
     public void Dispose() { if (Directory.Exists(root)) Directory.Delete(root, true); }
