@@ -11,6 +11,10 @@ public sealed record PlannerExchangeResult(string Code, ContractDocument? Docume
 /// <summary>Bounded completed JSON exchange. No file, network, secret or execution authority.</summary>
 public static class PlannerExchange
 {
+    public const int MaxBytes = ContractDecoder.MaxBytes;
+    public const int MaxDepth = ContractDecoder.MaxDepth;
+    public const int MaxNodes = ContractDecoder.MaxNodes;
+
     public static PlannerExchangeResult Validate(byte[] completedJson, string expectedKind)
     {
         if (expectedKind is not ("plannerInput" or "plannerDecision")) throw new ArgumentException("PlannerKindRequired");

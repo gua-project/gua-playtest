@@ -7,6 +7,9 @@ public sealed record BudgetSnapshot(long Actions, long ReservedActions, long Dec
 /// belong to the scheduler. The owner does not delay or reschedule any input.</summary>
 internal readonly record struct SegmentWindow(TimeSpan Duration, TimeSpan AfterFirstInput)
 {
+    // A proposed real safety deadline may only reduce the owner's ceiling.
+    // Simulation offsets do not consume a matching amount of real time.
+    public TimeSpan? ExecutionTimeout { get; init; }
     public static SegmentWindow FromOffsets(long first, long end)
     {
         if (first < 0 || end < first) throw new ArgumentOutOfRangeException(nameof(first));

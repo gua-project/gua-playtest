@@ -22,6 +22,9 @@ public sealed class RunArtifactStore
     private PrimaryResult? primary;
     private bool completionAttempted;
     private bool persistenceIncomplete;
+    private (RunIdentity Identity, string Hash, JsonElement Copy)? checkpointSource;
+    private IReadOnlyList<CheckpointResult>? frozenCheckpoints;
+    private bool? goalVerified;
     private long sanitizedChars;
     private bool completedSuccessfully;
     private Gua.Playtest.Runner.Replay.ReplayOutcome? certifiedReplay;
@@ -70,7 +73,10 @@ public sealed class RunArtifactStore
             var files = artifacts.Where(x => x.State == ArtifactState.Saved).SelectMany(x =>
                 new[] { new ArtifactFileReference(x.FileName!, x.Bytes!.Value, x.Sha256!) }.Concat(x.AdditionalFiles ?? [])).ToArray();
             if (files.Length > limits.MaxItems || files.Any(x => x.Bytes <= 0 || x.Bytes > limits.MaxFileBytes)) return false;
-            var summaries = EncodeCompletion(outcome, artifacts, cleanupObservations, finishedAt);
+            // Always leave room to publish the result even if the private sidecar
+            // cannot be saved after the Gua bundle has been admitted.
+            var summaries = EncodeCompletion(outcome, artifacts, cleanupObservations, finishedAt,
+                NeedsCheckpoints(outcome) ? new(ArtifactState.SaveFailed) : null);
             return checked(usedBytes + files.Sum(x => x.Bytes) + summaries.Completion.Length + summaries.Result.Length) <= limits.MaxRunBytes;
         }
         catch (Exception error) when (error is ArtifactLimitException or InvalidDataException or JsonException or OverflowException)
@@ -130,6 +136,7 @@ public sealed class RunArtifactStore
             long sourceBytesRead = 0;
             var inputNodes = 0;
             string? scenarioCopyHash = null;
+            JsonElement? checkpointCopy = null;
             foreach (var input in metadata.Inputs)
             {
                 var safe = Encode(input.Document, out var nodeCount);
@@ -167,6 +174,9 @@ public sealed class RunArtifactStore
                             }
                             sourceSha256 = Convert.ToHexStringLower(SHA256.HashData(source));
                             if (sourceSha256 != identity.ScenarioSha256) throw new InvalidDataException("RunIdentityScenarioHashMismatch");
+                            if (input.Document.TryGetProperty("checkpoints", out var declared) &&
+                                declared.ValueKind == JsonValueKind.Array && declared.GetArrayLength() != 0)
+                                checkpointCopy = fixedInput.RootElement.Clone();
                         }
                     }
                     if (identity is not null && fixedInput.RootElement.ValueKind == JsonValueKind.Object &&
@@ -185,13 +195,21 @@ public sealed class RunArtifactStore
             Publish("run.json", Encode(new { kind = "playtestRunStorage", storageVersion = 1, runId = RunId,
                 executionState = ExecutionState.Preparing, identity, metadata.Profile, metadata.Settings, metadata.Versions, inputs,
                 metadata.StartedAt }), cancellationToken);
+            if (checkpointCopy is { } copy) checkpointSource = (identity!, scenarioCopyHash!, copy);
             // Stored identity aids read-only history; only the explicit Replay entry point grants trial authority.
             ReplayIdentity = replayIdentity;
         });
     /// <summary>Snapshot machine authority at confirmation, before diagnostics or input/resource release.</summary>
     public PersistenceResult ConfirmPrimary(RunSnapshot snapshot, IReadOnlyList<ObservationReference> observations,
         IReadOnlyList<DecisionReference> decisions, CancellationToken cancellationToken = default)
-        => ConfirmPrimary(snapshot.Primary, observations, decisions, snapshot.Exceptions, cancellationToken, snapshot.Events);
+    {
+        if (primary is null)
+        {
+            frozenCheckpoints = snapshot.Checkpoints;
+            goalVerified = snapshot.GoalVerified;
+        }
+        return ConfirmPrimary(snapshot.Primary, observations, decisions, snapshot.Exceptions, cancellationToken, snapshot.Events);
+    }
 
     public PersistenceResult ConfirmPrimary(PrimaryResult result, IReadOnlyList<ObservationReference> observations,
         IReadOnlyList<DecisionReference> decisions, IReadOnlyList<ExceptionEvidence> exceptions,
@@ -244,7 +262,22 @@ public sealed class RunArtifactStore
             var identities = new HashSet<FileIdentity>();
             SeedSummaryIdentities(identities);
             foreach (var receipt in artifacts) ValidateReceipt(receipt, outcome.Primary, associated, identities, cancellationToken);
-            var summaries = EncodeCompletion(outcome, artifacts, cleanupObservations, finishedAt);
+            CheckpointReceipt? checkpoints = null;
+            if (NeedsCheckpoints(outcome))
+            {
+                var written = Attempt(() =>
+                {
+                    var bytes = EncodeCheckpoints(outcome);
+                    var receipt = new CheckpointReceipt(ArtifactState.Saved, bytes.Length, Hash(bytes));
+                    var reserved = EncodeCompletion(outcome, artifacts, cleanupObservations, finishedAt, receipt);
+                    if (usedBytes + bytes.Length + reserved.Completion.Length + reserved.Result.Length > limits.MaxRunBytes)
+                        throw new ArtifactLimitException();
+                    Publish(CheckpointArchive.FileName, bytes, cancellationToken);
+                    checkpoints = receipt;
+                });
+                if (!written.Saved) checkpoints = new(ArtifactState.SaveFailed);
+            }
+            var summaries = EncodeCompletion(outcome, artifacts, cleanupObservations, finishedAt, checkpoints);
             if (usedBytes + summaries.Completion.Length + summaries.Result.Length > limits.MaxRunBytes) throw new ArtifactLimitException();
             Publish("completion.json", summaries.Completion, cancellationToken);
             Publish("result.json", summaries.Result, cancellationToken);
@@ -253,14 +286,41 @@ public sealed class RunArtifactStore
         return saved with { PostProcessingIncomplete = persistenceIncomplete || !outcome.PostProcessingComplete ||
             artifacts.Any(x => x.State is ArtifactState.CaptureFailed or ArtifactState.SaveFailed) };
     }
+    private bool NeedsCheckpoints(RunOutcome outcome) => outcome.Checkpoints.Count > 0 ||
+        frozenCheckpoints is not null && checkpointSource is not null;
+
+    private byte[] EncodeCheckpoints(RunOutcome outcome)
+    {
+        if (checkpointSource is not { } source || !ReferenceEquals(frozenCheckpoints, outcome.Checkpoints) ||
+            redactor.Sensitive("checkpoints")) throw new InvalidDataException("CheckpointBindingInvalid");
+        var definitions = CheckpointLabel.Read(source.Copy);
+        var archive = new CheckpointArchive(1, RunId, source.Identity, source.Hash,
+            outcome.Checkpoints.Select(point => CheckpointArchive.Redact(point, redactor)).ToArray());
+        archive.Validate(RunId, source.Identity, source.Hash, definitions);
+        using var buffer = new LimitedBuffer(limits.MaxFileBytes);
+        using (var writer = new Utf8JsonWriter(buffer)) JsonSerializer.Serialize(writer, archive, CheckpointArchive.Json);
+        var bytes = buffer.ToArray();
+        var reader = new Utf8JsonReader(bytes);
+        int count = 0;
+        while (reader.Read())
+        {
+            if (reader.TokenType is JsonTokenType.EndObject or JsonTokenType.EndArray) continue;
+            if (++count > limits.MaxItems || reader.TokenType is JsonTokenType.String or JsonTokenType.PropertyName &&
+                reader.GetString()!.Length > limits.MaxStringChars) throw new ArtifactLimitException();
+        }
+        return bytes;
+    }
+
     private (byte[] Completion, byte[] Result, bool Success) EncodeCompletion(RunOutcome outcome,
-        IReadOnlyList<ArtifactReceipt> artifacts, IReadOnlyList<ObservationReference> cleanupObservations, DateTimeOffset finishedAt)
+        IReadOnlyList<ArtifactReceipt> artifacts, IReadOnlyList<ObservationReference> cleanupObservations, DateTimeOffset finishedAt,
+        CheckpointReceipt? checkpoints)
     {
         var issues = outcome.PostProcessing.ToList();
-        if (persistenceIncomplete || artifacts.Any(x => x.State is ArtifactState.CaptureFailed or ArtifactState.SaveFailed))
+        if (persistenceIncomplete || checkpoints?.State == ArtifactState.SaveFailed ||
+            artifacts.Any(x => x.State is ArtifactState.CaptureFailed or ArtifactState.SaveFailed))
             issues.Add(new(PostProcessingReason.ArtifactFailed));
         var completion = Encode(new { kind = "playtestCompletionStorage", storageVersion = 1, runId = RunId,
-            artifacts, observations = cleanupObservations, postProcessing = issues });
+            artifacts, observations = cleanupObservations, postProcessing = issues, checkpoints, goalVerified });
         var document = new ResultDocument(RunId, outcome.Primary.Status, outcome.Primary.Cause.Phase.ToString(),
             outcome.Primary.Cause.Origin.ToString(), outcome.Primary.Cause.Reason.ToString(),
             new(issues.All(x => x.Reason == PostProcessingReason.Cancelled), issues.Select(x => x.Reason.ToString()).Distinct().ToArray()), finishedAt);
@@ -331,7 +391,7 @@ public sealed class RunArtifactStore
             reference.FileName.AsSpan().Count('/') > 7) throw new InvalidDataException("ArtifactReceiptInvalid");
         var segments = reference.FileName.Split('/');
         if (segments.Length > 8 || segments.Any(x => !FileSegment(x)) ||
-            new[] { "run.json", "primary.json", "completion.json", "result.json" }.Contains(segments[0], StringComparer.OrdinalIgnoreCase) ||
+            new[] { "run.json", "primary.json", "completion.json", "result.json", CheckpointArchive.FileName, "video" }.Contains(segments[0], StringComparer.OrdinalIgnoreCase) ||
             reference.Bytes <= 0 || reference.Bytes > limits.MaxFileBytes || reference.Sha256 is null ||
             reference.Sha256.Length != 64 || reference.Sha256.Any(x => !(x is >= '0' and <= '9' or >= 'a' and <= 'f')) ||
             !associated.Add(reference.FileName)) throw new InvalidDataException("ArtifactReceiptInvalid");

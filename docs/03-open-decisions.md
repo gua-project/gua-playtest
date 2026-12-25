@@ -57,6 +57,8 @@ Gua Timed Segment の入力解除・中立確認に必要な実時間も、こ�
 
 Environment には有限の上限を明示します。Run の時間・件数上限と後処理の時間配分は [実行契約](execution.md) にあります。Trace の 100 step は合意済みです。8行動・3反復・3回復や 20ms は起票時の提案・説明に使った値です。実行時に適用する上限は、[保存](artifacts.md)、[回復](exploration.md)、[CLI](cli.md) の各契約で確認します。
 
+[台本型 Explore](planner-exploration.md) では、開始前に `environment.limits` の `stagnationActionLimit`、`stagnationRepeatLimit`、`recoveryDecisionLimit` を固定し、結果の `details.exploration.thresholds` に出所と値を残します。待機と再同期には `waitTimeoutMilliseconds`、観測には `maxObservationNodes` と `maxObservationBytes` を適用します。台本からこれらの値を変更する機能はありません。
+
 ## OPEN-11 配布と互換性の実測値
 
 現行 SDK の依存とパッケージ検査は [文書契約](contracts.md) と [Gua bridge](gua-bridge.md#distribution-purpose) にあります。配布時の互換性を示すには、対象のネイティブ配布物、エンジン、OS、Viewer、Codex の組み合わせで実行した証拠が必要です。

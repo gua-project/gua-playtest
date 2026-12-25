@@ -3,6 +3,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Gua.Playtest.Runner.Artifacts;
 
+internal sealed class ArtifactAliasException : IOException { }
+
 /// <summary>Filesystem identity from the same open handle used for hash readback; names and content
 /// equality cannot identify hard links. Uses only installed OS APIs, with no Gua/native engine dependency.</summary>
 internal readonly record struct FileIdentity(ulong Device, ulong Low, ulong High = 0)
@@ -50,11 +52,13 @@ internal readonly record struct FileIdentity(ulong Device, ulong Low, ulong High
         using var directoryHandle = new SafeFileHandle(new IntPtr(descriptor), ownsHandle: true);
         return Read(directoryHandle, directory: true);
     }
-    internal static FileIdentity Read(SafeFileHandle handle, bool directory = false)
+    internal static FileIdentity Read(SafeFileHandle handle, bool directory = false, bool singleLink = false)
     {
         if (OperatingSystem.IsWindows())
         {
             if (GetFileType(handle) != 1 /* FILE_TYPE_DISK */) throw new InvalidDataException("ArtifactNotRegular");
+            if (singleLink && (!GetFileStandardInfo(handle, 1 /* FileStandardInfo */, out var standard, 24) ||
+                standard.NumberOfLinks != 1)) throw new ArtifactAliasException();
             if (directory)
             {
                 if (!GetFileAttributesByHandle(handle, 9 /* FileAttributeTagInfo */, out var attributes, 8))
@@ -67,8 +71,10 @@ internal readonly record struct FileIdentity(ulong Device, ulong Low, ulong High
         }
         if (OperatingSystem.IsLinux())
         {
-            if (Statx(handle, "", 0x1000 /* AT_EMPTY_PATH */, 0x101 /* STATX_TYPE | STATX_INO */, out var info) != 0 ||
-                (info.Mask & 0x101) != 0x101) throw new IOException("FileIdentityUnavailable");
+            var mask = singleLink ? 0x105u : 0x101u; // STATX_TYPE | STATX_INO [+ STATX_NLINK]
+            if (Statx(handle, "", 0x1000 /* AT_EMPTY_PATH */, mask, out var info) != 0 ||
+                (info.Mask & mask) != mask) throw new IOException("FileIdentityUnavailable");
+            if (singleLink && info.Links != 1) throw new ArtifactAliasException();
             if ((info.Mode & 0xf000) != (directory ? 0x4000 : 0x8000)) throw new InvalidDataException("ArtifactTypeInvalid");
             return new(((ulong)info.DeviceMajor << 32) | info.DeviceMinor, info.Inode);
         }
@@ -76,6 +82,7 @@ internal readonly record struct FileIdentity(ulong Device, ulong Low, ulong High
         {
             var code = RuntimeInformation.ProcessArchitecture == Architecture.X64 ? MacStat64(handle, out var info) : MacStat(handle, out info);
             if (code != 0) throw new IOException("FileIdentityUnavailable");
+            if (singleLink && info.Links != 1) throw new ArtifactAliasException();
             if ((info.Mode & 0xf000) != (directory ? 0x4000 : 0x8000)) throw new InvalidDataException("ArtifactTypeInvalid");
             return new(info.Device, info.Inode);
         }
@@ -85,11 +92,14 @@ internal readonly record struct FileIdentity(ulong Device, ulong Low, ulong High
     private struct WindowsId { public ulong Volume, Low, High; }
     [StructLayout(LayoutKind.Sequential)]
     private struct WindowsAttributes { public uint Attributes, ReparseTag; }
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    private struct WindowsStandard { [FieldOffset(16)] public uint NumberOfLinks; }
     // Linux UAPI statx ABI is architecture-independent, size 0x100.
     [StructLayout(LayoutKind.Explicit, Size = 256)]
     private struct LinuxStatx
     {
         [FieldOffset(0)] public uint Mask;
+        [FieldOffset(16)] public uint Links;
         [FieldOffset(28)] public ushort Mode;
         [FieldOffset(32)] public ulong Inode;
         [FieldOffset(136)] public uint DeviceMajor;
@@ -101,6 +111,7 @@ internal readonly record struct FileIdentity(ulong Device, ulong Low, ulong High
     {
         [FieldOffset(0)] public uint Device;
         [FieldOffset(4)] public ushort Mode;
+        [FieldOffset(6)] public ushort Links;
         [FieldOffset(8)] public ulong Inode;
     }
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -109,6 +120,9 @@ internal readonly record struct FileIdentity(ulong Device, ulong Low, ulong High
     [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileAttributesByHandle(SafeFileHandle handle, int informationClass, out WindowsAttributes info, uint size);
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileStandardInfo(SafeFileHandle handle, int informationClass, out WindowsStandard info, uint size);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern SafeFileHandle CreateFileW(string path, uint access, uint sharing, IntPtr security,
         uint disposition, uint flags, IntPtr template);

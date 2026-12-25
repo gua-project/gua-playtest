@@ -115,6 +115,8 @@ Static validation proves structure, bounded decoding, finite values, fixed-refer
 
 `StaticContractValidator.DiagnoseFileAsync` returns the same validation result as the existing adapter plus [version 1 diagnostics](authoring.md). Positions come from the admitted bytes. Lines and UTF-16 columns are one-based, end exclusive. The CLI exports local editor copies using `ContractSchemas.ReadEditorSchemas()`. Rewriting schema references for editors leaves the pinned resources, document fields, numeric checks and fixed-reference rules unchanged.
 
+`DiagnoseWithFilesAsync` also returns the validated snapshot on success. [Catalog analysis and lint](scenario-analysis.md) use its retained documents and `ValidatedFile.Locate` for source ranges. The public catalog wire models live in `Gua.Playtest.Core.Contracts`. The bridge captures v1 session observations only. A build-wide declaration uses the separate v2 input contract. Neither input extends Scenario v1 or supplies runtime authority. Explicit lint fixes change source bytes and invalidate existing pins.
+
 ## Dashboard registration and matching
 
 The explicit scenarioRegistry file is the population; no discovery from Run directories or parent files occurs. It lists unique stable scenarioId, definitionVersion, and hash-pinned Scenario file; both ID and definitionVersion must agree with the referenced Scenario. Names and paths are not identity. Content changes require a new hash even when a definitionVersion was mistakenly kept. The registry file may be updated explicitly outside the read-only dashboard.
@@ -135,5 +137,6 @@ Run matching uses `(scenarioId, definitionVersion, scenarioSha256, buildId, envi
 | OPEN-10 | Explicit finite limits and documented locations | #6/#12/#15 |
 | OPEN-12 | Model/schema names and actual Issue mapping | #15/#17 |
 | DASH-001..004 | Registry, identities, roots and update contract | #9/#15/#26/#17/#18 |
+| DASH-005..006 | [Bound private progress](artifacts.md#チェックポイントの保存), [local report and synchronized video](dashboard.md), [QA projection](cli.md#qa-用の項目を選ぶ) | #9/#26/#92/#99/#113/#114/#115 |
 
 Static fixtures and unit tests are evidence for forms and paths only. Explore/Replay shared-Goal scoring, actual host/version capabilities, full adoption and browser/distribution acceptance remain linked integration obligations, not claims made by static tests.

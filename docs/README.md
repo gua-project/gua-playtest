@@ -9,17 +9,21 @@
 | どのコマンドでゲームを起動できるか | [CLI のコマンド一覧](cli.md) |
 | ひな形を作り、ゲーム固有の ID と型を調べたい | [init とプロジェクト検証](authoring.md#init)、[inspect と公開カタログ](authoring.md#inspect) |
 | JSON・YAML の補完を使い、ゲーム起動前に誤りを直したい | [スキーマの書き出し、validate と explain](authoring.md) |
+| 公開 ID、型、操作の引数、条件の矛盾を調べたい | [カタログ照合と lint](scenario-analysis.md) |
 | 旧 Runner の資格情報・端末名・ビルド設定を移行したい | [Gua QA 1.0.0 への移行](qa-migration.md) |
 | Windows でゲームを起動して観測したい | [observe-run](observation-runtime.md) |
 | 指定した UI を最大１回クリックしたい | [click-run](single-ui-runtime.md) |
 | 公開されたゲーム操作や物理キーを送信したい | [input-run](gua-bridge.md#input-run) |
 | ゲーム開始前にセーブやチェックポイントをロードしたい | [開始条件とロードの承認](preparation.md#fixture-load) |
-| Player の公開 UI を台本型 Planner で操作したい | [scripted-explore-run](scripted-explore-runtime.md) |
+| 操作の再判断・待機・停滞からの回復を台本で試したい | [explore --planner-script](planner-exploration.md) |
+| Player の公開 UI を1回操作して Recording を残したい | [scripted-explore-run](scripted-explore-runtime.md) |
+| 公開可能なゲーム画面を GPT-Live-1.2 と共有して選択肢を操作したい | [Live Planner の実行手順と検証結果](live-planner.md) |
 | 初期条件と検証点を含む UI 操作列を再生したい | [replay / replay-run](replay-runtime.md) |
 | Player の Recording を候補・試行・明示採用・別 Run での再生に使いたい | [Player Recording からの再生手順](scripted-explore-replay.md) |
 | Replay と Plan 採用で何を検証したか調べたい | [要件別の試験と証拠の範囲](replay-plan-evidence.md) |
 | Scenario、Environment、Plan、結果の形式を確かめたい | [文書契約](contracts.md)、[スキーマ](schemas/) |
 | 途中目標の公開範囲を決め、実行後に到達順・再達成・観測の欠損を確認したい | [Scenario の表示情報と Checkpoint](scenario-checkpoints.md) |
+| ビルド別に未実行を探し、Run ごとの達成一覧、録画位置や共通 Viewer を開きたい | [ローカルダッシュボード](dashboard.md)、[単体 HTML と QA 向け出力](cli.md#保存済みの-trace-と-run-を読む) |
 | 値の比較、複数対象、時間条件を調べたい | [Assertion](assertions.md)、[Condition](conditions.md) |
 | 起動、接続、開始状態、プロセスの所有権を調べたい | [実行の準備](preparation.md) |
 | 合否の確定、期限、予算、後処理の規則を調べたい | [Run の実行契約](execution.md) |

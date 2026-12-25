@@ -1,5 +1,8 @@
 # Explore orchestration
 
+[Windows scripted Explore](planner-exploration.md) is a runnable composition
+of the driver with public Player reads, private progress and bounded recovery.
+
 `ExploreDriver.ExecuteRunningAsync` composes inside the existing `RunExecutor`
 execute callback, after its certified Running boundary. Supply the existing
 `RunSession`, `PlannerGate`, Planner, cleanup owner and authoritative initial
@@ -14,11 +17,17 @@ using existing host operations. Its synchronous reads and sends use
 `IExploreCalls` to marshal onto the Run owner; a send invokes `beforeSend` exactly
 once immediately before dispatch and returns its actual acknowledgement.
 An acknowledgement that omitted this guard consumes an uncertain attempt and
-terminates as unconfirmed; recording that evidence grants no dispatch permission.
+terminates as unconfirmed. The owner retains this evidence on the approval
+even if the adapter translates the exception into a success or failure receipt.
+Successful input cleanup cannot confirm the unguarded send.
 OnGoal closes the unsent suffix. `ExploreDispatchClosedByGoalException` signals
 that owner decision before the next send callback runs. A trusted work adapter
 stops sending and confirms only the actual prefix and neutral input cleanup
-before returning Completed; other failures remain Failed or Unconfirmed.
+before returning Completed. Other failures remain Failed or Unconfirmed.
+If the dispatch guard rejects a suffix after a send, no new Planner turn
+can start. The owner continues monitoring the executor through its cleanup
+receipt, subject to the original deadline, cancellation and terminal evidence.
+The sent prefix remains unconfirmed even if Goal arrives during cleanup.
 `Completed` requires a confirmed result and neutral owned inputs. A missing or
 uncertain receipt terminates through the existing failure rules. Worker callbacks
 must be short and synchronous. Elapsed waits use the authoritative condition
@@ -79,7 +88,10 @@ runtime identity replacement do not reset history.
 The trusted host may supply a comparable semantic situation. Exclude volatile
 revision, frame, animation and runtime identity from that projection. Repetition
 compares the whole approved action and its before/after situation, including
-repeated multi-action routes. Missing or oversized situations break comparability.
+repeated multi-action routes. Missing, empty, partially null or oversized
+situations break comparability. With a progress definition, any missing sample
+also breaks that sequence and the no-progress streak, even if the final sample
+is present. Without definitions, explicit comparable situations remain usable.
 History retains at most 1,000 action boundaries; a larger configured repeat
 threshold cannot be established within this history. Progress reads are bounded
 and contract validated. Private values, milestone definitions and metric scores

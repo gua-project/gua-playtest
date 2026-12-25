@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -22,7 +23,12 @@ public sealed record BridgeSessionIdentity(string SourceId, ulong SessionEpoch, 
     public ulong WorldRevision { get; init; }
 }
 public sealed record UiSnapshotIdentity(string SourceId, ulong SessionEpoch, string Profile, ulong Revision, ulong FrameSequence);
-public sealed record UiSnapshotReads(UiSnapshotIdentity Identity, IReadOnlyList<BridgeReadCollection> Collections);
+public sealed record UiSnapshotReads(UiSnapshotIdentity Identity, IReadOnlyList<BridgeReadCollection> Collections)
+{
+    // The source still supplies a real timestamp for an explicitly empty public scope.
+    public DateTimeOffset? CapturedAt { get; init; }
+}
+public sealed record PlayerFrame(byte[] Png, ulong FrameSequence);
 
 /// <summary>A connection and cursor owned by one Run. Construct a separate instance against
 /// the host's Player/PublicAgent bridge for Planner reads. A caller-supplied profile cannot
@@ -98,12 +104,17 @@ public sealed class BridgeObservations : IDisposable
     public UiSnapshotReads ReadUiSnapshot(IReadOnlyList<JsonObject> reads)
         => ReadUiSnapshot(reads, completeSearch: false);
 
-    private UiSnapshotReads ReadUiSnapshot(IReadOnlyList<JsonObject> reads, bool completeSearch)
+    public UiSnapshotReads ReadPlayerSnapshot(IReadOnlyList<JsonObject> reads)
+        => profile == GuaObservationProfile.Player
+            ? ReadUiSnapshot(reads, completeSearch: false, allowEmpty: true)
+            : throw new InvalidOperationException("PlayerProfileRequired");
+
+    private UiSnapshotReads ReadUiSnapshot(IReadOnlyList<JsonObject> reads, bool completeSearch, bool allowEmpty = false)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed || Volatile.Read(ref interrupted) != 0, this);
-            if (reads.Count == 0 || reads.Count > maxNodes || reads.Any(read =>
+            if (!allowEmpty && reads.Count == 0 || reads.Count > maxNodes || reads.Any(read =>
                 read["target"]?["source"]?.GetValue<string>() != "ui" || read["region"]?.GetValue<string>() != "standard"))
                 throw new ArgumentException("UiSnapshotReadRequired");
             var before = ParseTransport(ObservationCallDiagnostics.Call("observe-snapshot", context.GetObserveSnapshotJson)).GetProperty("document");
@@ -148,7 +159,42 @@ public sealed class BridgeObservations : IDisposable
                 collections.Add(entries.Count == 0 && !completeSearch ? Failure(ReadAvailability.Unavailable, "target-unavailable") :
                     new(capturedAt, ReadAvailability.Available, entries.AsReadOnly()));
             }
-            return new(identity, collections.AsReadOnly());
+            return new(identity, collections.AsReadOnly()) { CapturedAt = capturedAt };
+        }
+    }
+
+    /// <summary>Only an explicitly published Player viewport. Bracket a new capture on
+    /// the same connection with the approved public UI state. Never use diagnostics,
+    /// a cached screenshot, a Debug profile or an OS capture as a fallback.</summary>
+    public PlayerFrame CapturePlayerFrame(UiSnapshotIdentity basis, TimeSpan timeout, CancellationToken token)
+    {
+        lock (gate)
+        {
+            if (profile != GuaObservationProfile.Player || basis.Profile != "Player" || networkProfile is not null)
+                throw new InvalidOperationException("PlayerViewportRequired");
+            void CheckSource()
+            {
+                token.ThrowIfCancellationRequested();
+                var actual = Identify();
+                if (actual.SourceId != basis.SourceId || actual.SessionEpoch != basis.SessionEpoch ||
+                    actual.UiRevision != basis.Revision) throw new InvalidOperationException("PlayerViewportChanged");
+            }
+            CheckSource();
+            var boundary = context.GetContextStatus();
+            if (boundary.SessionEpoch != basis.SessionEpoch || boundary.FrameSequence < basis.FrameSequence)
+                throw new InvalidOperationException("PlayerViewportChanged");
+            var shot = context.CaptureScreenshot(timeout, boundary.FrameSequence);
+            CheckSource();
+            if (shot.RequestId == 0 || shot.SessionEpoch != basis.SessionEpoch || shot.FrameSequence <= boundary.FrameSequence ||
+                shot.DataUri.Length > maxBytes || shot.Width is < 1 or > 1920 || shot.Height is < 1 or > 1080)
+                throw new InvalidOperationException("PlayerViewportInvalid");
+            var png = shot.DecodePng();
+            if (png.Length < 33 || BinaryPrimitives.ReadUInt64BigEndian(png) != 0x89504E470D0A1A0A ||
+                BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(8)) != 13 || !png.AsSpan(12, 4).SequenceEqual("IHDR"u8) ||
+                BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16)) != shot.Width ||
+                BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20)) != shot.Height)
+                throw new InvalidOperationException("PlayerViewportInvalid");
+            return new(png, shot.FrameSequence);
         }
     }
 

@@ -16,8 +16,8 @@ internal sealed class ContractException(string code, string? pointer = null) : E
 internal static class ContractDecoder
 {
     public const int MaxBytes = 4 * 1024 * 1024;
-    private const int MaxDepth = 64;
-    private const int MaxNodes = 50000;
+    public const int MaxDepth = 64;
+    public const int MaxNodes = 50000;
 
     public static JsonObject Decode(byte[] bytes, string extension, SourceMap? source = null)
     {

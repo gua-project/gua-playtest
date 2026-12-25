@@ -772,3 +772,5 @@ GitHubの本文/ラベル/PR/リポジトリは、この文書の作成では変
 #9 の storage envelope は公開 RunDocument と別 adapter で読み、実行 owner が記録する optional identity/start timestamp を消費する。
 #15 は明示 registry/artifact/allowed roots と loopback port を渡し、#17 は対象選択と結果の読み方を説明する。
 #18 と親#1の DASH-001..004 は unit/保存fixture、Gua common report、実Runner、実game build、browser、配布consumerを別の証拠レーンとして対応させる。
+
+[P-115](https://github.com/gua-project/gua-playtest/issues/115) は #112 の方針、#113 の定義・表示、#114 の監視結果を受け、#9 の保存と #26 の閲覧を接続する。DASH-005/006 の検証では、#99 の映像・索引の読み取りと収録処理、#92 の QA 向け公開データと Cloud 送信を分ける。#1 と #18 へ渡す実行証拠と対象外の範囲は [ダッシュボードの検証対応表](dashboard-verification.md)を参照。

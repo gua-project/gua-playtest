@@ -50,10 +50,11 @@ public sealed class PlannerGateTests
         public RunSession Run;
         public PlannerGate Gate;
         public Setup(long actions = 5, long decisions = 5, IClock? gateClock = null,
-            string publicObjective = "Buy through the exposed control", PlannerCheckpoint[]? publicCheckpoints = null)
+            string publicObjective = "Buy through the exposed control", PlannerCheckpoint[]? publicCheckpoints = null,
+            int maxEvidence = 1024)
         {
             var limits = new RunLimits(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1),
-                TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1), actions, decisions, 2, 1024);
+                TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1), actions, decisions, 2, maxEvidence);
             Run = new(limits, Clock, Clock); Run.BeginPreparation(); Run.BeginRunning();
             var projection = new ResourceLimits(5000, actions, decisions, 1000, 1000, 1000, 2000, 1000, 0,
                 1000, 100000, 100, 1024, 12, 4, 2, 100000, 1024, 1024, 100000);
@@ -207,6 +208,25 @@ public sealed class PlannerGateTests
         Assert.Equal(1, s.Run.Budget.Snapshot.Decisions);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void ProposedExecutionTimeoutHasAnExclusiveRealDeadlineEvenOnSimulationTime(int clock)
+    {
+        var s = new Setup();
+        var proposal = Timed(); var request = s.Begin();
+        proposal["segment"]!["clock"] = clock;
+        proposal["segment"]!["executionTimeoutMilliseconds"] = 100;
+        Assert.Equal(PlannerFeedbackCode.BudgetDenied, s.Gate.Adopt(request, Response(request, proposal)).Code);
+        Assert.Equal(0, s.Run.Budget.Snapshot.ReservedActions);
+        request = s.Begin(); proposal["segment"]!["executionTimeoutMilliseconds"] = 101;
+        var approved = Assert.IsType<ApprovedDecision>(s.Gate.Adopt(request, Response(request, proposal)).Approved);
+        Assert.Equal(TimeSpan.FromMilliseconds(101), approved.ResultDeadline);
+        s.Clock.At(approved.ResultDeadline);
+        Assert.Equal(PlannerFeedbackCode.ResponseClosed, approved.BeginDispatch(0));
+        Assert.Equal(0, s.Run.Budget.Snapshot.Actions);
+    }
+
     [Fact]
     public void SegmentCountsOnlyTheUnelapsedSuffixAndDoesNotReapplyItAtRelease()
     {
@@ -224,6 +244,19 @@ public sealed class PlannerGateTests
         Assert.True(decision.ConfirmResult());
         Assert.Equal(PlannerFeedbackCode.Confirmed, decision.Complete());
         Assert.Equal(new BudgetSnapshot(2, 0, 1, 1, 0), s.Run.Budget.Snapshot);
+    }
+
+    [Fact]
+    public void AnUnguardedSendCannotBeConfirmedAfterTheFact()
+    {
+        var s = new Setup(); var request = s.Begin();
+        var approved = s.Gate.Adopt(request, Response(request, Single())).Approved!;
+        approved.RecordUnconfirmedSend(0);
+        Assert.Equal([DeliveryState.Uncertain], approved.Deliveries);
+        Assert.False(approved.ConfirmResult());
+        Assert.Equal(PlannerFeedbackCode.SentUnconfirmed, approved.Complete());
+        Assert.Null(s.Gate.Begin(State()));
+        Assert.Equal(RunReason.ActionUnconfirmed, s.Run.Evaluate()!.Cause.Reason);
     }
 
     [Fact]
@@ -259,6 +292,35 @@ public sealed class PlannerGateTests
         var input = retry.CopyInput(); Assert.Equal("OutputInvalid", input.Feedback.Single()["code"]!.GetValue<string>());
         Assert.DoesNotContain("PRIVATE_MARKER", ContractJson.Serialize(input));
         Assert.NotNull(s.Gate.Adopt(retry, Response(retry, Single())).Approved); // final decision can approve
+    }
+
+    [Theory]
+    [InlineData("finish-and-action")]
+    [InlineData("wait-and-observe")]
+    [InlineData("open-segment")]
+    [InlineData("unbounded-wait")]
+    [InlineData("internal-command")]
+    [InlineData("replace-profile")]
+    public void MultipleKindsAndUnboundedOrPrivilegedCommandsConsumeOnlyOneDecision(string kind)
+    {
+        var s = new Setup(); var request = s.Begin();
+        var proposal = kind switch
+        {
+            "finish-and-action" => Single(),
+            "wait-and-observe" => new JsonObject { ["kind"] = "observe", ["reads"] = new JsonArray(Read()), ["durationMilliseconds"] = 1 },
+            "open-segment" => Timed(),
+            "unbounded-wait" => new JsonObject { ["kind"] = "wait" },
+            "internal-command" => new JsonObject { ["kind"] = "reset" },
+            _ => new JsonObject { ["kind"] = "finish", ["report"] = "goalClaimed", ["profile"] = "Debug" }
+        };
+        if (kind == "finish-and-action") proposal["report"] = "goalClaimed";
+        if (kind == "open-segment") proposal["segment"]!.AsObject().Remove("durationMilliseconds");
+        var rejected = s.Gate.Adopt(request, Response(request, proposal));
+        Assert.Equal(PlannerFeedbackCode.OutputInvalid, rejected.Code);
+        Assert.True(rejected.RetryAllowed);
+        Assert.Null(rejected.Approved);
+        Assert.Equal(new BudgetSnapshot(0, 0, 1, 0, 0), s.Run.Budget.Snapshot);
+        Assert.Equal(PlannerFeedbackCode.ResponseClosed, s.Gate.Adopt(request, Response(request, Single())).Code);
     }
 
     [Theory]
@@ -326,6 +388,63 @@ public sealed class PlannerGateTests
         Assert.Equal(RunOrigin.Host, s.Run.Evaluate()!.Cause.Origin);
         Assert.Null(s.Gate.Begin(State()));
         Assert.Equal(1, s.Run.Budget.Snapshot.Actions);
+    }
+
+    [Fact]
+    public void FirstDispatchRequiresFreshNeutralityEvenAfterAdoption()
+    {
+        var s = new Setup();
+        var request = s.Begin();
+        var approved = s.Gate.Adopt(request, Response(request, Timed())).Approved!;
+        s.Authority.InputsNeutral = false;
+        Assert.Equal(PlannerFeedbackCode.InputsNotNeutral, approved.BeginDispatch(0));
+        Assert.Equal(PlannerFeedbackCode.NotSent, approved.Complete());
+        Assert.Equal(0, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(0, s.Run.Budget.Snapshot.ReservedActions);
+    }
+
+    [Theory]
+    [InlineData("private")]
+    [InlineData("duplicate")]
+    [InlineData("epoch")]
+    [InlineData("profile")]
+    public void InvalidPublicCatalogCannotReachThePlanner(string invalid)
+    {
+        var s = new Setup();
+        var state = State();
+        var definition = JsonNode.Parse("""
+            {"id":"jump","description":"Jump","valueType":"button","active":true,
+             "holdable":false,"bindings":[],"risk":"safe","requiresConfirmation":false}
+            """)!.AsObject();
+        var actions = state.ActionDefinitions["actions"]!.AsArray();
+        actions.Add(definition);
+        if (invalid == "private") definition["agentExposure"] = "private";
+        if (invalid == "duplicate") actions.Add(definition.DeepClone());
+        if (invalid == "epoch") state.ActionDefinitions["sessionEpoch"] = 2;
+        if (invalid == "profile") state.Observation["profile"] = "Debug";
+        Assert.Throws<ArgumentException>(() => s.Gate.Begin(state));
+        Assert.Equal(0, s.Run.Budget.Snapshot.Decisions);
+    }
+
+    [Fact]
+    public void AListedWaitStillRequiresAllItsNestedReadsToBePublic()
+    {
+        var s = new Setup();
+        var hidden = Read(); hidden["field"] = "enabled";
+        var condition = new JsonObject
+        {
+            ["kind"] = "any", ["conditions"] = new JsonArray(new JsonObject
+            {
+                ["kind"] = "assertion", ["read"] = hidden, ["quantifier"] = "one",
+                ["operator"] = "equals", ["expected"] = new JsonObject { ["type"] = "bool", ["value"] = true }
+            })
+        };
+        var request = s.Gate.Begin(State() with { PublicWaitConditions = [condition] })!;
+        var decision = new JsonObject { ["kind"] = "wait", ["condition"] = condition, ["timeoutMilliseconds"] = 100 };
+        var refusal = s.Gate.Adopt(request, Response(request, decision));
+        Assert.Equal(PlannerFeedbackCode.PermissionDenied, refusal.Code);
+        Assert.True(refusal.RetryAllowed);
+        Assert.DoesNotContain("enabled", ContractJson.Serialize(s.Begin().CopyInput()));
     }
 
     [Fact]
@@ -417,6 +536,22 @@ public sealed class PlannerGateTests
     }
 
     [Fact]
+    public void ARealEmptyCollectionRemainsAvailableAndHasAnExplicitZeroLength()
+    {
+        var s = new Setup();
+        var state = State();
+        var inventory = JsonNode.Parse("""{"target":{"source":"world"},"region":"property","name":"inventory","valueType":{"type":"list","elementType":"string"}}""")!.AsObject();
+        state.Observation["sources"]![0]!["source"] = "world";
+        state.Observation["reads"]![0]!["read"] = inventory.DeepClone();
+        state.Observation["reads"]![0]!["value"] = JsonNode.Parse("""{"type":"list","elementType":"string","value":[]}""");
+        var input = s.Gate.Begin(state with { PublicReads = [inventory] })!.CopyInput();
+        var item = Assert.Single(input.Observation["reads"]!.AsArray())!;
+        Assert.True(input.Observation["complete"]!.GetValue<bool>());
+        Assert.Equal("available", item["status"]!.GetValue<string>());
+        Assert.Empty(item["value"]!["value"]!.AsArray());
+    }
+
+    [Fact]
     public void LostBaselineRequiresHostResynchronizationAndNeutralInputs()
     {
         var s = new Setup(); s.Authority.RequiresResynchronization = true;
@@ -444,15 +579,30 @@ public sealed class PlannerGateTests
     private sealed class BlockedPlanner(List<string> order) : IPlanner<PlannerInputDocument, PlannerReply>
     {
         public TaskCompletionSource<PlannerReply> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ValueTask<PlannerReply> DecideAsync(PlannerInputDocument input, CancellationToken token)
-        { token.Register(() => order.Add("cancel-planner")); return new(Completion.Task); }
+        { token.Register(() => order.Add("cancel-planner")); Started.SetResult(); return new(Completion.Task); }
     }
+    [Fact]
+    public async Task OnePermitCannotStartTwoBackendTurns()
+    {
+        var s = new Setup(); var request = s.Begin(); var planner = new BlockedPlanner([]);
+        var first = PlannerTurn.AwaitAsync(s.Gate, request, s.Run, s.Clock, s.Clock, new Feed(), planner, _ => new(true));
+        await Assert.ThrowsAsync<ArgumentException>(() => PlannerTurn.AwaitAsync(s.Gate, request, s.Run,
+            s.Clock, s.Clock, new Feed(), new ImmediatePlanner(new(PlannerReplyStatus.ConnectionFailure)), _ => new(true)).AsTask());
+        planner.Completion.SetResult(new(PlannerReplyStatus.Completed, Response(request, Single())));
+        Assert.NotNull((await first).Adoption!.Approved);
+        Assert.Equal(1, s.Run.Budget.Snapshot.Decisions);
+        Assert.Null(s.Run.Primary);
+    }
+
     [Fact]
     public async Task UnresponsivePlannerClosesAuthorityReleasesThenCancelsAndIgnoresLateReply()
     {
         var s = new Setup(); var request = s.Begin(); var order = new List<string>(); var planner = new BlockedPlanner(order);
         var work = PlannerTurn.AwaitAsync(s.Gate, request, s.Run, s.Clock, s.Clock, new Feed(), planner,
             _ => { Assert.Equal(ExecutionState.Completing, s.Run.State); order.Add("release-inputs"); return new ValueTask<bool>(true); }).AsTask();
+        await planner.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
         s.Clock.At(request.Deadline);
         var result = await work.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(result.Interrupted); Assert.True(result.OwnedInputsReleased);
@@ -535,6 +685,13 @@ public sealed class PlannerGateTests
         Assert.True(result.Interrupted); Assert.True(result.OwnedInputsReleased);
         Assert.Equal(reason, s.Run.Primary!.Cause.Reason); Assert.Equal(RunOrigin.Planner, s.Run.Primary.Cause.Origin);
         Assert.Equal(ResultStatus.Failed, s.Run.Primary.Status);
+        var expected = status switch
+        {
+            PlannerReplyStatus.UsageLimit => PlannerFeedbackCode.PlannerUsageLimit,
+            PlannerReplyStatus.ConnectionFailure => PlannerFeedbackCode.PlannerConnectionFailure,
+            _ => PlannerFeedbackCode.OutputInvalid
+        };
+        Assert.Equal(expected, Assert.Single(s.Gate.Feedback).Code);
     }
 
     [Fact]
@@ -662,9 +819,17 @@ public sealed class PlannerGateTests
     private sealed class TwoCaptureFeed : IRunObservationFeed
     {
         public int Calls;
-        public ValueTask<RunObservation> CaptureAsync(CancellationToken token) => ++Calls <= 2
-            ? new(new RunObservation(TimeSpan.Zero, new([]), new([])))
-            : new(new TaskCompletionSource<RunObservation>().Task);
+        public ValueTask<RunObservation> CaptureAsync(CancellationToken token)
+        {
+            var sample = new RunObservation(TimeSpan.Zero, new([]), new([]));
+            if (++Calls == 2) return new(sample);
+            var capture = new TaskCompletionSource<RunObservation>(TaskCreationOptions.RunContinuationsAsynchronously);
+            // Deliver the first unit when the completed backend supersedes it.
+            // This fixes the test at exactly one pre-join and one post-join
+            // capture irrespective of when the provider worker is scheduled.
+            if (Calls == 1) token.Register(() => capture.TrySetResult(sample));
+            return new(capture.Task);
+        }
         public ValueTask WaitForChangeAsync(CancellationToken token) => new(Task.Delay(Timeout.Infinite, token));
     }
     [Fact]
@@ -677,6 +842,19 @@ public sealed class PlannerGateTests
         Assert.Equal(2, feed.Calls); Assert.True(result.Interrupted); Assert.True(result.OwnedInputsReleased);
         Assert.Equal(RunReason.PlannerOutputInvalid, s.Run.Primary!.Cause.Reason);
     }
+    [Fact]
+    public void AlreadyCancelledAdoptionCannotReserveAnActionOrOpenANewRequest()
+    {
+        var s = new Setup(); var request = s.Begin();
+        var result = s.Gate.Adopt(request, Response(request, Single()), new CancellationToken(true));
+        Assert.Equal(PlannerFeedbackCode.ResponseClosed, result.Code);
+        Assert.Null(result.Approved);
+        Assert.False(result.RetryAllowed);
+        Assert.Equal(0, s.Run.Budget.Snapshot.ReservedActions);
+        Assert.Equal(RunReason.Cancelled, s.Run.Primary!.Cause.Reason);
+        Assert.Null(s.Gate.Begin(State()));
+    }
+
     [Fact]
     public async Task ReturnedDecisionCannotDispatchAfterCallerCancellationCompletes()
     {
@@ -724,6 +902,41 @@ public sealed class PlannerGateTests
     }
     private static PlannerGate Replacement(Setup s, PlannerInputDocument input)
         => new(s.Run, s.Clock, s.Authority, input.RunId, input.Objective, input.Limits);
+    [Fact]
+    public void ReplacementGateRequiresOriginalRunIdentityAndActualLimits()
+    {
+        var s = new Setup(); var first = s.Begin();
+        var input = first.CopyInput(); s.Gate.Cancel(first);
+        Assert.Throws<ArgumentException>(() => Replacement(s, input with { RunId = "new-run" }));
+        Assert.Throws<ArgumentException>(() => Replacement(s, input with
+            { Limits = input.Limits with { StagnationActionLimit = input.Limits.StagnationActionLimit + 1 } }));
+        Assert.NotNull(Replacement(s, input).Begin(State()));
+    }
+
+    [Fact]
+    public void BoundedFeedbackKeepsTheMostRecentReasonsAndAnIndependentCopy()
+    {
+        const int capacity = 32; // RunLimits' actual minimum, shared with gate evidence.
+        var s = new Setup(decisions: 40, maxEvidence: capacity);
+        var first = s.Begin();
+        s.Gate.Adopt(first, []);
+        for (int i = 0; i < capacity - 2; i++)
+            Assert.True(s.Gate.Adopt(s.Begin(), []).RetryAllowed);
+        var second = s.Begin();
+        s.Gate.Adopt(second, Response(second, Single(), runId: "other"));
+        var third = s.Begin();
+        var earlier = third.CopyInput();
+        earlier.Feedback[^1]["code"] = "forged";
+        s.Gate.Adopt(third, []);
+        Assert.Equal(1, s.Gate.OmittedFeedback);
+        var next = s.Begin().CopyInput();
+        Assert.Equal(capacity, next.Feedback.Length);
+        Assert.DoesNotContain(s.Gate.Feedback, item => item.DecisionRequestId == first.DecisionRequestId);
+        Assert.Equal(["CorrelationMismatch", "OutputInvalid"], next.Feedback.TakeLast(2).Select(x => x["code"]!.GetValue<string>()));
+        Assert.Equal([second.DecisionRequestId, third.DecisionRequestId], s.Gate.Feedback.TakeLast(2).Select(x => x.DecisionRequestId));
+        Assert.Equal(capacity + 2, s.Run.Budget.Snapshot.Decisions);
+    }
+
     [Fact]
     public void ReconstructedGateCannotReuseIdsOrAdoptOldResponseBytes()
     {
@@ -776,9 +989,11 @@ public sealed class PlannerGateTests
         var feed = new JoinedFeed(s.Clock); var planner = new BlockedPlanner([]);
         var work = PlannerTurn.AwaitAsync(s.Gate, r, s.Run, new Clock(), new Clock(), feed, planner, _ => new(true)).AsTask();
         s.Clock.At(TimeSpan.FromMilliseconds(500));
-        planner.Completion.SetResult(new(PlannerReplyStatus.Completed, Response(r, Single())));
+        var bytes = Response(r, Single());
+        planner.Completion.SetResult(new(PlannerReplyStatus.Completed, bytes));
         for (var i = 0; r.Deadline == originalDeadline && i < 1000; i++) await Task.Delay(1);
         Assert.Equal(TimeSpan.FromMilliseconds(2500), r.Deadline);
+        Array.Clear(bytes); // Reusing the provider buffer must not change a completed reply during the join.
         Assert.Equal(1, feed.Calls); // ordinary adapter cannot start a replacement while underlying capture runs
         s.Clock.At(TimeSpan.FromMilliseconds(1100));
         feed.First.SetResult(new(s.Clock.Elapsed, new([]), new([])));
@@ -800,9 +1015,11 @@ public sealed class PlannerGateTests
 
     private sealed class ThrowingCancellationPlanner : IPlanner<PlannerInputDocument, PlannerReply>
     {
+        public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ValueTask<PlannerReply> DecideAsync(PlannerInputDocument input, CancellationToken token)
         {
             token.Register(() => throw new IOException("PRIVATE_CANCEL_EXCEPTION"));
+            Started.SetResult();
             return new(new TaskCompletionSource<PlannerReply>().Task);
         }
     }
@@ -810,12 +1027,66 @@ public sealed class PlannerGateTests
     public async Task ThrowingCancellationCallbackCannotReplaceReleaseOrPrimaryEvidence()
     {
         var s = new Setup(); var r = s.Begin();
-        var work = PlannerTurn.AwaitAsync(s.Gate, r, s.Run, s.Clock, s.Clock, new Feed(), new ThrowingCancellationPlanner(), _ => new(true)).AsTask();
+        var planner = new ThrowingCancellationPlanner();
+        var work = PlannerTurn.AwaitAsync(s.Gate, r, s.Run, s.Clock, s.Clock, new Feed(), planner, _ => new(true)).AsTask();
+        await planner.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
         s.Clock.At(r.Deadline);
         var result = await work.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(result.Interrupted); Assert.True(result.OwnedInputsReleased);
         Assert.Equal(RunReason.PlannerTimeout, s.Run.Primary!.Cause.Reason);
         Assert.Contains(s.Run.Exceptions, x => x.Type == typeof(IOException).FullName); Assert.All(s.Run.Exceptions, x => Assert.DoesNotContain("PRIVATE_CANCEL_EXCEPTION", x.ToString()));
+    }
+
+    private sealed class BlockingProvider(bool blockAtEntry, ManualResetEventSlim unblock) : IPlanner<PlannerInputDocument, PlannerReply>
+    {
+        public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Returned = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ValueTask<PlannerReply> DecideAsync(PlannerInputDocument input, CancellationToken token)
+        {
+            token.Register(() => { Cancelled.SetResult(); if (!blockAtEntry) unblock.Wait(TimeSpan.FromSeconds(15)); });
+            Started.SetResult();
+            if (blockAtEntry) unblock.Wait(TimeSpan.FromSeconds(15));
+            Returned.SetResult();
+            return new(new TaskCompletionSource<PlannerReply>().Task);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BlockingBackendCannotHoldTheOwnerAtEntryOrDuringInterrupt(bool blockAtEntry)
+    {
+        var s = new Setup(); var request = s.Begin();
+        using var unblock = new ManualResetEventSlim();
+        var planner = new BlockingProvider(blockAtEntry, unblock);
+        var releasedFirst = false;
+        var monitoring = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = Task.Run(async () =>
+        {
+            var pending = PlannerTurn.AwaitAsync(s.Gate, request, s.Run, s.Clock, s.Clock, new Feed(), planner,
+                _ => new(releasedFirst = s.Run.State == ExecutionState.Completing && !planner.Cancelled.Task.IsCompleted));
+            monitoring.SetResult();
+            return await pending;
+        });
+        try
+        {
+            await planner.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await monitoring.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            s.Clock.At(request.Deadline);
+            var result = await run.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.True(result.Interrupted); Assert.True(result.OwnedInputsReleased); Assert.True(releasedFirst);
+            Assert.True(planner.Cancelled.Task.IsCompleted);
+            Assert.Equal(RunReason.PlannerTimeout, s.Run.Primary!.Cause.Reason);
+            Assert.Equal(PlannerFeedbackCode.PlannerTimeout, Assert.Single(s.Gate.Feedback).Code);
+            Assert.Equal(0, s.Run.Budget.Snapshot.Actions);
+        }
+        finally
+        {
+            unblock.Set();
+            await planner.Returned.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await run.WaitAsync(TimeSpan.FromSeconds(3));
+        }
     }
 
     [Theory]

@@ -45,12 +45,13 @@ public sealed class ProgressTracker
     private readonly CheckpointMonitor? checkpoints;
     private readonly MetricState[] metrics;
     private readonly long actionLimit, repeatLimit;
-    private readonly int maxHistory, maxObservationBytes, maxObservationNodes;
+    internal const int MaxHistory = 1000;
+    private readonly int maxObservationBytes, maxObservationNodes;
     private readonly List<Repetition> history = [];
     private readonly IClock clock;
     private TimeSpan lastCapture;
     private long sinceProgress;
-    private bool pendingImprovement;
+    private bool pendingImprovement, pendingMissing;
     private JsonObject? situation;
     public ExplorePhase Phase { get; private set; }
     public StallSignal Signal { get; private set; }
@@ -60,19 +61,23 @@ public sealed class ProgressTracker
         ProgressObservation initial)
         : this(definitions, limits, conditionClock, initial, null) { }
 
-    internal ProgressTracker(ProgressDefinitions definitions, ResourceLimits limits, IClock conditionClock,
-        ProgressObservation initial, CheckpointMonitor? checkpoints)
+    internal static void ValidateLimits(ResourceLimits limits)
     {
         if (limits.StagnationActionLimit <= 0 || limits.StagnationRepeatLimit <= 0 ||
             limits.StagnationActionLimit > 100000 || limits.StagnationRepeatLimit > 100000 ||
             limits.MaxObservationBytes is <= 0 or > 1048576 || limits.MaxObservationNodes is <= 0 or > 100000)
             throw new ArgumentException("ExploreLimitsInvalid");
+    }
+
+    internal ProgressTracker(ProgressDefinitions definitions, ResourceLimits limits, IClock conditionClock,
+        ProgressObservation initial, CheckpointMonitor? checkpoints)
+    {
+        ValidateLimits(limits);
         clock = conditionClock;
         if (initial.CapturedAt < TimeSpan.Zero || initial.CapturedAt > clock.Elapsed)
             throw new ArgumentException("ProgressCaptureInvalid");
         lastCapture = initial.CapturedAt;
         actionLimit = limits.StagnationActionLimit; repeatLimit = limits.StagnationRepeatLimit;
-        maxHistory = 1000;
         maxObservationBytes = (int)limits.MaxObservationBytes; maxObservationNodes = (int)limits.MaxObservationNodes;
         this.checkpoints = checkpoints;
         // The same prepared Scenario is already sampled once per certified Run capture.
@@ -162,15 +167,31 @@ public sealed class ProgressTracker
             { state.Best = value; improved |= !initial; }
         }
         var current = BoundedSituation(observation.ComparableSituation);
-        if (sampleOnly) pendingImprovement |= improved;
-        else { improved |= pendingImprovement; pendingImprovement = false; }
+        if (sampleOnly)
+        {
+            pendingImprovement |= improved;
+            pendingMissing |= defined && !known;
+        }
+        else
+        {
+            improved |= pendingImprovement;
+            known &= !pendingMissing;
+            pendingImprovement = pendingMissing = false;
+        }
+        // A fresh value after a gap can establish a new best, but cannot
+        // certify the intervening action as one with no progress.
+        if (defined && !known)
+        {
+            sinceProgress = 0;
+            history.Clear();
+            situation = null;
+        }
         if (improved)
         {
             sinceProgress = 0; history.Clear(); Phase = ExplorePhase.Exploring; Signal = StallSignal.None;
         }
         if (sampleOnly)
         {
-            if (defined && !known) sinceProgress = 0;
             if (current is null) { history.Clear(); situation = null; }
             return new(defined, known, improved, violation, Signal, Phase);
         }
@@ -180,11 +201,11 @@ public sealed class ProgressTracker
             else sinceProgress = 0;
             if (situation is not null && current is not null)
             {
-                var boundedAction = BoundedSituation(action);
+                var boundedAction = BoundedSituation(action, allowNull: true);
                 if (boundedAction is not null)
                 {
                     history.Add(new(situation, boundedAction, current));
-                    if (history.Count > maxHistory) history.RemoveAt(0);
+                    if (history.Count > MaxHistory) history.RemoveAt(0);
                     if (Repeats()) Suspect(StallSignal.ComparableRepetition);
                 }
                 else history.Clear();
@@ -198,15 +219,24 @@ public sealed class ProgressTracker
         return new(defined, known, improved, violation, Signal, Phase);
     }
 
-    private JsonObject? BoundedSituation(JsonObject? value)
+    private JsonObject? BoundedSituation(JsonObject? value, bool allowNull = false)
     {
-        if (value is null) return null;
+        if (value is null || value.Count == 0) return null;
         var stack = new Stack<(JsonNode Node, int Depth)>(); stack.Push((value, 0)); int count = 0;
         while (stack.TryPop(out var entry))
         {
             if (++count > maxObservationNodes || entry.Depth > 32) return null;
-            if (entry.Node is JsonObject map) foreach (var item in map) { if (item.Value is not null) stack.Push((item.Value, entry.Depth + 1)); }
-            else if (entry.Node is JsonArray array) foreach (var item in array) { if (item is not null) stack.Push((item, entry.Depth + 1)); }
+            IEnumerable<JsonNode?> children = entry.Node switch
+            {
+                JsonObject map => map.Select(item => item.Value),
+                JsonArray array => array,
+                _ => []
+            };
+            foreach (var child in children)
+            {
+                if (child is null) { if (!allowNull) return null; }
+                else stack.Push((child, entry.Depth + 1));
+            }
         }
         if (System.Text.Encoding.UTF8.GetByteCount(value.ToJsonString()) > maxObservationBytes) return null;
         return (JsonObject)value.DeepClone();

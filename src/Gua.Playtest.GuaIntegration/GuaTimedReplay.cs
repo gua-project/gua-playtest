@@ -62,18 +62,27 @@ public sealed class GuaTimedReplay : IReplayPlayback
 
     internal ValueTask<ReplayReceipt> PlayAsync(ReplayBatch batch, IReplayCalls calls, CancellationToken token,
         IGuaSegmentRealtime? realtime)
+        => PlaySegmentAsync(host, calls, batch.Count, () => Import(batch) ?? throw new InvalidDataException("ReplayWindowExceeded"),
+            () => admit(batch, false), policy,
+            secretResolver, result => LastResult = result, token, realtime);
+
+    // Common Gua scheduling and cleanup only. Explore supplies an already
+    // approved segment directly, never a fabricated Recording or Replay Plan.
+    internal static ValueTask<ReplayReceipt> PlaySegmentAsync(IGuaTimedSegmentHost host, IReplayCalls calls,
+        int inputCount, Func<GuaTimedSegment> segment, Func<ReplayCheck> admit, GuaReplayTimingPolicy policy,
+        Func<string, JsonElement?>? secretResolver, Action<GuaTimedSegmentResult?> record, CancellationToken token,
+        IGuaSegmentRealtime? realtime = null)
         => new(Task.Run(async () =>
         {
-            LastResult = null;
+            record(null);
             using var schedule = CancellationTokenSource.CreateLinkedTokenSource(token);
-            var queued = new QueuedHost(host, calls, () => admit(batch, false), token, schedule, batch.Count);
+            var queued = new QueuedHost(host, calls, admit, token, schedule, inputCount);
             using var goal = calls.DispatchClosed.Register(queued.StopUnsent);
             Exception? secretFault = null;
             GuaTimedSegmentResult result;
             try
             {
-                var segment = Import(batch) ?? throw new InvalidDataException("ReplayWindowExceeded");
-                result = await GuaTimedSegmentReplay.ReplayAsync(queued, segment, secretResolver is null ? null : name =>
+                result = await GuaTimedSegmentReplay.ReplayAsync(queued, segment(), secretResolver is null ? null : name =>
                 {
                     try { return secretResolver(name); }
                     catch (Exception exception) { secretFault = exception; throw; }
@@ -86,7 +95,7 @@ public sealed class GuaTimedReplay : IReplayPlayback
             }
             catch (OperationCanceledException error) when (error.CancellationToken == schedule.Token && token.IsCancellationRequested)
             { throw new OperationCanceledException(token); }
-            LastResult = result with { Inputs = Array.AsReadOnly(result.Inputs.ToArray()) };
+            record(result with { Inputs = Array.AsReadOnly(result.Inputs.ToArray()) });
             var count = result.Inputs.Count(i => i.ResultReceivedMilliseconds is not null && i.Succeeded is not null);
             var stopped = queued.GoalStopped && result.Outcome == GuaSegmentOutcome.Failed ||
                 result.Outcome == GuaSegmentOutcome.Cancelled && calls.DispatchClosed.IsCancellationRequested && !token.IsCancellationRequested;

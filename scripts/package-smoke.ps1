@@ -53,6 +53,9 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     finally { $reservation.Stop() }
     $scenario = Get-Content -Raw -LiteralPath (Join-Path $contractRoot 'scenario.json') | ConvertFrom-Json
     $scenario.goal.success.read.target.selector = @{ id = @{ value = 'start' } }
+    $scenario | Add-Member -NotePropertyName checkpoints -NotePropertyValue @(
+        @{id='checked'; name='Check the start box'; condition=$scenario.goal.success}
+    )
     $scenario | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $scenarioPath -Encoding utf8NoBOM
     $environment = Get-Content -Raw -LiteralPath (Join-Path $contractRoot 'environment.json') | ConvertFrom-Json
     $environment.buildId = 'sha256-' + $hash
@@ -70,8 +73,35 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     $runtime = @('--allow-root', $root, '--allow-root', (Split-Path $dotnet -Parent), '--environment', $environmentPath,
         '--executable', $dotnet, '--executable-sha256', $hash, '--working-directory', $directory, '--output-root', $directory,
         '--argument', $hostDll, '--argument', 'scripted-ui-click-host')
+    $proposals = Join-Path $directory 'decisions.json'
+    @{
+        schemaVersion = 1
+        decisions = @(
+            @{ kind = 'reset' }
+            @{ kind = 'wait'; durationMilliseconds = 60 }
+            @{ kind = 'finish'; report = 'stuck' }
+            @{ kind = 'execute'; mode = 'single'; action = @{
+                kind = 'ui'; selector = @{ id = @{ value = 'start' } }; operation = 'click'
+            } }
+        )
+    } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $proposals -Encoding utf8NoBOM
+    $turns = Assert-Cli $Command (@('explore','--scenario',$scenarioPath,'--target-id','start','--planner-script',$proposals) +
+        $runtime + @('--argument', "$directory/turns")) 0 'GoalSatisfied' -PassThru
+    if ($turns.plannerRequests -ne 4 -or $turns.actions -ne 1 -or $turns.exploration.recoveryDecisions -ne 1 -or
+        ($turns.exploration.feedback.code -join ',') -ne 'OutputInvalid,Approved,Confirmed,Approved,Confirmed,Approved,Confirmed') {
+        throw 'Expected one refused proposal, a complete wait, a stall report and one recovery click'
+    }
     $explore = Assert-Cli $Command (@('scripted-explore-run','--scenario',$scenarioPath,'--target-id','start') +
         $runtime + @('--argument', "$directory/explore")) 0 'GoalSatisfied' -PassThru
+    $reportPath = Join-Path $directory 'checkpoints.html'
+    $review = Assert-Cli $Command @('report','--allow-root',$directory,'--run',$explore.artifactDirectory,
+        '--output',$reportPath) 0 'SavedRunRead' -PassThru
+    if ($review.run.runId -cne $explore.runId -or !$review.goalVerified -or $review.checkpointState -cne 'Saved' -or
+        $review.run.result.status -cne 'Passed' -or $review.video.state -cne 'NotRecorded' -or
+        $review.checkpoints.Count -ne 1 -or $review.checkpoints[0].name -cne 'Check the start box' -or
+        $review.checkpoints[0].evidence.status -cne 'Reached' -or
+        $review.checkpoints[0].evidence.firstConfirmedMilliseconds -ne $explore.checkpoints[0].firstConfirmedMilliseconds -or
+        (Get-Content -LiteralPath $reportPath -Raw) -notmatch 'Check the start box') { throw 'Saved Run report mismatch' }
     $created = Assert-Cli $Command @('plan','create','--managed-root',$managed,'--allow-root',$directory,
         '--scenario',$scenarioPath,'--from-run',$explore.artifactDirectory,'--timing','conditionSynchronized') 0 'PlanCandidateCreated' -PassThru
     $inputs = @('--managed-root',$managed,'--plan',$created.plan)
@@ -107,7 +137,7 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
             throw 'Replay progress or pinned evidence mismatch'
         }
     }
-    foreach ($phase in @('explore','trial','adopted')) {
+    foreach ($phase in @('turns','explore','trial','adopted')) {
         if ((Get-Content -Raw -LiteralPath "$directory/$phase.clicks") -ne '1') { throw 'Expected exactly one real click' }
     }
 }
@@ -147,7 +177,7 @@ function Assert-PackagedDashboard([string]$Command, [string]$Label) {
         $ready = $readyTask.GetAwaiter().GetResult()
         if ($ready -ne "http://127.0.0.1:$port/") { throw 'Dashboard readiness did not use the explicit loopback port' }
         $client.BaseAddress = [Uri]::new($ready)
-        foreach ($route in @('/', '/dashboard.js', '/dashboard.css')) {
+        foreach ($route in @('/', '/dashboard.js', '/review.js', '/dashboard.css')) {
             $body = $client.GetStringAsync($route).GetAwaiter().GetResult()
             if ([string]::IsNullOrEmpty($body)) { throw 'Packaged Dashboard asset missing' }
         }
@@ -213,6 +243,28 @@ function Assert-PackagedAuthoring([string]$Command, [string]$Label) {
     $validate = @('validate','--allow-root',$projectDir,'--project',$config)
     $summary = Assert-Cli $Command $validate 0 'ProjectValid' -PassThru
     if ($summary.results.Count -ne 2 -or $summary.failed -ne 0) { throw 'Missing project validation results' }
+    # Use only the installed command, its initialized project and public sample data.
+    $definitions = Join-Path $projectDir 'shop.definitions.json'
+    Copy-Item -LiteralPath (Join-Path $root 'fixtures/authoring/shop.definitions.json') -Destination $definitions
+    $shop = Join-Path $projectDir 'shop.scenario.yaml'
+    $correct = Get-Content -Raw -LiteralPath (Join-Path $root 'fixtures/authoring/shop.scenario.yaml')
+    $mistakes = $correct.Replace('[click]', '[clik]').Replace('type: integer', 'type: number')
+    [IO.File]::WriteAllText($shop, $mistakes)
+    $compare = @('validate','--allow-root',$projectDir,'--catalog',$definitions,'--build-id','sample-shop',$shop)
+    $errors = Assert-Cli $Command $compare 2 'CatalogMismatch' -PassThru
+    if ($errors.coverage.conflicts -ne 2 -or $errors.diagnostics.code -notcontains 'CatalogTypeMismatch' -or
+        $errors.diagnostics.code -notcontains 'CatalogIdMissing' -or [IO.File]::ReadAllText($shop) -cne $mistakes) {
+        throw 'Expected independent catalog diagnostics without editing the Goal'
+    }
+    [IO.File]::WriteAllText($shop, $correct.Replace('[click]', '[click, click]'))
+    $lint = @('lint','--fail-on-warning','--allow-root',$projectDir,$shop)
+    $preview = Assert-Cli $Command $lint 2 'LintFailed' -PassThru
+    if ($preview.fixes[0].path -ne '/constraints/allowedActionIds/1') { throw 'Unexpected edit preview' }
+    Assert-Cli $Command ($lint + '--fix') 0 'LintFixed'
+    Assert-Cli $Command ($lint + '--fix') 0 'LintClean'
+    if ([IO.File]::ReadAllText($shop) -cne $correct) { throw 'Fix changed bytes beyond the duplicate action' }
+    $matched = Assert-Cli $Command $compare 0 'CatalogMatched' -PassThru
+    if ($matched.coverage.matched -ne 2 -or $matched.runtimeVerified -ne $false) { throw 'Unexpected analysis coverage' }
     Set-Content -LiteralPath $config -Value '{"schemaVersion":1,"files":[]}' -Encoding utf8NoBOM
     Assert-Cli $Command $validate 2 'NoValidationTargets'
     Assert-Cli $Command @('inspect','--catalog',(Join-Path $root 'fixtures/authoring/shop.catalog.json')) 0 'CatalogRead'
@@ -254,6 +306,9 @@ function Assert-OfflineCommands([string]$Command, [string]$Label) {
     $replayMissing = if ($IsWindows) { 'RuntimeArgumentsRequired' } else { 'WindowsRuntimeRequired' }
     Assert-Cli $Command @('replay-run') 2 $replayMissing
     Assert-Cli $Command @('scripted-explore-run') 2 $replayMissing
+    Assert-Cli $Command @('explore-run', '--provider', 'scripted') 2 $replayMissing
+    Assert-Cli $Command @('explore-run', '--provider', 'gpt-live-1.2') 2 'LiveConsentRequired'
+    Assert-Cli $Command @('explore-run', '--provider', 'codex') 2 'CodexRuntimeUnavailable'
     Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'scenario.json')) 0 'Valid'
     Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'treasure.yaml')) 0 'Valid'
     $duplicate = Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'duplicate-checkpoint.json')) 2 'DuplicateCheckpointId' -PassThru

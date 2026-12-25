@@ -9,22 +9,25 @@
 | [`init`](authoring.md#init) | なし | 購入例、ローカルスキーマと一括検証の設定を生成します。 |
 | [`inspect`](authoring.md#inspect) | `--network-profile` で明示した起動済みゲームを読み取る。保存済みカタログは接続不要 | `--json` の `details` に Player 向けの公開情報が入ります。 |
 | [`validate`](authoring.md) | なし | 文書やスキーマを検証します。終了 0 は検証の成功です。`--json --diagnostics` で位置と候補を取得できます。 |
+| [`validate --catalog` と `lint`](scenario-analysis.md) | なし | 公開定義との照合、矛盾や重複の警告を別々に実行します。`lint --fix` のみ明示した Scenario を修正します。 |
 | [`explain`](authoring.md) | なし | 診断コードの意味と例を表示します。 |
 | [`schema export`](authoring.md) | なし | 補完用のスキーマ・設定・例を指定したローカルディレクトリに書き出します。 |
 | `doctor --native` | なし | インストール済みの Gua SDK のネイティブ配布物を検査します。 |
-| `report` | なし | 保存済み Trace を読み、必要に応じて HTML を出力します。終了 0 はレポート処理の成功です。Run の合否は保存した結果で確認します。 |
+| `report` | なし | 保存済み Trace または Run を読み、必要に応じて HTML を出力します。終了 0 はレポート処理の成功です。Run の合否は保存した結果で確認します。 |
 | [`cloud-auth forget`](#cloud-runner-の資格情報windows) | なし | Windows の共有登録資格情報を削除します。保存には `gua-qa cloud-auth store` を使います。 |
 | `profile add` / `headless --connect` | 登録時に Cloud を照合し、待ち受け時に許可済みの Job を実行 | [Job と Run の対応](#会員画面から-run-を元の-attempt-に紐付ける)を確認します。 |
 | `source-prepare` / `build` / [`pipeline`](#プレイテストパイプライン) | パイプラインでは指定されたゲームを実行 | ソース・ビルド失敗時には実行を開始しません。 |
 | `device add` / `device update` / `deploy-ios` / `runtime-network` | [端末登録と LAN 接続](#開発用-runtime-の-lan-観測) | 登録には認証済みゲームのビルド照合が必要です。 |
 | `dashboard` | なし | 保存済み Run の一覧をローカルで表示します。 |
 | `plan create` / `plan review` / `plan accept` | なし | Plan 候補を作り、保存された試行を照合して明示採用します。 |
-| `explore` / 接続先指定のない `replay` | なし。入力の検証と上限の解決まで | 有効な入力でも終了 2 の `ProductionRuntimeUnavailable` を返します。 |
+| 台本指定のない `explore` / 接続先指定のない `replay` | なし。入力の検証と上限の解決まで | 有効な入力でも終了 2 の `ProductionRuntimeUnavailable` を返します。 |
+| [`explore --planner-script`](planner-exploration.md) | Windows の Player を起動し、JSON の提案を1件ずつ検証して実行 | 観測・待機・UI クリック・ボタンと物理キーの単発入力・有限回復。操作許可と公開範囲は実行者が指定します。 |
 | [`observe-run`](observation-runtime.md) | Windows でゲームを起動・接続し、観測のみ | 実行ファイルと接続先の所有権を確かめ、Scenario を評価します。 |
 | [`click-run`](single-ui-runtime.md) | Windows で明示した UI を最大１回クリック | 開始時に Goal が成立していればクリックを省きます。クリックした場合は操作の完了と Goal の成立を別々に確かめます。 |
 | [`input-run`](gua-bridge.md#input-run) | ゲームが公開したボタンまたは物理キーを順に押す | Scenario と Environment の許可を照合し、ホストの応答と Goal を別々に記録します。 |
 | [`fixed-click-run`](guild-herb.md) | Windows で Player の UI を指定順にクリック | 薬草依頼サンプルはゲームの依頼状態と所持金を照合します。 |
 | [`scripted-explore-run`](scripted-explore-runtime.md) | Windows で Player に接続し、台本型 Planner で明示した UI を最大１回クリック | 外部モデルや任意のスクリプトを使いません。開始時に Goal が成立していれば、提案もクリックも行いません。 |
+| [`explore-run`](live-planner.md) | Windows の Player で `--provider scripted` または `--provider gpt-live-1.2` を指定 | Live のみ有料で、`--share-video player --live-key-source stdin` が必要です。`--target-id` ごとに許可された UI のクリックのみを扱います。 |
 | [`replay-run` / 接続先を指定した `replay`](replay-runtime.md) | 管理された Plan の UI 操作列を再生 | `conditionSynchronized` に対応します。採用前の候補を試すには `--allow-candidate` が必要です。 |
 
 ## 引数
@@ -38,14 +41,18 @@ inspect --catalog <catalog.json>
 validate [--diagnostics] --allow-root <existing-directory> --project <playtest.json>
 validate [--diagnostics] --allow-root <existing-directory> <json-or-yaml-file>
 validate [--diagnostics] --gua-schema <packaged-schema-name> <json-file>
+validate [--diagnostics] --allow-root <root> --catalog <catalog.json> (--build-id <id> | --environment <file>) (<file> | --project <playtest.json>)
+lint --allow-root <root> [--environment <file>] [--suppress <rule>]... [--fail-on-warning] [--fix] <scenario>
 explain <diagnostic-code>
 schema export --output <local-directory>
 doctor --native
-dashboard --registry <file> --artifact-root <existing-directory> --allow-root <existing-directory> --port <1024..65535>
+dashboard --registry <file> --artifact-root <existing-directory> --allow-root <existing-directory> --port <1024..65535> [--max-file-bytes <256..16777216>]
 plan create --managed-root <private-root> --allow-root <input-root> --scenario <file> (--recording <file> | --from-run <run-directory>) --timing <recorded|conditionSynchronized>
 plan review --managed-root <private-root> --plan <managed-plan.json> [--trial <trial-id>]
 plan accept --managed-root <private-root> --plan <managed-plan.json> --trial <trial-id> --approve --approve-expectations
 report --allow-root <existing-directory> --trace <saved-trace-directory> [--output <new-html>]
+report --allow-root <existing-directory> --run <saved-run-directory> [--output <new.html>]
+report --allow-root <existing-directory> --run <saved-run-directory> --json --qa-checkpoint <id> [--qa-checkpoint <id> ...] --approve-sharing <run-id> --reviewed-for-secrets
 explore --allow-root <existing-directory> --scenario <file> --environment <file>
 replay --allow-root <existing-directory> --plan <file> --environment <file>
 ```
@@ -56,9 +63,35 @@ replay --allow-root <existing-directory> --plan <file> --environment <file>
 
 ## 保存済みの Trace と Run を読む
 
-`report` は `GuaTraceReader` で確定済みの Trace を読みます。読み取りエラーや未確定の Trace は拒否します。HTML は同梱の `GuaTraceReport` Viewer で生成します。出力先の親ディレクトリは存在し、許可範囲に入っている必要があります。Trace 内への出力は、大文字・小文字だけが異なる別名経由でも拒否します。既存ファイルへの上書きも拒否します。Trace の詳細形式は Gua が定義します。
+`report --trace` は `GuaTraceReader` で確定済みの Trace を読みます。読み取りエラーや未確定の Trace は拒否します。HTML は同梱の `GuaTraceReport` Viewer で生成します。出力先の親ディレクトリは存在し、許可範囲に入っている必要があります。Trace 内への出力は、大文字・小文字だけが異なる別名経由でも拒否します。既存ファイルへの上書きも拒否します。Trace の詳細形式は Gua が定義します。
+
+`report --run` では Run 自体のディレクトリを指定します。端末に判定と達成一覧を出し、`--json` なら `SavedRunRead` の `details` に `run`、`goalVerified`、`checkpointState`、`checkpoints` と `video` を返します。
+目標の成立を確認した Run でも、後続操作で失敗する場合があります。最終結果は `run.result` を参照します。
+端末には独立に読めた主結果と理由を表示し、必須後処理が未完了ならその理由も併記します。`run.json` を読み取れない場合は `RunUnreadable` と、読み取れた `result.json` の内容を分けて表示します。
+各項目は保存時の `order`（1 始まり）、`name`、`description` と [実行時と同形式の evidence](scenario-checkpoints.md) を持ちます。
+`--output` は指定 Run 外かつ許可範囲内の既存ディレクトリへ新しい `.html` を 1 つ書きます。入力はファイルごとに最大 16 MiB、単体 HTML は最大 48 MiB です。
+録画がある場合は映像を埋め込みます。共通 Trace Viewer は別に開きます。
+`--trace` と `--run` は併用できません。保存済みの判定は読み取りの成功・失敗で変わりません。
+
+### QA 用の項目を選ぶ
+
+通常出力や HTML は非公開のローカル資料です。共有の対象と秘密値を確認した上で、同じ Run の ID と共有する各チェックポイントの ID を指定します。
+
+```powershell
+gua-playtest report --json --allow-root ./runs --run ./runs/abc123 --approve-sharing abc123 --reviewed-for-secrets --qa-checkpoint chest-a --qa-checkpoint chest-b
+```
+
+`PlaytestProgressPrepared` の `details.playtestProgress` だけが QA の `PlaytestProgressV1` に対応します。
+Run ID、Scenario ID・版・SHA-256、承認情報と選択項目の ID・元の定義順・判定・回数・時刻だけを含みます。表示文、条件、Action、状態、録画は含みません。
+QA の回数は初期成立を含み、時刻はマイクロ秒です。確認時刻、同一マイクロ秒、欠けた履歴、24 時間超は時刻を補わず件数のみを渡します。
+記録できる履歴が 128 件を超える場合は先頭 128 件を残します。一部または全部の到達を省くと `historyOmitted` が付きます。
+未確定の結果、照合失敗、重複・不明な ID、承認不足、HTML 指定、QA の件数・容量超過は拒否します。
+このコマンドは送信しません。既存 Cloud サマリーも変わりません。QA 側で同じ Run の 4 文書と照合してから共有してください。
+
+### ダッシュボードを開く
 
 `dashboard` は指定したループバックのポートで、保存済み Run の索引を読み取り専用で提供します。レジストリ、成果物のディレクトリ、許可範囲が必要です。成果物のルートや許可範囲を複数渡すには、それぞれのフラグを繰り返します。レジストリから成果物のルートを自動で追加することはありません。準備完了時の URL は標準エラー出力に表示します。中断時はサーバーを停止してから、終了 4 の最終結果を出します。
+1 ファイルの上限は既定で 1 MiB です。大きな録画などには `--max-file-bytes` を指定します。選択方法と読取制約は[ダッシュボード](dashboard.md)を参照してください。
 
 ## パスの許可範囲
 

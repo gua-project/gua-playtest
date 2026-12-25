@@ -102,7 +102,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
                 {
                     try { verify(); }
                     catch (Exception exception) { stopped = exception; throw; }
-                });
+                }, replay: true);
                 began = true; next++; dispatched();
             }
         }

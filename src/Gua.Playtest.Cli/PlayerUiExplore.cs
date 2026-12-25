@@ -8,6 +8,7 @@ using Gua.Core;
 using Gua.Playtest.Core;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.GuaIntegration;
+using Gua.Playtest.Planners.Live;
 using Gua.Playtest.Runner.Execution;
 using Gua.Playtest.Runner.Exploration;
 using Gua.Playtest.Runner.Planning;
@@ -15,9 +16,9 @@ using Gua.Playtest.Runner.Preparation;
 
 namespace Gua.Playtest.Cli;
 
-/// <summary>Trusted finite script composition. Public source and judgement have independent connections;
-/// the script receives only PlannerInput, never a connection, Scenario or private judgement.</summary>
-internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAuthority, IPreparationPlannerCheck
+/// <summary>Shared Runner authority for explicitly approved Player clicks. A Planner
+/// proposes a Decision. Only the gate and the guarded host can authorize its effect.</summary>
+internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPlannerAuthority, IPreparationPlannerCheck
 {
     internal sealed record ProposalReference(string RunId, string DecisionRequestId, string BasedOnObservationId);
     private readonly Func<BridgeObservations> createPublicSource;
@@ -26,7 +27,8 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
     private IRunObservationFeed? monitored;
     private IRunObservationFeed Feed => monitored ?? throw new InvalidOperationException("ExploreNotRunning");
     private readonly IClock clock;
-    private readonly string target;
+    private readonly ScriptedExploreOptions? program;
+    private readonly Action<GuardedInputReceipt>? recordInput;
     private readonly int maxNodes, maxBytes;
     private readonly Action verify;
     private readonly Action<Exception> connectionFailure;
@@ -34,37 +36,46 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
     private readonly Func<GuardedUiClick, GuardedClickRecording> createRecording;
     private readonly Action<string, UiSnapshotReads> recordPublic;
     private readonly JsonObject[] reads;
-    private readonly JsonObject clickDecision;
+    private readonly Dictionary<string, JsonObject> clicks;
+    internal LivePlannerAdapter? Live { get; }
     private GuardedUiClick? click;
     private volatile bool settling;
     private ProjectedPlannerState? latest;
+    private PlannerGate? plannerGate;
+    private ProgressSummary? lastProgress;
     private long sequence;
     private int released;
     private readonly object resources = new();
     private readonly object releaseGate = new();
     private Task<bool>? releaseTask;
-    internal ProposalReference? DecisionReference { get; private set; }
-    internal long Requests { get; private set; }
+    internal ProposalReference? DecisionReference => plannerGate?.LastRequest?.Input is { } input
+        ? new(input.RunId, input.DecisionRequestId, input.BasedOnObservationId) : null;
+    internal long Requests => plannerGate?.Requests ?? 0;
     internal long PollsStarted { get; private set; }
     internal long PollsCompleted { get; private set; }
 
-    internal ScriptedUiExplore(Uri endpoint, Func<GuaObservationConnection> judgement, IClock clock,
-        string target, int maxNodes, int maxBytes, TimeSpan timeout, Action verify, Action<Exception> connectionFailure,
+    internal PlayerUiExplore(Uri endpoint, Func<GuaObservationConnection> judgement, IClock clock,
+        string[] targets, int maxNodes, int maxBytes, TimeSpan timeout, Action verify, Action<Exception> connectionFailure,
         Action<GuardedUiReceipt> record, Func<GuardedUiClick, GuardedClickRecording> createRecording,
-        Action<string, UiSnapshotReads> recordPublic)
+        Action<string, UiSnapshotReads> recordPublic, LivePlanner? live = null,
+        ScriptedExploreOptions? program = null, Action<GuardedInputReceipt>? recordInput = null)
     {
-        this.judgement = judgement; this.clock = clock; this.target = target; this.maxBytes = maxBytes; this.maxNodes = maxNodes;
+        if (program is not null && live is not null) throw new InvalidOperationException("ExploreProviderConflict");
+        this.judgement = judgement; this.clock = clock; this.program = program; this.maxBytes = maxBytes; this.maxNodes = maxNodes;
+        this.recordInput = recordInput;
         this.verify = verify; this.record = record; this.createRecording = createRecording;
         this.connectionFailure = connectionFailure;
         this.recordPublic = recordPublic;
         createPublicSource = () => new(endpoint.AbsoluteUri, GuaObservationProfile.Player, timeout, maxNodes, maxBytes);
-        reads = PublicReads(target);
-        clickDecision = new JsonObject
-        {
-            ["kind"] = "execute", ["mode"] = "single", ["action"] = new JsonObject
-            { ["kind"] = "ui", ["selector"] = new JsonObject { ["id"] = new JsonObject { ["value"] = target } }, ["operation"] = "click" }
-        };
+        reads = program?.Reads ?? targets.SelectMany(PublicReads).ToArray();
+        clicks = targets.ToDictionary(target => target, ClickDecision, StringComparer.Ordinal);
+        if (live is not null) Live = new(live, targets, createPublicSource, verify, timeout, clock);
     }
+    internal static JsonObject ClickDecision(string target) => new()
+    {
+        ["kind"] = "execute", ["mode"] = "single", ["action"] = new JsonObject
+        { ["kind"] = "ui", ["selector"] = new JsonObject { ["id"] = new JsonObject { ["value"] = target } }, ["operation"] = "click" }
+    };
     internal static JsonObject[] PublicReads(string target)
     {
         JsonObject Read(string field) => new()
@@ -91,26 +102,48 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
         {
             token.ThrowIfCancellationRequested();
             if (Volatile.Read(ref released) != 0) throw new InvalidOperationException("ExplorePublicSourceClosed");
-            latest = CapturePublic(); token.ThrowIfCancellationRequested(); return true;
+            latest = CapturePublic().Projection;
+            Live?.Capture(latest.Observation, token);
+            token.ThrowIfCancellationRequested(); return true;
         }
     }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default));
 
-    private ProjectedPlannerState CapturePublic()
+    internal readonly record struct PublicSample(ProjectedPlannerState Projection, TimeSpan? CapturedAt)
+    {
+        internal ExploreObservation Combine(RunObservation judgement, ProgressObservation progress, PublicWait? wait)
+        {
+            // The private feed can complete after a public within boundary.
+            // Only the Run owner confirms the result against its real deadline.
+            if (CapturedAt is { } at) wait?.Observe(Projection, at);
+            return new(judgement, Projection, progress);
+        }
+    }
+
+    private PublicSample CapturePublic(bool resubscribe = false)
     {
         lock (resources)
         {
             if (Volatile.Read(ref released) != 0) throw new InvalidOperationException("ExplorePublicSourceClosed");
             using var source = createPublicSource(); Volatile.Write(ref activeRead, source);
-            try { return CapturePublic(source); }
+            try
+            {
+                if (resubscribe)
+                {
+                    source.Resubscribe();
+                    if (!source.SubscriptionMatches(source.Identify())) throw new InvalidOperationException("ExplorePublicIdentityMismatch");
+                }
+                return CapturePublic(source);
+            }
             finally { Volatile.Write(ref activeRead, null); }
         }
     }
-    private ProjectedPlannerState CapturePublic(BridgeObservations publicSource)
+    private PublicSample CapturePublic(BridgeObservations publicSource)
     {
         verify();
         // Values belong to one immutable native tree bracketed by actual
         // source/profile/epoch checks, rather than separate per-field RPCs.
-        var snapshot = publicSource.ReadUiSnapshot(reads);
+        var snapshot = publicSource.ReadPlayerSnapshot(reads);
+        var capturedAt = clock.Elapsed;
         using var metadata = publicSource.CreateGuardedUiClick();
         var definitionsJson = metadata.GetGameInputActionsJson();
         if (Encoding.UTF8.GetByteCount(definitionsJson) > maxBytes ||
@@ -125,20 +158,27 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
         var definitions = JsonNode.Parse(definitionsJson)!.AsObject();
         if (definitions["sessionEpoch"]!.GetValue<ulong>() != identity.SessionEpoch ||
             definitions["actions"]!.AsArray().Count > maxNodes ||
-            definitions["actions"]!.AsArray().Any(a => a!["agentExposure"]?.GetValue<string>() == "private"))
+            definitions["actions"]!.AsArray().Any(a => a!["agentExposure"]?.GetValue<string>() == "private") ||
+            definitions["actions"]!.AsArray().Select(a => a!["id"]!.GetValue<string>()).Distinct(StringComparer.Ordinal).Count() != definitions["actions"]!.AsArray().Count)
             throw new InvalidOperationException("ExplorePublicDefinitionsChanged");
+        if (program is not null)
+        {
+            var actions = definitions["actions"]!.AsArray();
+            for (int i = actions.Count - 1; i >= 0; i--)
+                if (!program.Buttons.Contains(actions[i]!["id"]!.GetValue<string>(), StringComparer.Ordinal)) actions.RemoveAt(i);
+        }
         var id = "public-" + Interlocked.Increment(ref sequence).ToString(System.Globalization.CultureInfo.InvariantCulture);
         var observation = ProjectPublic(id, snapshot, reads);
         verify();
         recordPublic(id, snapshot);
-        return new(id, observation, definitions, reads.Select(x => (JsonObject)x.DeepClone()).ToArray(), []);
+        return new(new(id, observation, definitions, reads.Select(x => (JsonObject)x.DeepClone()).ToArray(), program?.Waits ?? []), capturedAt);
     }
 
     internal static JsonObject ProjectPublic(string id, UiSnapshotReads snapshot, JsonObject[] reads)
     {
         var identity = snapshot.Identity;
         var captured = snapshot.Collections;
-        if (identity.Profile != "Player" || reads.Length == 0 || captured.Count != reads.Length)
+        if (identity.Profile != "Player" || captured.Count != reads.Length || captured.Count == 0 && snapshot.CapturedAt is null)
             throw new InvalidOperationException("ExplorePublicIdentityMismatch");
         var publicReads = new JsonArray();
         for (int index = 0; index < reads.Length; index++)
@@ -159,28 +199,31 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
         }
         return new JsonObject
         {
-            ["observationId"] = id, ["observedAt"] = captured[0].ObservedAt.ToString("O"), ["profile"] = "Player",
+            ["observationId"] = id, ["observedAt"] = (snapshot.CapturedAt ?? captured[0].ObservedAt).ToString("O"), ["profile"] = "Player",
             ["sources"] = new JsonArray(new JsonObject { ["source"] = "ui", ["sourceId"] = identity.SourceId,
                 ["sessionEpoch"] = identity.SessionEpoch, ["revision"] = identity.Revision, ["frameSequence"] = identity.FrameSequence }),
             ["complete"] = publicReads.All(x => x!["status"]!.GetValue<string>() == "available"), ["reads"] = publicReads
         };
     }
 
-    public async ValueTask<ExploreObservation> CaptureAsync(CancellationToken token)
+    public ValueTask<ExploreObservation> CaptureAsync(CancellationToken token) => CaptureAsync(token, false);
+    public ValueTask<ExploreObservation> CaptureFullAsync(CancellationToken token) => CaptureAsync(token, true);
+
+    private async ValueTask<ExploreObservation> CaptureAsync(CancellationToken token, bool full)
     {
-        var projection = await Task.Factory.StartNew(() =>
+        var sample = await Task.Factory.StartNew(() =>
         {
             // An obsolete capture token is not permission to destroy this Run's
             // public connection. SDK calls are finite; the owner joins before reuse.
             token.ThrowIfCancellationRequested();
             // The guarded channel may still be inside a synchronous send or poll.
             // Do not acquire its lock to decide whether to capture public state.
-            var value = settling ? StaleWhileSettling(latest!) : CapturePublic();
+            var value = settling ? new PublicSample(StaleWhileSettling(latest!), null) : CapturePublic(full);
             token.ThrowIfCancellationRequested(); return value;
         }, token, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
         var observation = await Feed.CaptureAsync(token).ConfigureAwait(false);
-        latest = projection;
-        return Frame(observation, projection);
+        latest = sample.Projection;
+        return Frame(observation, sample);
     }
     internal static ProjectedPlannerState StaleWhileSettling(ProjectedPlannerState original)
     {
@@ -208,7 +251,7 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
         }
     }
 
-    private GuardedUiReceipt Start(Action before, TimeSpan timeout, CancellationToken token)
+    private GuardedUiReceipt Start(Action before, TimeSpan timeout, CancellationToken token, string? selected = null)
     {
         lock (resources)
         {
@@ -223,41 +266,55 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
                 // Stage the immutable basis before entering the SDK. Only the
                 // guard's separate publication establishes a dispatch attempt.
                 dispatch.ClickProposal = DecisionReference ?? throw new InvalidOperationException("ExploreProposalMissing");
-                return createRecording(click).Start(before, timeout, token);
+                if (Live is null)
+                    return selected is null ? createRecording(click).Start(before, timeout, token) : click.Click(selected, before, token);
+                return click.Click(selected!, () =>
+                {
+                    if (!Live.BeginDispatch(dispatch.ClickProposal.DecisionRequestId, before))
+                        throw new RunFailureException(new(RunReason.PlannerConnectionFailure, RunPhase.Execution, RunOrigin.Planner));
+                }, token);
             }
             finally { Volatile.Write(ref activeRead, null); }
         }
     }
     public ValueTask WaitForChangeAsync(CancellationToken token) => Feed.WaitForChangeAsync(token);
-    private static ExploreObservation Frame(RunObservation observation, ProjectedPlannerState projection)
-        => new(observation, projection, new(observation.CapturedAt,
-            new Dictionary<string, Runner.Conditions.ConditionObservationUnit>(), new Dictionary<string, Runner.Conditions.ConditionLeafObservation>()));
+    private ExploreObservation Frame(RunObservation observation, PublicSample sample)
+        => sample.Combine(observation, program is not null
+            ? judgement().LatestProgress ?? throw new InvalidOperationException("ExploreProgressMissing")
+            : new(observation.CapturedAt,
+            new Dictionary<string, Runner.Conditions.ConditionObservationUnit>(), new Dictionary<string, Runner.Conditions.ConditionLeafObservation>()),
+            Volatile.Read(ref activeWait));
 
     internal ValueTask<bool> ExecuteAsync(RunSession run, PreparedHost prepared, ResourceLimits limits,
         string runId, string publicObjective, PlannerCheckpoint[]? publicCheckpoints,
         ProgressDefinitions progress, bool hasSuccess, OwnedCleanup cleanup, CancellationToken caller)
     {
         monitored = prepared.Feed;
-        var planner = new Script(clickDecision, () => !hasSuccess && click?.Receipt is { State: GuaRemoteDispatchState.Completed, Succeeded: true }, input =>
-        {
-            Requests++;
-            DecisionReference = new(input.RunId, input.DecisionRequestId, input.BasedOnObservationId);
-        });
-        var gate = new PlannerGate(run, clock, this, runId, publicObjective, limits, publicCheckpoints);
+        Live?.Start(run.RunningOrigin!.Value);
+        IPlanner<PlannerInputDocument, PlannerReply> planner = Live is not null ? Live :
+            new Script(program?.Proposals.Decisions ?? [clicks.Values.Single()], program is null && !hasSuccess);
+        var gate = plannerGate = new PlannerGate(run, clock, this, runId, publicObjective, limits, publicCheckpoints);
         return ExploreDriver.ExecuteRunningAsync(run, gate, planner, this, new Work(this, run.Limits.WaitTimeout),
-            progress, limits, Frame(prepared.Boundary.InitialObservation, latest!),
-            _ => ValueTask.FromResult(true), cleanup, caller);
+            progress, limits, Frame(prepared.Boundary.InitialObservation, new(latest!, null)),
+            _ => ValueTask.FromResult(true), cleanup, caller, summary => lastProgress = summary);
     }
 
-    private sealed class Script(JsonObject decision, Func<bool> objectiveOnlyFinished, Action<PlannerInputDocument> observed) : IPlanner<PlannerInputDocument, PlannerReply>
+    private sealed class Script(JsonObject[] decisions, bool legacyObjectiveOnly) : IPlanner<PlannerInputDocument, PlannerReply>
     {
         private int proposed;
+        private string? clickRequest;
         public ValueTask<PlannerReply> DecideAsync(PlannerInputDocument input, CancellationToken token)
         {
-            token.ThrowIfCancellationRequested(); observed(input);
-            // One proposal only. A rejection or unknown effect never restarts the script.
-            var next = Interlocked.Exchange(ref proposed, 1) == 0 ? (JsonObject)decision.DeepClone() :
-                new JsonObject { ["kind"] = "finish", ["report"] = objectiveOnlyFinished() ? "goalClaimed" : "cannotProceed" };
+            token.ThrowIfCancellationRequested();
+            // Consume the proposal once even on rejection. Exhaustion never loops the script.
+            var index = Interlocked.Increment(ref proposed) - 1;
+            if (legacyObjectiveOnly && index == 0) clickRequest = input.DecisionRequestId;
+            // A finish report can itself be confirmed. Only the one actual
+            // click's confirmation can end the objective-only script.
+            var claimed = clickRequest is not null && input.Feedback.Any(item =>
+                item["relatedDecisionRequestId"]?.GetValue<string>() == clickRequest && item["code"]?.GetValue<string>() == "Confirmed");
+            var next = index < decisions.Length ? (JsonObject)decisions[index].DeepClone() :
+                new JsonObject { ["kind"] = "finish", ["report"] = claimed ? "goalClaimed" : "cannotProceed" };
             return ValueTask.FromResult(new PlannerReply(PlannerReplyStatus.Completed, Encoding.UTF8.GetBytes(
                 ContractJson.Serialize(new PlannerDecisionDocument(input.RunId, input.DecisionRequestId, input.BasedOnObservationId, next)))));
         }
@@ -275,23 +332,43 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
         }
         internal void Confirm()
         {
-            if (completed is { } accepted) record(accepted);
+            if (completed is { } accepted) { completed = null; record(accepted); }
         }
     }
 
-    private sealed class Work(ScriptedUiExplore owner, TimeSpan timeout) : IExploreWork
+    private sealed class Work(PlayerUiExplore owner, TimeSpan timeout) : IExploreWork
     {
-        private readonly ClickEvidence evidence = new(owner.record);
-        public void OnExecutionConfirmed() => evidence.Confirm();
+        private Action? confirm;
+        public void OnExecutionConfirmed() => Interlocked.Exchange(ref confirm, null)?.Invoke();
 
-        public ValueTask<ExploreReceipt> ExecuteAsync(JsonObject decision, IExploreCalls calls, CancellationToken token) => new(Task.Run(async () =>
+        public ValueTask<ExploreReceipt> ExecuteAsync(JsonObject decision, IExploreCalls calls, CancellationToken token)
         {
-            if (!JsonNode.DeepEquals(decision, owner.clickDecision)) throw new InvalidOperationException("ExploreScriptWorkUnsupported");
+            confirm = null;
+            if (decision["kind"]!.GetValue<string>() == "observe") return ValueTask.FromResult(new ExploreReceipt(ExploreWorkStatus.Completed, true));
+            if (decision["kind"]!.GetValue<string>() == "wait") return owner.WaitAsync(decision["condition"]!.AsObject(), token);
+            if (decision["action"]?["kind"]?.GetValue<string>() != "ui")
+                return owner.PressAsync(decision["action"]!.AsObject(), calls, callback => confirm = callback, token);
+            return new(Task.Run(async () =>
+            {
+                try { return await ClickAsync(decision, calls, token).ConfigureAwait(false); }
+                finally
+                {
+                    if (owner.program is not null || owner.Live is not null) owner.CloseClick();
+                }
+            }, token));
+        }
+
+        private async Task<ExploreReceipt> ClickAsync(JsonObject decision, IExploreCalls calls, CancellationToken token)
+        {
+            var evidence = new ClickEvidence(owner.Record);
+            confirm = evidence.Confirm;
+            var selected = owner.program is not null ? decision["action"]!["selector"]!["id"]!["value"]!.GetValue<string>()
+                : owner.Live is null ? null : owner.Target(decision) ?? throw new InvalidOperationException("ExploreWorkUnsupported");
             var receipt = await calls.SendGuardedAsync(0, owner.judgement().Dispatch.Click.Published, before =>
             {
                 owner.verify();
                 owner.settling = true;
-                var result = owner.Start(before, timeout, token); evidence.Receive(result);
+                var result = owner.Start(before, timeout, token, selected); evidence.Receive(result);
                 if (result.State != GuaRemoteDispatchState.Enqueued) owner.settling = false;
                 return new ExploreSend<GuardedUiReceipt>(result, result.State is GuaRemoteDispatchState.Enqueued or GuaRemoteDispatchState.Completed);
             }, token).ConfigureAwait(false);
@@ -304,9 +381,12 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
                     if (value.State != GuaRemoteDispatchState.Enqueued) evidence.Receive(value);
                     return value;
                 }, token).ConfigureAwait(false);
-                if (receipt.State != GuaRemoteDispatchState.Enqueued)
+            }
+            if (owner.program is null && owner.Live is null && owner.PollsStarted != 0)
+            {
+                lock (owner.resources)
                 {
-                    owner.click!.Dispose();
+                    owner.click?.Dispose();
                     owner.settling = false;
                 }
             }
@@ -316,18 +396,39 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
                 GuaRemoteDispatchState.Uncertain => ExploreWorkStatus.Unconfirmed,
                 _ => receipt.DispatchBegan ? ExploreWorkStatus.Failed : ExploreWorkStatus.NotSent
             }, true);
-        }, token));
+        }
     }
 
-    public bool InputsNeutral => true; // Only a UI click is admitted; no held input is supported/acquired.
-    public bool RequiresResynchronization => Volatile.Read(ref released) != 0 || latest is null;
-    private bool Finish(JsonObject proposal) => proposal["kind"]?.GetValue<string>() == "finish";
-    public bool CheckPermissions(JsonObject proposal) => Finish(proposal) || JsonNode.DeepEquals(proposal, clickDecision);
-    public bool CheckDefinitions(JsonObject proposal) => CheckPermissions(proposal);
-    public bool CheckClock(JsonObject proposal) => CheckPermissions(proposal); // Immediate single UI only, no timing claim.
+    private void Record(GuardedUiReceipt receipt)
+    {
+        if (DecisionReference is { } proposal) Live?.Record(proposal.DecisionRequestId, receipt);
+        record(receipt);
+    }
+
+    private string? Target(JsonObject proposal) =>
+        clicks.FirstOrDefault(pair => JsonNode.DeepEquals(pair.Value, proposal)).Key;
+
+    public bool InputsNeutral => true; // Only instantaneous clicks/presses. No owner may acquire a hold.
+    public bool RequiresResynchronization => Volatile.Read(ref released) != 0 || latest is null ||
+        program is not null && latest.Observation["reads"]!.AsArray().Any(r => r!["status"]!.GetValue<string>() is "stale" or "gap");
+    private bool Finish(JsonObject proposal) => Live is null && proposal["kind"]?.GetValue<string>() == "finish";
+    public bool CheckPermissions(JsonObject proposal) => program is null ? Finish(proposal) || Target(proposal) is not null
+        : Permitted(program, proposal);
+    public bool CheckDefinitions(JsonObject proposal) => program is null ? CheckPermissions(proposal) : DefinitionsCurrent(proposal, latest!);
+    public bool CheckClock(JsonObject proposal) => program is null ? CheckPermissions(proposal) : proposal["mode"]?.GetValue<string>() != "timed";
     public bool CheckInputBoundary(JsonObject proposal) => CheckPermissions(proposal);
     public bool CheckContext(JsonObject proposal, ProjectedPlannerState basis)
-        => ContextCurrent(latest, basis, Finish(proposal) ? null : click?.Receipt);
+    {
+        if (program is not null) return RelevantContextCurrent(proposal, basis);
+        var guard = Finish(proposal) ? null : click?.Receipt;
+        if (!ContextCurrent(latest, basis, guard)) return false;
+        // A board may swap labels without changing either selector. Never
+        // carry a video proposal across a different tree revision.
+        return Live is null || DecisionReference is { } reference && reference.BasedOnObservationId == basis.ObservationId &&
+            Live.MayDispatch(reference.DecisionRequestId) &&
+            JsonNode.DeepEquals(latest!.Observation["sources"]![0]!["revision"], basis.Observation["sources"]![0]!["revision"]) &&
+            (guard is null || guard.NodeId == Target(proposal));
+    }
     internal static bool ContextCurrent(ProjectedPlannerState? latest, ProjectedPlannerState basis, GuardedUiReceipt? guard)
     {
         var actual = latest?.Observation["sources"]?[0]; var source = basis.Observation["sources"]?[0];
@@ -360,7 +461,11 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
         }
         return true;
     }
-    public bool CheckTargets(JsonObject proposal, ProjectedPlannerState basis) => Finish(proposal) || TargetAvailable(latest, reads);
+    public bool CheckTargets(JsonObject proposal, ProjectedPlannerState basis) => program is not null
+        ? proposal["action"]?["kind"]?.GetValue<string>() != "ui" || TargetReady(proposal, basis) && TargetReady(proposal, latest!)
+        : Finish(proposal) ||
+          (Live is null ? TargetAvailable(latest, reads) : Target(proposal) is { } id &&
+            LivePlannerAdapter.Available(basis.Observation, id) && LivePlannerAdapter.Available(latest?.Observation, id));
 
     public ValueTask<bool> ReleaseAsync(CancellationToken token)
     {
@@ -368,7 +473,9 @@ internal sealed class ScriptedUiExplore : IExploreObservationFeed, IPlannerAutho
         lock (releaseGate)
             return new(releaseTask ??= Task.Factory.StartNew(() =>
             {
-                lock (resources) { click?.Dispose(); return true; }
+                try { CloseClick(); }
+                finally { ClosePress(); }
+                return true;
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
     }
 }

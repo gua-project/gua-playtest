@@ -23,6 +23,7 @@ public sealed class ScriptedExploreRuntimeTests
     [InlineData("roundtrip", 0, 1)]
     [InlineData("condition-roundtrip", 0, 1)]
     [InlineData("objective-only", 5, 1)]
+    [InlineData("objective-no-click", 5, 0)]
     [InlineData("failure-at-start", 1, 0)]
     [InlineData("private-failure", 2, 0)]
     [InlineData("ui-click-host-already", 0, 0)]
@@ -55,16 +56,17 @@ public sealed class ScriptedExploreRuntimeTests
         scenario["constraints"]!["maxDurationMilliseconds"] = 3000;
         if (mode == "zero") scenario["constraints"]!["maxActions"] = 0;
         environment["profile"] = mode == "debug" ? "Debug" : "Player";
+        var clickTarget = mode == "objective-no-click" ? "unavailable-button" : "start";
         environment["permissions"]!["reads"] = new JsonArray(read.DeepClone());
         if (mode != "missing-public-permission")
-            foreach (var approved in ScriptedUiExplore.PublicReads("start")) environment["permissions"]!["reads"]!.AsArray().Add(approved);
+            foreach (var approved in PlayerUiExplore.PublicReads(clickTarget)) environment["permissions"]!["reads"]!.AsArray().Add(approved);
         environment["permissions"]!["actionIds"] = new JsonArray("click");
         environment["limits"]!["maxDurationMilliseconds"] = 3000;
         environment["limits"]!["prepareTimeoutMilliseconds"] = 5000;
         environment["limits"]!["cleanupTimeoutMilliseconds"] = 3000;
         environment["limits"]!["waitTimeoutMilliseconds"] = 1000;
         environment["limits"]!["maxDecisions"] = 4;
-        var nativeProgress = expectedClicks == 1;
+        var nativeProgress = expectedClicks == 1 || mode == "objective-no-click";
         if (nativeProgress)
         {
             // Native composition checks real clicks and independent Goal outcomes,
@@ -105,7 +107,12 @@ public sealed class ScriptedExploreRuntimeTests
                 ["condition"] = optional, ["exposeToPlanner"] = true, ["useForStagnation"] = true
             });
         }
-        if (mode == "objective-only") scenario["goal"]!.AsObject().Remove("success");
+        if (mode is "objective-only" or "objective-no-click") scenario["goal"]!.AsObject().Remove("success");
+        if (mode == "objective-no-click")
+        {
+            environment["limits"]!["maxDecisions"] = 6;
+            environment["limits"]!["recoveryDecisionLimit"] = 3;
+        }
         if (mode == "condition-roundtrip")
         {
             var checkedNow = scenario["goal"]!["success"]!.DeepClone();
@@ -142,7 +149,7 @@ public sealed class ScriptedExploreRuntimeTests
         using var hostTiming = Gua.Playtest.TestSupport.ReplayTimingJournal.Create(pid);
         string[] args = [mode == "click-cancel-before-start" ? "click-run" : "scripted-explore-run", "--json", "--allow-root", Repository, "--allow-root", Path.GetDirectoryName(executable)!,
             "--scenario", Path.Combine(root,"scenario.json"), "--environment", Path.Combine(root,"environment.json"), "--executable", executable,
-            "--executable-sha256", hash, "--working-directory", Repository, "--output-root", root, "--target-id", "start",
+            "--executable-sha256", hash, "--working-directory", Repository, "--output-root", root, "--target-id", clickTarget,
             "--argument", probe, "--argument", mode == "metadata-gap" ? "ui-click-host" : "scripted-" +
                 (mode == "cancel-consumed" ? "ui-click-host-no-result" : mode.StartsWith("ui-click-", StringComparison.Ordinal) ? mode : "ui-click-host"), "--argument", pid];
         using var output = new StringWriter(); // Outer harness includes preparation, Running, cleanup and persistence.
@@ -179,6 +186,15 @@ public sealed class ScriptedExploreRuntimeTests
         {
             Assert.Equal("Unverified", result.RootElement.GetProperty("status").GetString());
             Assert.Equal("ExplorationFinished", result.RootElement.GetProperty("code").GetString());
+            Assert.Equal(2, details.GetProperty("plannerRequests").GetInt32());
+        }
+        if (mode == "objective-no-click")
+        {
+            Assert.Equal("Unverified", result.RootElement.GetProperty("status").GetString());
+            Assert.Equal("RecoveryExhausted", result.RootElement.GetProperty("code").GetString());
+            Assert.Equal("Budget", details.GetProperty("origin").GetString());
+            Assert.Equal(5, details.GetProperty("plannerRequests").GetInt32());
+            Assert.Equal(0, details.GetProperty("recordedActions").GetInt32());
         }
         if (mode == "failure-at-start") Assert.Equal("FailureCondition", result.RootElement.GetProperty("code").GetString());
         if (mode is "ui-click-host-no-result" or "cancel-consumed")
@@ -458,7 +474,7 @@ public sealed class ScriptedExploreRuntimeTests
         ProjectedPlannerState State() => new("public-1", JsonNode.Parse("""{"profile":"Player","sources":[{"sourceId":"host","sessionEpoch":1,"revision":8}]}""")!.AsObject(), new(), [], []);
         var basis = State(); var current = State();
         var guard = new GuardedUiReceipt(GuaRemoteDispatchState.Rejected, false, null, null, "preflight", "host", 1, "Player", 8);
-        Assert.True(ScriptedUiExplore.ContextCurrent(current, basis, guard));
+        Assert.True(PlayerUiExplore.ContextCurrent(current, basis, guard));
         guard = mismatch switch
         {
             "source" => guard with { SourceId = "other" }, "epoch" => guard with { SessionEpoch = 2 },
@@ -467,7 +483,7 @@ public sealed class ScriptedExploreRuntimeTests
         if (mismatch == "current-epoch") current.Observation["sources"]![0]!["sessionEpoch"] = 2;
         if (mismatch == "current-revision") current.Observation["sources"]![0]!["revision"] = 9;
         if (mismatch == "basis-profile") basis.Observation["profile"] = "Debug";
-        Assert.False(ScriptedUiExplore.ContextCurrent(current, basis, guard));
+        Assert.False(PlayerUiExplore.ContextCurrent(current, basis, guard));
     }
     [Fact]
     public void A_public_revision_change_requires_rechecking_the_click_target_not_the_original_counter()
@@ -475,39 +491,39 @@ public sealed class ScriptedExploreRuntimeTests
         ProjectedPlannerState State(ulong revision)
         {
             var identity = new UiSnapshotIdentity("host", 1, "Player", revision, 10);
-            var reads = ScriptedUiExplore.PublicReads("start");
+            var reads = PlayerUiExplore.PublicReads("start");
             var source = new ObservationIdentity("host", 1, "player", "ui", "start", revision, 10);
             var point = new BridgeRead(ReadAvailability.Available, "value", source,
                 JsonSerializer.SerializeToElement(new { type = "bool", value = true }));
             var ready = new BridgeReadCollection(DateTimeOffset.UnixEpoch, ReadAvailability.Available, [point]);
             var id = $"public-{revision}";
-            return new(id, ScriptedUiExplore.ProjectPublic(id, new(identity, [ready, ready]), reads), new(), reads, []);
+            return new(id, PlayerUiExplore.ProjectPublic(id, new(identity, [ready, ready]), reads), new(), reads, []);
         }
         var basis = State(8);
         var current = State(9);
         var guard = new GuardedUiReceipt(GuaRemoteDispatchState.Rejected, false, null, null, "preflight", "host", 1, "Player", 9, "start");
-        Assert.True(ScriptedUiExplore.ContextCurrent(current, basis, guard));
-        Assert.False(ScriptedUiExplore.ContextCurrent(current, basis, guard with { NodeId = "replacement" }));
-        Assert.False(ScriptedUiExplore.ContextCurrent(State(7), basis, guard with { Revision = 7 }));
-        Assert.False(ScriptedUiExplore.ContextCurrent(ScriptedUiExplore.StaleWhileSettling(current), basis, guard));
+        Assert.True(PlayerUiExplore.ContextCurrent(current, basis, guard));
+        Assert.False(PlayerUiExplore.ContextCurrent(current, basis, guard with { NodeId = "replacement" }));
+        Assert.False(PlayerUiExplore.ContextCurrent(State(7), basis, guard with { Revision = 7 }));
+        Assert.False(PlayerUiExplore.ContextCurrent(PlayerUiExplore.StaleWhileSettling(current), basis, guard));
         current.Observation["reads"]![1]!["value"]!["value"] = false;
-        Assert.False(ScriptedUiExplore.ContextCurrent(current, basis, guard));
+        Assert.False(PlayerUiExplore.ContextCurrent(current, basis, guard));
         current = State(9);
         current.Observation["reads"]![0]!["read"]!["target"]!["selector"]!["id"]!["value"] = "replacement";
-        Assert.False(ScriptedUiExplore.ContextCurrent(current, basis, guard));
+        Assert.False(PlayerUiExplore.ContextCurrent(current, basis, guard));
     }
 
     [Fact]
     public void Planner_cannot_see_a_value_from_truncated_private_or_replaced_reads()
     {
         var identity = new UiSnapshotIdentity("host", 1, "Player", 2, 3);
-        var requested = ScriptedUiExplore.PublicReads("start");
+        var requested = PlayerUiExplore.PublicReads("start");
         var source = new ObservationIdentity("host", 1, "player", "ui", "start", 2, 3);
         var point = new BridgeRead(ReadAvailability.Available, "private-marker", source,
             JsonSerializer.SerializeToElement(new { type = "bool", value = true }));
         var ready = new BridgeReadCollection(DateTimeOffset.UnixEpoch, ReadAvailability.Available, [point]);
         JsonObject Project(BridgeReadCollection sample) =>
-            ScriptedUiExplore.ProjectPublic("id", new(identity, [sample, ready]), requested);
+            PlayerUiExplore.ProjectPublic("id", new(identity, [sample, ready]), requested);
         Assert.True(Project(ready)["complete"]!.GetValue<bool>());
         var hidden = ready with { Reads = [point with { Availability = ReadAvailability.Unavailable }] };
         var absent = ready with { Reads = [] };
@@ -533,7 +549,7 @@ public sealed class ScriptedExploreRuntimeTests
     public void Pending_work_cannot_advertise_cached_values_as_a_new_public_observation()
     {
         var original = new ProjectedPlannerState("actual-id", JsonNode.Parse("""{"observationId":"actual-id","observedAt":"2026-11-09T00:00:00Z","complete":true,"reads":[{"read":{},"status":"available","value":{"type":"bool","value":true}}]}""")!.AsObject(), new(), [], []);
-        var stale = ScriptedUiExplore.StaleWhileSettling(original);
+        var stale = PlayerUiExplore.StaleWhileSettling(original);
         Assert.Equal(original.ObservationId, stale.ObservationId);
         Assert.Equal(original.Observation["observedAt"]!.GetValue<string>(), stale.Observation["observedAt"]!.GetValue<string>());
         Assert.False(stale.Observation["complete"]!.GetValue<bool>());

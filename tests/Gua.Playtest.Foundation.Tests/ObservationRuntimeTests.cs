@@ -13,7 +13,7 @@ using Xunit;
 namespace Gua.Playtest.Foundation.Tests;
 
 [Collection("Preparation owner timing")]
-public sealed class ObservationRuntimeTests : IDisposable
+public sealed partial class ObservationRuntimeTests : IDisposable
 {
     [Theory]
     [InlineData(HostMode.Launch, 1000, 25)]
@@ -44,7 +44,7 @@ public sealed class ObservationRuntimeTests : IDisposable
         // root is the literal per-test Temp child created by this class.
         Directory.Delete(root, true);
     }
-    private async Task<string[]> Inputs(string mutation, int port, bool wrongHash = false)
+    private async Task<string[]> Inputs(string mutation, int port, bool wrongHash = false, int cleanupMilliseconds = 3000)
     {
         var scenario = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(Repository, "fixtures/contracts/scenario.json")))!;
         var environment = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(Repository, "fixtures/contracts/environment.json")))!;
@@ -67,7 +67,7 @@ public sealed class ObservationRuntimeTests : IDisposable
         environment["trace"]!["savePolicy"] = "always";
         if (mutation == "delayed") environment["trace"]!["captureMode"] = "streaming";
         environment["limits"]!["prepareTimeoutMilliseconds"] = 5000;
-        environment["limits"]!["cleanupTimeoutMilliseconds"] = 3000;
+        environment["limits"]!["cleanupTimeoutMilliseconds"] = cleanupMilliseconds;
         environment["limits"]!["waitTimeoutMilliseconds"] = 500;
         if (mutation == "capacity")
         {
@@ -600,7 +600,9 @@ public sealed class ObservationRuntimeTests : IDisposable
             Assert.Equal(2, await CliApplication.ExecuteAsync(["observe-run", "--json"], unavailable));
             Assert.Contains("WindowsRuntimeRequired", unavailable.ToString()); return;
         }
-        var args = await Inputs(mode, Port());
+        // The real file and native process share cleanup with six other stages.
+        // LatePrimarySavePreservesFailureAndRelease covers the 3 s / 8 limit.
+        var args = await Inputs(mode, Port(), cleanupMilliseconds: 8000);
         using var output = new StringWriter();
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var task = mode == "success" ? RunStartAssertions.ExecuteAsync(args, output, cancellation.Token)
@@ -698,7 +700,11 @@ public sealed class ObservationRuntimeTests : IDisposable
                 .Select(read => read!["Value"]!["value"]!.GetValue<bool>()).ToArray();
             Assert.Contains(false, values); Assert.Contains(true, values);
         }
-        Assert.NotEmpty(Directory.GetFiles(directory, "primary.json"));
+        var primaryPath = Assert.Single(Directory.GetFiles(directory, "primary.json"));
+        using var primary = JsonDocument.Parse(await File.ReadAllBytesAsync(primaryPath));
+        var saved = primary.RootElement.GetProperty("result");
+        Assert.Equal(result.RootElement.GetProperty("status").GetString(), saved.GetProperty("status").GetString());
+        Assert.Equal(result.RootElement.GetProperty("code").GetString(), saved.GetProperty("cause").GetProperty("reason").GetString());
     }
     [Theory]
     [InlineData(false)] [InlineData(true)]

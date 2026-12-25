@@ -9,7 +9,7 @@
 [AGENTS.md](AGENTS.md) を参照する。独立調査には
 [$playtest-bug-hunt](.agents/skills/playtest-bug-hunt/SKILL.md) を使う。
 
-C#/.NET 10 のゲーム外 Playtest 基盤。五つのプロジェクトで文書検証、ゲームの起動・接続、シナリオ実行と結果保存を扱う。
+C#/.NET 10 のゲーム外 Playtest 基盤。七つの製品プロジェクトで文書検証、静的解析、ゲームの起動・接続、シナリオ実行と結果保存を扱う。
 
 [Scenario の表示情報と Checkpoint](docs/scenario-checkpoints.md) では、宝箱を任意の順に回収する例で、レビュー用の説明、Planner に渡す目的、合否条件の書き分けを紹介する。
 Explore と Replay では、開始時の所持、実行中の取得・再取得、観測の欠損を録画なしで確認できる。実行コマンドに `--json` を付けると、各項目の結果が `details.checkpoints` に残る。
@@ -18,7 +18,10 @@ Windowsの明示的な固定1クリックと公式Recording保存は [click-run]
 ゲームが公開したボタンや物理キーの入力には [input-run](docs/gua-bridge.md#input-run) を使う。[開始条件とロードの承認](docs/preparation.md#fixture-load) は起動時と既存ゲームへの接続時で分ける。
 保存済みの UI 操作列を再生し、初期条件・途中の検証点・Goal を確認するには [replay / replay-run](docs/replay-runtime.md) を参照する。
 採用前は [plan review](docs/cli.md#plan-候補の作成と採用) で、候補のハッシュ・検証点と完走した試行の Run ID を照合できる。
-Player の公開 UI を使う台本型 Planner／ExploreDriver 接続は [scripted-explore-run](docs/scripted-explore-runtime.md) を参照する。外部 LLM や一般探索戦略は使わない。
+[GPT-Live-1.2 による選択式プレイ](docs/live-planner.md) は、Windows で公開用の Player 画面を共有し、Runner が許可した UI のクリックを提案する。映像の外部送信と API 課金には実行ごとの明示指定が必要。マイクもデスクトップ全体の共有も使わない。通常の Replay・report・検証は Live に接続しない。
+
+Windows の Player で複数の操作を提案し、観測・待機・停滞からの回復を試すには [explore --planner-script](docs/planner-exploration.md) を使う。台本と操作権限・公開範囲は別々に指定する。外部 LLM は呼ばない。
+UI を最大1回クリックして公式 Recording を残す手順は [scripted-explore-run](docs/scripted-explore-runtime.md) を参照する。
 同じ公式 Recording を候補・AIなし試験・明示採用・別 Run Replay へ渡す有限経路は [Player round trip](docs/scripted-explore-replay.md) を参照する。
 
 ```powershell
@@ -65,6 +68,21 @@ dotnet run --project src/Gua.Playtest.Cli -- doctor --json --native
 dotnet run --project src/Gua.Playtest.Cli -- dashboard --json --registry registry.json --artifact-root ./runs --allow-root . --port 9000
 ```
 
+### 保存した Run を振り返る
+
+[ダッシュボード](docs/dashboard.md)を起動し、標準エラー出力の URL を開く。
+ゲームビルドと実効環境を選ぶと、登録したシナリオの最新結果と未実行の項目が分かる。
+「履歴」から過去の Run を選び、最終目標、チェックポイントの到達、保存された Gua Trace Viewer を確認できる。
+単体の Run はゲーム、AI、Cloud を起動せずに読める。
+
+```powershell
+gua-playtest report --allow-root . --run ./runs/<Run-ID>
+gua-playtest report --allow-root . --run ./runs/<Run-ID> --output ./review.html
+```
+
+HTML には非公開の表示情報と、対応する索引がある場合は映像も含む。ローカルで保管し、
+共有する項目は[専用の JSON 出力](docs/cli.md#保存済みの-trace-と-run-を読む)で選ぶ。
+
 ### Scenario を書いて検証する
 
 配布 CLI だけで[購入テストのひな形を作り、プロジェクト全体を検証](docs/authoring.md#init)できる。
@@ -75,6 +93,15 @@ gua-playtest init --output ./playtest
 gua-playtest validate --allow-root ./playtest ./playtest/scenario.json
 gua-playtest validate --json --allow-root ./playtest --project ./playtest/playtest.json
 ```
+
+[カタログ照合と lint](docs/scenario-analysis.md) は個別に選べる。リポジトリの購入例で公開 ID・型を照合し、条件の矛盾や重複を調べるには次を実行する。
+
+```powershell
+gua-playtest validate --allow-root ./fixtures/authoring --catalog ./fixtures/authoring/shop.definitions.json --build-id sample-shop ./fixtures/authoring/shop.scenario.yaml
+gua-playtest lint --allow-root ./fixtures/authoring --fail-on-warning ./fixtures/authoring/shop.scenario.yaml
+```
+
+照合で定義不足や旧ビルドを検出すると、未確認の理由を返して終了 2 になる。`lint` は既定で読み取り専用。`--fix` は差分を確認した後、操作の許可リストの重複を安全に取り除ける場合だけ使える。Goal は編集しない。
 
 ゲームを起動せず、[エディター補完と位置付き診断](docs/authoring.md)を試せる。書き出した `playtest.code-workspace` を VS Code で開くと、JSON と YAML の例で必須項目や列挙値を確認できる。YAML には Red Hat の YAML 拡張を使う。
 
@@ -90,13 +117,13 @@ dotnet run --project src/Gua.Playtest.Cli -- explain InvalidChoice
 
 ### 実行環境と依存関係
 
-[CLI](docs/cli.md) は Plan 候補・明示採用と保存済み report を接続する。Explore/Replay は入力解決後、実行前提不足を非ゼロで示す。
+[CLI](docs/cli.md) は Plan 候補・明示採用と保存済み report を接続する。台本指定のない Explore と接続先指定のない Replay は入力解決後、実行前提不足を非ゼロで示す。
 
 `doctor --json --native` は package の core/runtime の ABI/protocol/buildId、両 DLL の manifest hash、immutable build-info と embedded Viewer の commit を確認する。公開テスト SDK は Development / remote ON / Debug 上限を明示して配布される。ゲームを起動・接続・操作しない。native のない配置、欠落・不一致 manifest、native override は非ゼロ。[配布用途とゲーム側の準備](docs/gua-bridge.md#distribution-purpose)も参照する。起動成功は engine/bridge の機能証拠ではない。
 
 [Windows観測専用Run](docs/observation-runtime.md) の `observe-run` は、明示した配布EXEのhashとlistener所有権を確認し、既存Scenario判定・Gua Trace・所有cleanupへ接続する。入力やLLMを使わず、Explore／Replayの操作能力や全ゲーム受入を証明しない。
 
-依存: `Core ← Runner / GuaIntegration / Planners.Codex ← Cli`。Core に engine/Codex package はない。Runner は `IStaticValidator`、clock/observation/planner/host の抽象窓口を使う。具体 Gua schema/native 連携は GuaIntegration。Codex module は #13 未実装を例外で明示し、認証や Codex 本体を同梱しない。Fake は tests にのみ存在する。
+依存関係は `Core ← Analysis / Runner / GuaIntegration / Planners.Codex / Planners.Live ← Cli`。Analysis は Core だけを参照し、CLI に同梱する。Core に engine/Codex package はない。Runner は `IStaticValidator`、clock/observation/planner/host の抽象窓口を使う。具体 Gua schema/native 連携は GuaIntegration。Codex module は #13 未実装を例外で明示し、認証や Codex 本体を同梱しない。Live の WebRTC と Delegation は Planners.Live に閉じ込める。Fake は tests にのみ存在する。
 
 Codex の [protocol converter](docs/codex-protocol.md) と CLI adapter は、相関済み完了応答・異常処理・送信前 redaction を扱う。実 provider の起動・認証・OS 隔離は OPEN-09 の確認まで利用不可で、Replay に Codex を要求しない。
 

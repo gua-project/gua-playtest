@@ -1,0 +1,119 @@
+{
+  "kind": "environment",
+  "schemaVersion": 1,
+  "environmentId": "choice.godot",
+  "buildId": "sha256-0000000000000000000000000000000000000000000000000000000000000000",
+  "connection": {
+    "endpoint": "ws://127.0.0.1:18547"
+  },
+  "profile": "Player",
+  "limits": {
+    "maxDurationMilliseconds": 45000,
+    "maxActions": 6,
+    "maxDecisions": 6,
+    "prepareTimeoutMilliseconds": 15000,
+    "cleanupTimeoutMilliseconds": 12000,
+    "plannerTimeoutMilliseconds": 18000,
+    "waitTimeoutMilliseconds": 5000,
+    "maxSegmentMilliseconds": 5000,
+    "maxLatenessMilliseconds": 0,
+    "maxObservationNodes": 2048,
+    "maxObservationBytes": 1048576,
+    "regexTimeoutMilliseconds": 100,
+    "regexMaxPatternLength": 1024,
+    "stagnationActionLimit": 2,
+    "stagnationRepeatLimit": 2,
+    "recoveryDecisionLimit": 1,
+    "traceMaxBytes": 33554432,
+    "traceMaxEvents": 25000,
+    "traceQueueCapacity": 1024,
+    "traceMaxAttachmentBytes": 1048576
+  },
+  "permissions": {
+    "actionIds": [
+      "click"
+    ],
+    "rawInput": false,
+    "reads": [
+      {
+        "target": {
+          "source": "ui",
+          "selector": {
+            "id": {
+              "value": "score"
+            }
+          }
+        },
+        "region": "standard",
+        "field": "text",
+        "valueType": {
+          "type": "string"
+        }
+      },
+      {
+        "target": {
+          "source": "ui",
+          "selector": {
+            "id": {
+              "value": "left"
+            }
+          }
+        },
+        "region": "standard",
+        "field": "visible",
+        "valueType": {
+          "type": "bool"
+        }
+      },
+      {
+        "target": {
+          "source": "ui",
+          "selector": {
+            "id": {
+              "value": "left"
+            }
+          }
+        },
+        "region": "standard",
+        "field": "enabled",
+        "valueType": {
+          "type": "bool"
+        }
+      },
+      {
+        "target": {
+          "source": "ui",
+          "selector": {
+            "id": {
+              "value": "right"
+            }
+          }
+        },
+        "region": "standard",
+        "field": "visible",
+        "valueType": {
+          "type": "bool"
+        }
+      },
+      {
+        "target": {
+          "source": "ui",
+          "selector": {
+            "id": {
+              "value": "right"
+            }
+          }
+        },
+        "region": "standard",
+        "field": "enabled",
+        "valueType": {
+          "type": "bool"
+        }
+      }
+    ]
+  },
+  "trace": {
+    "captureMode": "streaming",
+    "savePolicy": "always"
+  }
+}

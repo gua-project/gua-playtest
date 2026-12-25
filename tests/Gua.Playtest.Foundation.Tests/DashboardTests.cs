@@ -189,13 +189,134 @@ public sealed class DashboardTests : IDisposable
         Assert.All(DashboardIndex.Select(unreadable, "buildA", EnvironmentHash), x => Assert.Equal("IndexIncomplete", x.State));
     }
     [Fact]
+    public async Task AnOversizedRunHeaderPreventsClaimsAboutLatestAndUnrunUntilTheBudgetAllowsIt()
+    {
+        Save();
+        var failed = Save(ResultStatus.Failed, day: 2);
+        var header = Path.Combine(failed.DirectoryPath, "run.json");
+        File.AppendAllText(header, new string(' ', 4096));
+        var limited = await Index(new(MaxFileBytes: 4096)).ReadAsync();
+        Assert.Equal("Ready", limited.RegistryState);
+        var newest = Assert.Single(limited.Runs, r => r.RunId == failed.RunId);
+        Assert.Equal("RunUnreadable", newest.State);
+        Assert.Equal(ResultStatus.Failed, newest.Result!.Status);
+        Assert.All(DashboardIndex.Select(limited, "buildA", EnvironmentHash), x => Assert.Equal("IndexIncomplete", x.State));
+        Assert.Contains("RunMetadataTooLarge", limited.Warnings);
+        var complete = await Index(new(MaxFileBytes: 8192)).ReadAsync();
+        Assert.Equal(["Failed", "Unrun"], DashboardIndex.Select(complete, "buildA", EnvironmentHash).Select(x => x.State));
+    }
+
+    [Fact]
+    public async Task GuaStagingDoesNotObscureAnIncompleteResultButCountsAgainstEnumerationLimits()
+    {
+        var staging = Directory.CreateDirectory(Path.Combine(Artifacts, ".gua-pending-" + Guid.NewGuid().ToString("N")));
+        var marker = Path.Combine(staging.FullName, "trace");
+        File.WriteAllText(marker, "blocked");
+        var bounded = await Index(new(MaxEntries: 1)).ReadAsync();
+        Assert.True(bounded.Truncated);
+        Assert.Empty(bounded.Runs);
+        var store = Save(incomplete: true);
+        var index = Index(new(MaxRuns: 1));
+        var snapshot = await index.ReadAsync();
+        Assert.False(snapshot.Truncated);
+        Assert.Empty(snapshot.Warnings);
+        Assert.Equal(store.RunId, Assert.Single(snapshot.Runs).RunId);
+        Assert.Equal(["PassedPostProcessingIncomplete", "Unrun"],
+            DashboardIndex.Select(snapshot, "buildA", EnvironmentHash).Select(x => x.State));
+        Assert.Equal("blocked", File.ReadAllText(marker));
+
+        File.Delete(Path.Combine(store.DirectoryPath, "run.json"));
+        var lost = await index.ReadAsync();
+        Assert.Equal(["RunMetadataUnreadable"], lost.Warnings);
+        Assert.All(DashboardIndex.Select(lost, "buildA", EnvironmentHash), x => Assert.Equal("IndexIncomplete", x.State));
+    }
+
+    [Theory]
+    [InlineData(".gua-pending-")]
+    [InlineData(".gua-pending-0000000000000000000000000000000x")]
+    [InlineData("gua-pending-00000000000000000000000000000000")]
+    public async Task OnlyTheReservedGuaStagingNameIsExcluded(string name)
+    {
+        Directory.CreateDirectory(Path.Combine(Artifacts, name));
+        var snapshot = await Index().ReadAsync();
+        Assert.Equal(["RunMetadataUnreadable"], snapshot.Warnings);
+        Assert.Equal("RunUnreadable", Assert.Single(snapshot.Runs).State);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AGoalWithoutASuccessConditionCannotHaveAVerificationFlag(bool verified)
+    {
+        var store = Save(ResultStatus.Failed);
+        var path = Path.Combine(store.DirectoryPath, "completion.json");
+        var index = Index();
+        RunReview Detail(DashboardSnapshot snapshot) =>
+            index.ReadReview(Assert.Single(snapshot.Runs).Key, false, default);
+        var original = Detail(await index.ReadAsync());
+        Assert.Null(original.GoalVerified);
+        Assert.False(original.GoalUnreadable);
+        var receipt = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(path))!;
+        receipt["goalVerified"] = verified;
+        File.WriteAllText(path, receipt.ToJsonString());
+        var invalid = Detail(await index.ReadAsync());
+        Assert.Null(invalid.GoalVerified);
+        Assert.True(invalid.GoalUnreadable);
+        Assert.Equal(ResultStatus.Failed, invalid.Run.Result!.Status);
+        Assert.Equal("ActionFailed", invalid.Run.Result.Reason);
+        Assert.Equal("NotExecuted", invalid.Run.Details[0].State);
+    }
+
+    [Fact]
+    public async Task UnreadableMetadataBlocksLatestAndUnrunUntilRefreshEvenWithAnIndependentResult()
+    {
+        Save();
+        var latest = Save(ResultStatus.Failed, day: 2);
+        var path = Path.Combine(latest.DirectoryPath, "run.json");
+        var original = File.ReadAllBytes(path);
+        var index = Index();
+        async Task Unavailable()
+        {
+            var partial = await index.ReadAsync();
+            var saved = Assert.Single(partial.Runs, r => r.RunId == latest.RunId);
+            Assert.Equal("RunUnreadable", saved.State);
+            Assert.Equal(ResultStatus.Failed, saved.Result!.Status);
+            Assert.All(DashboardIndex.Select(partial, "buildA", EnvironmentHash), item =>
+            {
+                Assert.Equal("IndexIncomplete", item.State);
+                Assert.Null(item.Latest);
+            });
+            Assert.Contains("RunMetadataUnreadable", partial.Warnings);
+        }
+        // Windows denies sharing at open. The native Unix regular-file reader
+        // does not share this advisory lock. Missing and broken cases run everywhere.
+        if (OperatingSystem.IsWindows())
+        {
+            using var locked = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            await Unavailable();
+        }
+        File.WriteAllText(path, "{}");
+        await Unavailable();
+        File.Delete(path);
+        await Unavailable();
+        File.WriteAllBytes(path, original);
+        var complete = await index.ReadAsync();
+        Assert.Empty(complete.Warnings);
+        var rows = DashboardIndex.Select(complete, "buildA", EnvironmentHash);
+        Assert.Equal(["Failed", "Unrun"], rows.Select(x => x.State));
+        Assert.Equal(latest.RunId, rows[0].Latest!.RunId);
+    }
+
+    [Fact]
     public async Task Unknown_start_does_not_hide_ordering_uncertainty()
     {
         var store = Save(); Save(ResultStatus.Failed, 2);
         var file = Path.Combine(store.DirectoryPath, "run.json");
         var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(file))!.AsObject(); json.Remove("startedAt");
         File.WriteAllText(file, json.ToJsonString());
-        Assert.Equal("LatestUnknown", DashboardIndex.Select(await Index().ReadAsync(), "buildA", EnvironmentHash)[0].State);
+        var latest = DashboardIndex.Select(await Index().ReadAsync(), "buildA", EnvironmentHash)[0];
+        Assert.Equal("LatestUnknown", latest.State);
+        Assert.Null(latest.Latest);
     }
     [Fact]
     public async Task Explicit_filesystem_root_authorizes_existing_descendants()
@@ -567,7 +688,18 @@ public sealed class DashboardTests : IDisposable
             finally { Directory.Delete(alternate, true); }
         }
     }
-    private static void CreateHardLink(string link, string target)
+    [Fact]
+    public async Task Report_hardlink_outside_the_run_is_refused_at_open_and_refresh()
+    {
+        var (store, _) = SavedReportAndRecording();
+        var index = Index();
+        var route = (await index.ReadAsync()).Runs[0].Details.Single(d => d.Kind == "Trace").Report!;
+        CreateHardLink(Path.Combine(root, "elsewhere.html"), Path.Combine(store.DirectoryPath, "trace.html"));
+        Assert.ThrowsAny<IOException>(() => index.ReadReport(route));
+        Assert.All((await index.ReadAsync()).Runs[0].Details, d => Assert.Equal("CompletionUnreadable", d.State));
+    }
+
+    internal static void CreateHardLink(string link, string target)
     {
         var start = new System.Diagnostics.ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/ln")
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };

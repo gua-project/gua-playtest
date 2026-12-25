@@ -42,7 +42,7 @@ public static class RunArtifactReader
         catch (IOException) { return new(ResultReadState.Unreadable); }
         catch (UnauthorizedAccessException) { return new(ResultReadState.Unreadable); }
     }
-    private static bool MatchesRunIdentity(string root, string runId)
+    internal static bool MatchesRunIdentity(string root, string runId)
     {
         var name = Path.GetFileName(root);
         if (string.Equals(runId, name, StringComparison.Ordinal)) return true;

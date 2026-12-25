@@ -17,10 +17,15 @@ grant authority. This is the existing exchange format, not a second Decision.
 
 ## Public projection
 
-The bounded Windows [scripted-explore-run](scripted-explore-runtime.md) composes
-this gate with ExploreDriver and a built-in one-click script against a real
-Player source. It does not implement arbitrary strategy or external Codex
-isolation, and never uses a Debug response as public Planner input.
+Windows [explore --planner-script](planner-exploration.md) composes this gate
+with ExploreDriver and a bounded stream of proposals against a real Player
+connection. [scripted-explore-run](scripted-explore-runtime.md) retains its
+one-click Recording flow. Both use a separate Player observation source.
+
+[Live Planner](live-planner.md) uses this same gate and the Player click
+authority. The approved viewport and a smaller public projection go to a
+separate WebRTC provider. A tool result is a proposal for one click. It has
+no input capability, budget, grading authority or automatic retry.
 
 `PlannerGate(run, realClock, authority, runId, publicObjective, effectiveLimits)`
 omits checkpoints. The overload accepting `publicCheckpoints` takes a copy of
@@ -32,7 +37,7 @@ Labels confer no permission to read or act. The advertised Run
 ceilings must equal the execution owner's limits. `Begin(ProjectedPlannerState,
 recovering)` consumes #6's one active `PlannerPermit`; the request ID is generated
 by the Run owner.
-Request namespace/counter, active request, feedback and recovery/unsafe state are
+Run ID, effective limits, request namespace/counter, active request, feedback and recovery/unsafe state are
 attached to the Run lifetime. Reconstructing a gate cannot reuse an ID, reset
 recovery accounting, forget feedback or reopen uncertain dispatch authority.
 `CopyInput()` returns a defensive copy of objective, any shared labels, real limits,
@@ -49,8 +54,10 @@ reads. Observation reads outside that scope are refused. Available/unavailable/
 omitted/truncated/stale/gap and genuine empty collections retain their distinct
 wire states. Values cannot be invented for incomplete reads. Lost delta baseline
 sets `IPlannerAuthority.RequiresResynchronization`; the host must resubscribe and
-supply the new full boundary before opening another request. The gate never
-reconstructs missing history. Source identity/time/profile stay in the existing
+supply the new full boundary before opening another request. ExploreDriver gives
+`IExploreResynchronizingFeed.CaptureFullAsync` one monitored observation window.
+A repeated lost ID at capture or final join, a still-lost baseline or a timeout
+stops exploration without another decision. Source identity/time/profile stay in the existing
 observation schema. Host projection/redaction is still required before sending;
 schemas and C# assembly separation are not a technical sandbox.
 
@@ -109,10 +116,12 @@ the callback only revokes the lease, never mutates the Run or interrupts a backe
 The serialized dispatch owner arbitrates cancellation before invoking transport.
 Callbacks do not block on host checks. References are weak and completion
 unregisters without joining callbacks, so a long-lived caller source cannot retain completed Runs.
-`ConfirmSent` changes evidence without charging twice;
-`ConfirmResult` checks #6's finite result deadline. The operation-level result
-cannot be confirmed until every reserved input has
-crossed dispatch, preserving ActionUnconfirmed when a segment stops partially.
+`ConfirmSent` changes evidence without charging twice.
+`ConfirmResult` checks #6's finite result deadline and requires dispatch of
+every input except a suffix closed by OnGoal. If authority refuses an input
+after dispatch has started, the reservation releases the unsent suffix
+immediately. The original deadline still bounds settlement and input release.
+A later Goal cannot confirm this partial execution or reopen dispatch.
 `Complete` distinguishes
 NotSent, SentUnconfirmed, PartialExecution and Confirmed. Uncertain/partial work
 closes new Planner requests even before the arbiter receives ActionUnconfirmed;
@@ -123,6 +132,10 @@ PlannerGate の確認が済んだ後でも、送信までに接続先の状態�
 ## Monitoring, faults and diagnostics
 
 `PlannerTurn.AwaitAsync` runs the existing #6 `RunMonitor` while a Planner thinks.
+One request permits one backend invocation. Synchronous provider entry runs
+off the owner. The completed bounded response is copied before observation
+join so provider buffer reuse cannot change the adopted action. Cancellation
+callbacks have a bounded wait even if the provider ignores interruption.
 All clock arguments are bound to the Run owner's validated real/condition clocks; a
 second supplied clock cannot replace deadline authority. A completed backend reply
 is confirmed on the serialized monitor before its post-work capture join, without
@@ -179,16 +192,9 @@ Projection tests cover controller portions of AT-PLANNER-003/OBS-006. Existing
 machine conditions preserve GOAL-003/ASSERT-010 and schema control restrictions.
 These are deterministic native-free tests, not real Codex/game E2E evidence.
 
-Keep issue #11 open for full acceptance. Remaining obligations:
-
-- #6: certified initial boundary and execution policy in the actual host composition.
-- #7/#10/#15: actual current-definition/type/value/consent/input-lifetime checks,
-  guarded enqueue, public source/profile/epoch identity, real resubscribe,
-  action confirmation and permitted read/condition composition (INPUT-001/003,
-  CLOCK-005, BOUND-003, AT-PLANNER-001/003/005/006).
-- #8/#12/#15: actual Explore scheduling and forwarding adoption TerminalEvent,
-  ordinary finish observation/completion, mandatory cleanup flags and Replay
-  no-repair behavior (ACTION-004, GOAL-003, PLANNER-010).
-- #9/#13: send-before redaction plus persistence redaction, actual App Server
-  failure/usage reporting, OS-specific sandbox/network/approval/direct-Gua
-  bypass prevention (OPEN-09, PLANNER-009/010). A mock gateway is not real E2E.
+The [acceptance map](planner-exploration.md#検証対応表) separates controller,
+transport and engine checks. The Windows command only dispatches guarded
+instantaneous actions. Ordered segments use the existing Gua scheduler with
+a separately approved ordered host. Real App Server integration still requires
+#13 and OPEN-09, including pre-send and persistence redaction, usage and failure
+mapping, OS-specific sandbox, network, approval and direct-Gua bypass tests.

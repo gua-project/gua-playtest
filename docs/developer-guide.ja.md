@@ -50,7 +50,7 @@ Explore は次の操作を提案しながら進め、Replay は固定された R
 | 提案の採用と再確認 | [PlannerGate.Begin / Adopt](../src/Gua.Playtest.Runner/Planning/PlannerGate.cs)、[PlannerTurn.AwaitAsync](../src/Gua.Playtest.Runner/Planning/PlannerTurn.cs) | [PlannerGateTests](../tests/Gua.Playtest.Foundation.Tests/PlannerGateTests.cs) |
 | 保存と読み戻し | [RunArtifactStore](../src/Gua.Playtest.Runner/Persistence/RunArtifactStore.cs)、[RunArtifactReader](../src/Gua.Playtest.Runner/Persistence/RunArtifactReader.cs) | [ArtifactTests](../tests/Gua.Playtest.Foundation.Tests/ArtifactTests.cs) |
 
-Core はファイル形式、純粋比較、抽象窓口を持ち、nativeを読み込みません。Runner は条件の履歴、予算、判定、許可、後処理を組み合わせます。GuaIntegration が Gua の具体APIを扱い、Cli が利用入口を組み立てます。Planners.Codex は Planner 実装を置く境界です。依存関係は [check-boundaries.ps1](../scripts/check-boundaries.ps1)で検査します。
+Core はファイル形式、純粋比較、抽象窓口を持ち、nativeを読み込みません。[Analysis](scenario-analysis.md) は Core だけに依存し、検証済みの文書を解析します。Runner は条件の履歴、予算、判定、許可、後処理を組み合わせます。GuaIntegration が Gua の具体APIを扱い、Cli が利用入口を組み立てます。Planners.Codex は Planner 実装を置く境界です。依存関係は [check-boundaries.ps1](../scripts/check-boundaries.ps1)で検査します。
 
 ## ローカルで最初に確認する
 
@@ -99,6 +99,6 @@ Windows の全プロジェクト試験には、ゲームの事実記録、Run、
 
 **保存時の検査と結果の読戻しにも境界があります。** `RunArtifactStore.Complete` は成果物の長さ・hash・参照を保存時に検査します。`RunArtifactReader.ReadResultAsync` の `Verified` は `result.json` の形式・サイズ・Run identityの確認で、Trace／Recording本体の事後改変がないことまで再検証した結果ではありません。
 
-**目的に合う入口を [CLI 一覧](cli.md) から選びます。** 保存した Trace を読むなら `report`、Windows でゲームを起動して観測するなら `observe-run` を使います。`explore` と `replay` は入力の解決までを行い、有効な入力でも終了コード 2 の `ProductionRuntimeUnavailable` を返します。入力付きで実行できる範囲と起動条件は、一覧から各コマンドの手順を確認してください。
+**目的に合う入口を [CLI 一覧](cli.md) から選びます。** 保存した Trace を読むなら `report`、Windows でゲームを起動して観測するなら `observe-run` を使います。提案を順に検査して実行するには [`explore --planner-script`](planner-exploration.md)、固定 Plan の再生には [接続先を指定した `replay`](replay-runtime.md) を使います。台本指定のない `explore` と接続先指定のない `replay` は入力の解決までを行い、有効な入力でも終了コード 2 の `ProductionRuntimeUnavailable` を返します。
 
 結果の比較には同じ Scenario の定義・bytes hash、実ゲームの buildId、実効 Environment のidentityが必要です。Gua ライブラリの buildId をゲームの版番号として使うことはできません。過去の緑のCI、Fake試験、保存ファイルのschema適合は、それぞれが確認した範囲の証拠です。実ゲーム・実Planner・配布consumerの受け入れには各境界の独立した証拠が必要です。

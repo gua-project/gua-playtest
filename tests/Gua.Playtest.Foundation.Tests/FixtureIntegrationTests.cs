@@ -20,6 +20,60 @@ public sealed partial class FixtureIntegrationTests
     }
 
     [WindowsFixture]
+    public async Task Planner_rechecks_the_purchase_and_never_resends_after_consumption()
+    {
+        var suite = FixtureCase.NewSuite();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var scenario = Contract("scenario");
+        var success = scenario["goal"]!["success"]!;
+        success["read"]!["target"]!["selector"] = new JsonObject { ["id"] = new JsonObject { ["value"] = "purchase" } };
+        scenario["checkpoints"] = new JsonArray(new JsonObject
+        {
+            ["id"] = "paid", ["name"] = "Private paid marker", ["condition"] = success.DeepClone(), ["useForStagnation"] = true
+        });
+        var scenarioFile = Path.Combine(suite, "scenario.json");
+        await File.WriteAllTextAsync(scenarioFile, scenario.ToJsonString(), deadline.Token);
+        var examples = Path.Combine(FixtureCase.Repository, "docs", "examples");
+        var script = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(examples, "shop-planner.json"), deadline.Token))!;
+        var policy = Path.Combine(examples, "shop-explore-policy.json");
+        var decisions = script["decisions"]!.AsArray();
+        Assert.Equal(3, decisions.Count);
+        // Exercise the published observe, wait and click proposals with two
+        // unsent refusals, recovery and a suffix which must never be consumed.
+        var invalid = PlayerUiExplore.ClickDecision("purchase");
+        invalid["action"]!["confirmed"] = true;
+        decisions.Insert(0, invalid);
+        decisions.Insert(1, new JsonObject { ["kind"] = "wait", ["condition"] = success.DeepClone(), ["timeoutMilliseconds"] = 3000 });
+        decisions.Insert(4, new JsonObject { ["kind"] = "finish", ["report"] = "stuck" });
+        decisions.Add(PlayerUiExplore.ClickDecision("purchase"));
+        foreach (var id in new[] { "shop-normal", "shop-response-lost", "shop-rejected" })
+        {
+            var run = new FixtureCase(suite, id, "planner-" + id);
+            run.Write("proposals.json", script);
+            File.Copy(policy, Path.Combine(run.DirectoryPath, "policy.json"));
+            var command = await Execute(run, scenarioFile, null, null, deadline.Token, plannerScript: true);
+            var details = command["details"]!;
+            Assert.Equal(id switch
+            {
+                "shop-normal" => "GoalSatisfied", "shop-response-lost" => "ActionUnconfirmed", _ => "ActionFailed"
+            }, command["code"]!.GetValue<string>());
+            Assert.Equal(6, details["plannerRequests"]!.GetValue<int>());
+            Assert.Equal(1, details["actions"]!.GetValue<int>());
+            Assert.Equal(1, details["exploration"]!["recoveryDecisions"]!.GetValue<int>());
+            var feedback = details["exploration"]!["feedback"]!.AsArray().Select(f => f!["code"]!.GetValue<string>()).ToArray();
+            Assert.Equal(["OutputInvalid", "PermissionDenied", "Approved", "Confirmed", "Approved", "Confirmed",
+                "Approved", "Confirmed", "Approved", id == "shop-response-lost" ? "SentUnconfirmed" : "Confirmed"], feedback);
+            var facts = run.Facts();
+            var request = Assert.Single(facts, f => f["kind"]!.GetValue<string>() == "request");
+            Assert.Equal(details["click"]!["requestId"]!.GetValue<ulong>(), request["data"]!["RequestId"]!.GetValue<ulong>());
+            Assert.Equal(id == "shop-rejected" ? 0 : 1, facts.Count(f => f["kind"]!.GetValue<string>() == "transaction"));
+            Assert.Equal(id == "shop-response-lost" ? 0 : 1, facts.Count(f => f["kind"]!.GetValue<string>() == "response"));
+            Assert.Equal(id == "shop-normal" ? 0 : 1, facts.Count(f => f["kind"]!.GetValue<string>() == "fault"));
+            Assert.DoesNotContain("Private paid marker", details["exploration"]!.ToJsonString());
+        }
+    }
+
+    [WindowsFixture]
     public async Task Purchase_replays_the_explored_goal_and_never_retries_a_lost_response()
     {
         var suite = FixtureCase.NewSuite();
@@ -148,7 +202,7 @@ public sealed partial class FixtureIntegrationTests
         JsonNode.Parse(File.ReadAllBytes(Path.Combine(FixtureCase.Repository, "fixtures/contracts", name + ".json")))!.AsObject();
 
     private static async Task<JsonObject> Execute(FixtureCase run, string scenario, string? plan, string? managed, CancellationToken token,
-        bool allowCandidate = false)
+        bool allowCandidate = false, bool plannerScript = false)
     {
         var environment = Contract("environment");
         environment["connection"] = new JsonObject { ["endpoint"] = run.Endpoint };
@@ -162,7 +216,7 @@ public sealed partial class FixtureIntegrationTests
             limits[name] = pinned[name]!.GetValue<int>();
         environment["permissions"]!["actionIds"] = new JsonArray("click");
         var check = JsonNode.Parse(File.ReadAllBytes(scenario))!["goal"]!["success"]!["read"]!.DeepClone();
-        environment["permissions"]!["reads"] = new JsonArray([check, .. ScriptedUiExplore.PublicReads("purchase")]);
+        environment["permissions"]!["reads"] = new JsonArray([check, .. PlayerUiExplore.PublicReads("purchase")]);
         if (run.Id == "load-shop") environment["fixture"] = new JsonObject { ["fixtureId"] = "shop-checkpoint" };
         environment["trace"]!["savePolicy"] = "always";
         environment["trace"]!["captureMode"] = "streaming";
@@ -174,6 +228,11 @@ public sealed partial class FixtureIntegrationTests
             "--child-env", "FACTORY_SAVE_DIR=" + run.DirectoryPath };
         args.AddRange(plan is null ? ["--scenario", scenario, "--target-id", "purchase"]
             : ["--plan", plan, "--managed-root", managed!]);
+        if (plannerScript)
+        {
+            args[0] = "explore";
+            args.AddRange(["--planner-script", run.FilePath("proposals.json"), "--explore-policy", run.FilePath("policy.json")]);
+        }
         if (allowCandidate) args.Add("--allow-candidate");
         if (run.Id == "load-shop") args.AddRange(["--setup-click", "shop-checkpoint=load"]);
         foreach (string argument in run.Arguments) args.AddRange(["--argument", argument]);

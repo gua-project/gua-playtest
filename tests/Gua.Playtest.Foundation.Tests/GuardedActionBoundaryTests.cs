@@ -73,7 +73,7 @@ public sealed partial class GuaRunArtifactsTests
         using var source = new BridgeObservations($"ws://127.0.0.1:{number}/", GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
         using var stop = new CancellationTokenSource();
         int diagnostics = 0, verified = 0, sends = 0;
-        GuardedUiClick Acquire() => ScriptedUiExplore.AcquireClick(source, null, () => verified++, error =>
+        GuardedUiClick Acquire() => PlayerUiExplore.AcquireClick(source, null, () => verified++, error =>
         {
             var failure = Assert.IsType<System.Net.WebSockets.WebSocketException>(error);
             var http = Assert.IsType<HttpRequestException>(failure.InnerException);
@@ -109,7 +109,7 @@ public sealed partial class GuaRunArtifactsTests
         using var source = new BridgeObservations($"ws://{port.LocalEndpoint}/", GuaObservationProfile.Debug,
             TimeSpan.FromSeconds(2), 100, 65536);
         int retries = 0, verified = 0;
-        var pending = Task.Run(() => ScriptedUiExplore.AcquireClick(source, null, () => verified++, _ => retries++, stop.Token));
+        var pending = Task.Run(() => PlayerUiExplore.AcquireClick(source, null, () => verified++, _ => retries++, stop.Token));
         using var peer = await port.AcceptTcpClientAsync(stop.Token);
         // TCP connected and the HTTP upgrade arrived. Do not answer it.
         var prefix = new byte[4];
@@ -141,7 +141,7 @@ public sealed partial class GuaRunArtifactsTests
         });
         using var source = new BridgeObservations(proxy.Endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
         var error = Assert.Throws<InvalidOperationException>(() =>
-            ScriptedUiExplore.AcquireClick(source, null, () => { }, _ => retries++, default));
+            PlayerUiExplore.AcquireClick(source, null, () => { }, _ => retries++, default));
         Assert.Equal("ObservationEpochChanged", error.Message);
         Assert.Equal(1, reads);
         Assert.Equal(0, retries);
@@ -563,7 +563,7 @@ public sealed partial class GuaRunArtifactsTests
             var observations = new Dictionary<string, (string TraceId, ulong Revision)>();
             GuardedClickRecording? recording = null;
             GuardedUiReceipt? latest = null;
-            var explore = new ScriptedUiExplore(new(proxy.Endpoint), () => connection, clock, "start", 100, 65536,
+            var explore = new PlayerUiExplore(new(proxy.Endpoint), () => connection, clock, ["start"], 100, 65536,
                 timeout, () => { }, run.PostException, r => capture.RetainClick(r, ref latest),
                 click => recording = new(click, "start", _ => true, data => data, 65536, 100, 1024, deadline.Token),
                 (id, snapshot) => observations.Add(id, (capture.Observe(id, ObservationBoundary.Before, capture.Trace.Mark("public"),
@@ -603,7 +603,7 @@ public sealed partial class GuaRunArtifactsTests
                 Assert.Equal("TimedOut", latest.Status);
                 Assert.Null(latest.RequestId);
                 await capture.CompleteAsync(Outcome(snapshot.Primary), DateTimeOffset.UtcNow);
-                var proposal = Assert.IsType<ScriptedUiExplore.ProposalReference>(explore.DecisionReference);
+                var proposal = Assert.IsType<PlayerUiExplore.ProposalReference>(explore.DecisionReference);
                 var basis = observations[proposal.BasedOnObservationId];
                 if (updateUnrelatedNode) Assert.True(latest.Revision > basis.Revision);
                 Assert.Equal(observations.Values.Max(x => x.Revision), latest.Revision);
@@ -636,7 +636,7 @@ public sealed partial class GuaRunArtifactsTests
     {
         await using var capture = new GuaRunArtifacts(Store(), Metadata, Limits, Options(), Redactor);
         GuardedUiReceipt? click = null;
-        var evidence = new ScriptedUiExplore.ClickEvidence(value => click = value);
+        var evidence = new PlayerUiExplore.ClickEvidence(value => click = value);
         var reply = new GuardedUiReceipt(GuaRemoteDispatchState.Completed, true, 12, false, "host-completed",
             "fixture", 1, "Player", 3, "buy", (int)GuaActionError.InvalidArgument) { ActionExecutionId = "purchase-1" };
         evidence.Receive(reply);

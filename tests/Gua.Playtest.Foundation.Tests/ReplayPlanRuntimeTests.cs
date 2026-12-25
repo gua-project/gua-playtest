@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Gua.Playtest.Cli;
 using Gua.Playtest.Runner.Artifacts;
+using Gua.Playtest.Runner.Dashboard;
 using Gua.Playtest.Runner.Planning;
 using Gua.Testing;
 using Xunit;
@@ -264,9 +265,19 @@ public sealed class ReplayPlanRuntimeTests
             var progress = details.GetProperty("progress");
             Assert.Equal(actions, progress.GetProperty("dispatchedSteps").GetInt32());
             Assert.Equal(points, progress.GetProperty("completedCheckpoints").GetInt32());
+            var stored = await DashboardIndex.ReadStoredReviewAsync(details.GetProperty("artifactDirectory").GetString()!,
+                [root], false, timeout.Token);
+            // Failed suffixes and subsequent failure conditions can coexist with a verified Goal.
+            Assert.Equal(progress.GetProperty("goalVerified").GetBoolean(), stored.GoalVerified);
+            Assert.Equal(result.GetProperty("code").GetString(), stored.Run.Result!.Reason);
             if (mode is "full" or "no-step" or "initially-owned")
             {
                 var reached = details.GetProperty("checkpoints");
+                Assert.Equal("Saved", stored.CheckpointState);
+                Assert.Equal(2, stored.Checkpoints.Length);
+                for (int i = 0; i < stored.Checkpoints.Length; i++)
+                    Assert.True(JsonElement.DeepEquals(reached[i], JsonSerializer.SerializeToElement(
+                        CommandOutput.Checkpoint(stored.Checkpoints[i].Evidence), JsonSerializerOptions.Web)));
                 Assert.Equal(["started", "finished"], reached.EnumerateArray().Select(p => p.GetProperty("id").GetString()));
                 if (mode == "initially-owned") // Plan.initial refused this host before Running.
                     Assert.All(reached.EnumerateArray(), point => Assert.Equal("NotEvaluated", point.GetProperty("status").GetString()));
