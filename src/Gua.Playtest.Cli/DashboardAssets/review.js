@@ -127,7 +127,9 @@ function renderReview(container, detail, embeddedVideo) {
       if (disposed || request !== sought) return;
       if (scene.mediaUs / 1e6 >= player.duration) { videoError(); return; }
       player.pause();
-      player.currentTime = scene.mediaUs / 1e6;
+      // Seek just inside the frame. Browsers can truncate 1.035 s to 1,034,999 µs.
+      const endUs = video.interval?.frames[scene.frame + 1]?.mediaUs ?? player.duration * 1e6;
+      player.currentTime = (scene.mediaUs + Math.min(4, (endUs - scene.mediaUs) / 2)) / 1e6;
       message.textContent = '表示フレーム ' + scene.frame + ' · 映像位置 ' + time(scene.mediaUs / 1000) +
         (scene.offsetUs === undefined ? '' : ' · 到達との時差 ' + time(scene.offsetUs / 1000));
       player.scrollIntoView({block:'nearest'});

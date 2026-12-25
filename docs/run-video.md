@@ -9,7 +9,7 @@ Scenario を実行した後で、ゲームを立ち上げ直さずに演出、�
 
 ## 例を試す
 
-この PowerShell 7 の例はリポジトリのルートから実行します。サンプルの星を台本で 3 回選び、入力のない間に 22 秒の演出が流れます。外部 Planner は使いません。実行ファイルのパスを手元のものに合わせ、書き込み先は毎回新しくします。
+この PowerShell 7 の例はリポジトリのルートから実行します。サンプルの星を台本で 3 回選び、22 秒の演出を含む 36 秒間を入力なしで待ちます。外部 Planner は使いません。実行ファイルのパスを手元のものに合わせ、書き込み先は毎回新しくします。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -55,16 +55,18 @@ $read = @('report', '--run', $run, '--allow-root', $out)
 
 ## 収録範囲と時刻の読み方
 
-録画は Running の開始通知で起動し、主結果の確定時に停止を要求します。Preparing と後処理は Trace で追えます。起動したプロセスと待受の所有、Player の source と session epoch、前回より新しい frame sequence を照合します。別のアプリ、デスクトップ、マイク、音声デバイスへ切り替えません。画面はゲームが公開した PNG です。画面に描かれた個人情報や秘密は自動で消えません。録画できる画面だけを公開してください。
+録画は Running の開始通知で起動し、主結果の確定時に停止を要求します。撮影専用の接続は約 20 秒ごとに、取得に失敗した場合は次の試行で更新します。Preparing と後処理は Trace で追えます。起動したプロセスと待受の所有、Player の source と session epoch、前回より新しい frame sequence を照合します。別のアプリ、デスクトップ、マイク、音声デバイスへ切り替えません。画面はゲームが公開した PNG です。画面に描かれた個人情報や秘密は自動で消えません。録画できる画面だけを公開してください。
 
 - `video/manifest.json` → `timeline.json` → `movie.mp4` の順に ID・サイズ・SHA-256 を照合します。`completion.json` の `video` から manifest を特定できます。索引には Run ID、Scenario ID・版・元バイトの SHA-256、ビルド ID・実行ファイルの SHA-256、実効 Environment の SHA-256、解像度、`hasAudio: false` が入ります。映像は H.264、奇数の幅や高さは偶数まで余白を足します。
 - `--video-frames` は 0 始まりの表示順番号を両端込みで指定します。`details.interval.frames` に `number`、`pts`、`mediaUs`、`runUs`、`gapBefore` があります。映像内の秒数は `pts × timeBaseNumerator / timeBaseDenominator` です。録画時は最初のフレームからの実測差を 1 ms 単位に丸め、ffprobe で全フレームの表示順と PTS、長さ、解像度、映像 1 トラックだけであることを照合します。
-- `runUs` は Running 起点の単調時計で、フレームについては取得応答を受けた時刻です。GPU が描画した瞬間やゲーム tick とは区別します。`durationUs` は映像の長さ、`stoppedRunUs` は停止要求時刻です。最後の取得失敗後に撮影が再開しなかった場合は、375 ms 以下でも末尾の欠損を manifest に記録し、最後のフレームを 1 ms で終了します。初回の撮影前と最後の撮影後のイベントは `all` で調べられます。
+- `runUs` は Running 起点の単調時計で、フレームについては取得応答を受けた時刻です。GPU が描画した瞬間やゲーム tick とは区別します。`durationUs` は映像の長さ、`stoppedRunUs` は停止要求時刻です。最後の取得失敗後に撮影が再開しなかった場合は、375 ms 以下でも末尾の欠損を manifest と `completion.json` の `video.trailingGapUs` に記録し、最後のフレームを 1 ms で終了します。初回の撮影前と最後の撮影後のイベントは `all` で調べられます。
 - `actions.json` の `event` は開始・停止、`action` は送信試行の時刻を示します。`action-N` を `primary.json` の `dispatches[].number` と照合できます。操作成功は Trace で確認します。`states.json` は公開済みの Player 観測がある場合だけ保存し、Trace の観測 ID と公開 UI の `visible`・`enabled` の真偽値だけを含みます。非公開の判定値、ゲーム内の自由文、キー入力の内容は出力しません。
 - `interval.actions` と `interval.states` の `offsetUs` は項目時刻からフレームの取得時刻を引いた値です。同時刻か、隣接する実測フレームの間で直前のフレームを対応付けます。欠損をまたぐ場合は `frame` も `offsetUs` も null です。`gapBefore` の件数は `media.gapCount`、末尾の途切れは `media.trailingGapUs` に示します。
-- [Checkpoint](scenario-checkpoints.md) の到達は同じ Run の履歴を使います。表示名と区別した `機械ID.到達回` が同期キーです。初期所持は 0、後続の到達は 1 から数えます。`interval.checkpoints` の `offsetUs` は表示するフレーム時刻から到達時刻を引いた値です。到達時刻不明、観測や映像の欠損、未確認の ID に同期キーを補いません。
+- [Checkpoint](scenario-checkpoints.md) の到達は同じ Run の履歴を使います。表示名と区別した `機械ID.到達回` が同期キーです。初期所持は 0、後続の到達は 1 から数えます。`interval.checkpoints` の `offsetUs` は表示するフレーム時刻から到達時刻を引いた値です。到達時刻不明、観測や映像の欠損、未確認の ID に同期キーを補いません。ID と到達回を連結すると 128 文字を超える場合は同期キーを省き、ID と到達回を個別に表示します。
 
 ### 上限と中断
+
+Windows で起動した Player では、通常の UI を読み取るだけの接続も約 20 秒ごとに更新します。最終操作や操作上限に達した入力は、成功を確認してから専用接続を閉じ、Goal の監視を続けます。未確認の入力や、連続した変更履歴を必要とする観測にこの更新は適用しません。録画の有無によらず、接続の更新で別のゲームや新しいセッションに移ることはできません。
 
 約 125 ms 間隔で要求します。負荷や応答時間で撮影間隔が変わります。取りこぼしや 375 ms を超える間隔を欠損として記録し、3 回連続の取得失敗や画面非対応で収録を打ち切ります。最大 1920 × 1080、PNG のデータ URI は 1 MiB と Environment の観測上限の小さい方、最大 36,000 枚です。保存前の PNG 保持量は 128 MiB と Run 上限の小さい方です。時刻は 24 時間以内、Action と公開状態は各 8,192 項目以内で、さらに実効項目数上限を適用します。送信時刻の保持は最大 1,024 件です。失われた時刻を推定しません。
 
@@ -96,3 +98,5 @@ $dest = (New-Item -ItemType Directory -Path ./artifacts/approved).FullName
 ```powershell
 & "$sample/Assert-QA.ps1" -ReportingAssembly 'C:\tools\qa\Gua.Reporting.dll' -PreparedDirectory $dest -OutputDirectory ./artifacts/qa-checked
 ```
+
+取得中断の例を照合する場合は、プレビューの前に `$selection` へ `'--qa-checkpoint', 'count-2'` も追加し、両方の進捗を選んでください。内容を確認して新しいディレクトリへ書き出し、上の `Assert-QA.ps1` にも `-InterruptVideo` を付けます。末尾の欠損期間と、撮影終了後の `count-2` に同期キーがないことを確認します。

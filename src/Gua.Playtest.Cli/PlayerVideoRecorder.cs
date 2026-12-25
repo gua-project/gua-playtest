@@ -96,54 +96,60 @@ internal sealed class PlayerVideoRecorder : IDisposable
         }
         try
         {
-            verify();
-            using var connection = new BridgeObservations(endpoint.AbsoluteUri, GuaObservationProfile.Player, timeout,
-                nodes, Math.Min(bytes, 1_048_576));
-            using var interrupt = token.Register(connection.Interrupt);
             while (!token.IsCancellationRequested)
             {
-                var started = clock.Elapsed;
-                verify();
-                try
+                // The 1.4.1 bridge can close long-lived screenshot sockets after
+                // about 30 seconds. Renew only this read-only channel, preserving
+                // the pinned source, epoch and frame sequence across connections.
+                var renewAt = clock.Elapsed + GuaObservationConnection.PlayerConnectionLifetime;
+                using var connection = new BridgeObservations(endpoint.AbsoluteUri, GuaObservationProfile.Player, timeout,
+                    nodes, Math.Min(bytes, 1_048_576));
+                using var interrupt = token.Register(connection.Interrupt);
+                do
                 {
-                    var shot = connection.CaptureVideoFrame(sourceId, epoch, previous, timeout, token);
-                    var at = Timestamp(clock.Elapsed);
+                    var started = clock.Elapsed;
                     verify();
-                    token.ThrowIfCancellationRequested();
-                    if (shot is null)
+                    try
                     {
-                        Miss("PlayerCaptureUnsupported");
-                        return;
+                        var shot = connection.CaptureVideoFrame(sourceId, epoch, previous, timeout, token);
+                        var at = Timestamp(clock.Elapsed);
+                        verify();
+                        token.ThrowIfCancellationRequested();
+                        if (shot is null)
+                        {
+                            Miss("PlayerCaptureUnsupported");
+                            return;
+                        }
+                        if (shot.FrameSequence <= previous || at < 0 || at > VideoTimeline.MaxTimeUs)
+                            throw new InvalidDataException();
+                        var png = FfmpegVideoEncoder.PixelsOnly(shot.Png);
+                        if (samples.Count >= Math.Min(36000, limits.MaxItems) ||
+                            retained + png.Length > Math.Min(limits.MaxRunBytes, 128L * 1024 * 1024))
+                        {
+                            Miss("CaptureLimit");
+                            return;
+                        }
+                        if (samples.Count > 0 && !samples[0].Png.AsSpan(16, 8).SequenceEqual(png.AsSpan(16, 8)))
+                        {
+                            Miss("ResolutionChanged");
+                            return;
+                        }
+                        var gap = interrupted || at - (samples.Count > 0 ? samples[^1].RunUs : 0) > GapUs;
+                        if (gap) partial ??= "FrameGap";
+                        samples.Add(new(at, png, gap));
+                        previous = shot.FrameSequence;
+                        retained += png.Length;
+                        interrupted = false;
+                        failures = 0;
                     }
-                    if (shot.FrameSequence <= previous || at < 0 || at > VideoTimeline.MaxTimeUs)
-                        throw new InvalidDataException();
-                    var png = FfmpegVideoEncoder.PixelsOnly(shot.Png);
-                    if (samples.Count >= Math.Min(36000, limits.MaxItems) ||
-                        retained + png.Length > Math.Min(limits.MaxRunBytes, 128L * 1024 * 1024))
+                    catch (Exception) when (!token.IsCancellationRequested)
                     {
-                        Miss("CaptureLimit");
-                        return;
+                        Miss("FrameUnavailable");
+                        if (++failures >= 3) return;
                     }
-                    if (samples.Count > 0 && !samples[0].Png.AsSpan(16, 8).SequenceEqual(png.AsSpan(16, 8)))
-                    {
-                        Miss("ResolutionChanged");
-                        return;
-                    }
-                    var gap = interrupted || at - (samples.Count > 0 ? samples[^1].RunUs : 0) > GapUs;
-                    if (gap) partial ??= "FrameGap";
-                    samples.Add(new(at, png, gap));
-                    previous = shot.FrameSequence;
-                    retained += png.Length;
-                    interrupted = false;
-                    failures = 0;
-                }
-                catch (Exception) when (!token.IsCancellationRequested)
-                {
-                    Miss("FrameUnavailable");
-                    if (++failures >= 3) return;
-                }
-                var delay = TimeSpan.FromMilliseconds(PeriodMs) - (clock.Elapsed - started);
-                if (delay > TimeSpan.Zero) token.WaitHandle.WaitOne(delay);
+                    var delay = TimeSpan.FromMilliseconds(PeriodMs) - (clock.Elapsed - started);
+                    if (delay > TimeSpan.Zero) token.WaitHandle.WaitOne(delay);
+                } while (!token.IsCancellationRequested && !interrupted && clock.Elapsed < renewAt);
             }
         }
         catch (Exception) { if (!token.IsCancellationRequested) Miss("SourceUnavailable"); }

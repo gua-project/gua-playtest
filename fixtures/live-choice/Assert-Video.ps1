@@ -64,6 +64,9 @@ if ($LASTEXITCODE -or $hashes.Count -ne $media.frames -or $deltas.Count -lt 2) {
 $facts = Get-Content -LiteralPath "$root/save/game.jsonl" | ForEach-Object { $_ | ConvertFrom-Json }
 $clicks = @($facts | Where-Object kind -CEQ 'click')
 $actions = @($index.actions | Where-Object { $_.entry.kind -ceq 'action' })
+if (($ShortInterruption -or $InterruptVideo) -and $completion.video.trailingGapUs -ne $media.trailingGapUs) {
+    throw 'The QA completion record must carry the same measured tail gap as the local report.'
+}
 if ($ShortInterruption) {
     $gap = $media.stoppedRunUs - $media.lastRunUs
     if ($gap -le 0 -or $gap -gt 375000 -or $d.video.state -cne 'Partial' -or
@@ -129,8 +132,9 @@ if ($LongEnding) {
     $end = ($facts | Where-Object kind -CEQ 'finale-end').at
     $start = ($facts | Where-Object kind -CEQ 'finale-start').at
     if ($end - $start -lt 20000 -or $media.lastRunUs - $actions[-1].entry.runUs -lt 20000000 -or
+        $media.lastRunUs -lt 30000000 -or $d.video.state -cne 'Saved' -or $media.trailingGapUs -ne 0 -or
         @($hashes | ForEach-Object { ($_ -split ',')[-1] } | Sort-Object -Unique).Count -lt 20) {
-        throw 'Missing extended animation or idle interval.'
+        throw 'Expected the full animation and an uninterrupted recording beyond 30 seconds.'
     }
 }
 [pscustomobject]@{

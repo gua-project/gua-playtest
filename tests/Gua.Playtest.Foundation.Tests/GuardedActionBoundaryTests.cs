@@ -31,11 +31,11 @@ public sealed partial class GuaRunArtifactsTests
         public ValueTask<RunObservation> CaptureAsync(CancellationToken token)
             => ValueTask.FromResult(new RunObservation(Elapsed, new([]), RunTests.Unit(Failure.Task.IsCompleted ? "true" : "false", true)));
         public ValueTask WaitForChangeAsync(CancellationToken token) => new(Failure.Task.WaitAsync(token));
-        public RunSession Begin(bool watchFailure = false)
+        public RunSession Begin(bool watchFailure = false, long maxActions = 4)
         {
             var limit = TimeSpan.FromSeconds(5);
             var run = new RunSession(new(limit, limit, limit, limit, TimeSpan.FromSeconds(3),
-                TimeSpan.FromMilliseconds(200), 4, 2, 1, 100), this, this, failure: watchFailure ? RunTests.Condition(true) : null);
+                TimeSpan.FromMilliseconds(200), maxActions, 2, 1, 100), this, this, failure: watchFailure ? RunTests.Condition(true) : null);
             run.BeginPreparation();
             run.BeginRunning();
             return run;
@@ -319,12 +319,7 @@ public sealed partial class GuaRunArtifactsTests
         var run = clock.Begin();
         await CheckBlockedClick(run, poll, () => clock.Reach(run.Limits.ActionTimeout),
             (click, progress) => GuardedActionDriver.ExecuteAsync(run, clock, clock, progress,
-                before => click.Click("load", before, default), click.Poll, _ => { }, () => { }, default, true, click).AsTask());
-    }
-
-    private sealed class TestDispatch(Action retire) : IDisposable
-    {
-        public void Dispose() => retire();
+                before => click.Click("load", before, default), click.Poll, _ => { }, () => { }, default, true, click.Dispose).AsTask());
     }
 
     [Theory]
@@ -332,26 +327,35 @@ public sealed partial class GuaRunArtifactsTests
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task OnlyTheConfirmedFinalDispatchIsRetiredWhileGoalMonitoringContinues(bool poll, bool final)
+    [InlineData(false, false, 1)]
+    [InlineData(true, false, 1)]
+    public async Task OnlyTheConfirmedFinalDispatchIsRetiredWhileGoalMonitoringContinues(bool poll, bool final, int maxActions = 4)
     {
         var clock = new ActionClock();
-        var run = clock.Begin(watchFailure: true);
+        var run = clock.Begin(watchFailure: true, maxActions: maxActions);
         GuardedUiReceipt? saved = null;
         var released = new TaskCompletionSource<GuardedUiReceipt?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var owner = new TestDispatch(() =>
+        void Retire()
         {
             released.TrySetResult(saved);
             clock.Failure.TrySetResult();
-        });
+        }
         var done = new GuardedUiReceipt(GuaRemoteDispatchState.Completed, true, 1, true, "host-completed",
             "fixture", 1, "Player", 1, "load");
         var pending = done with { State = GuaRemoteDispatchState.Enqueued, Succeeded = null, Reason = "enqueued" };
-        var result = await GuardedActionDriver.ExecuteAsync(run, clock, clock, new GuardedDispatchProgress<GuardedUiReceipt>(),
-            before => { before(); return poll ? pending : done; }, () => done, item => saved = item, () => { }, default, final, owner)
-            .AsTask().WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.True(result);
-        Assert.Equal(final, released.Task.IsCompleted);
-        if (final)
+        var executing = GuardedActionDriver.ExecuteAsync(run, clock, clock, new GuardedDispatchProgress<GuardedUiReceipt>(),
+            before => { before(); return poll ? pending : done; }, () => done, item => saved = item, () => { }, default, final, Retire)
+            .AsTask();
+        bool shouldRetire = final || maxActions == 1;
+        if (shouldRetire)
+        {
+            // A missing early release must fail this assertion, not a later fixture timeout.
+            await Task.WhenAny(released.Task, executing, Task.Delay(TimeSpan.FromSeconds(2)));
+            if (!released.Task.IsCompleted) clock.Failure.TrySetResult();
+        }
+        Assert.True(await executing.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.Equal(shouldRetire, released.Task.IsCompleted);
+        if (shouldRetire)
         {
             Assert.Same(done, await released.Task);
             Assert.Equal(RunReason.FailureCondition, run.Primary?.Cause.Reason);

@@ -5,8 +5,15 @@ namespace Gua.Playtest.Runner.Dashboard;
 
 internal sealed record ReviewScene(string CheckpointId, int Occurrence, int Frame, long MediaUs, decimal OffsetUs)
 {
-    public string? SyncKey => CheckpointId.Length <= 117 && CheckpointLabel.ValidId(CheckpointId)
-        ? FormattableString.Invariant($"{CheckpointId}.{Occurrence}") : null;
+    public string? SyncKey
+    {
+        get
+        {
+            if (Occurrence < 0 || !CheckpointLabel.ValidId(CheckpointId)) return null;
+            var key = FormattableString.Invariant($"{CheckpointId}.{Occurrence}");
+            return CheckpointLabel.ValidId(key) ? key : null;
+        }
+    }
 }
 internal sealed record VideoReview(string State, string? Mime = null, string? Sha256 = null,
     ReviewScene[]? Scenes = null, ReviewAction[]? Actions = null, ReviewState[]? States = null)
@@ -55,6 +62,9 @@ public sealed partial class DashboardIndex
             if (!files.Add(FileIdentity.Read(input.SafeFileHandle, singleLink: true))) throw new InvalidDataException();
             var raw = new byte[(int)input.Length]; input.ReadExactly(raw);
             var manifest = JsonSerializer.Deserialize<VideoManifest>(raw, CheckpointArchive.Json) ?? throw new InvalidDataException();
+            // Early v1 receipts sealed the gap in the manifest but did not
+            // repeat it in completion. Any explicit copy must still agree.
+            if (receipt is { TrailingGapUs: null }) receipt = receipt with { TrailingGapUs = manifest.TrailingGapUs };
             if (manifest.SchemaVersion != 1 || manifest.RunId != source.Run.RunId ||
                 receipt is not null && receipt != VideoReceipt.For(manifest, raw) ||
                 manifest.Reason is not null && !Token(manifest.Reason)) throw new InvalidDataException();

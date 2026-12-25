@@ -28,6 +28,18 @@ public sealed partial class CheckpointReportTests
             160000, "FrameGap", Limits);
     }
 
+    [Theory]
+    [InlineData(126, 1, true)]
+    [InlineData(127, 1, false)]
+    [InlineData(126, 10, false)]
+    [InlineData(125, 10, true)]
+    public void SyncKeyUsesTheActualOccurrenceWithinThePublicIdLimit(int length, int occurrence, bool fits)
+    {
+        var id = new string('a', length);
+        var scene = new ReviewScene(id, occurrence, 0, 0, 0);
+        Assert.Equal(fits ? FormattableString.Invariant($"{id}.{occurrence}") : null, scene.SyncKey);
+    }
+
     [Fact]
     public void TailOnlyExtendsThroughAContiguousStop()
     {
@@ -67,6 +79,30 @@ public sealed partial class CheckpointReportTests
         Assert.Equal(recovered ? 1 : 0, media.GetProperty("gapCount").GetInt32());
         Assert.All(report.GetProperty("interval").GetProperty("actions").EnumerateArray(), item =>
             Assert.Equal(JsonValueKind.Null, item.GetProperty("frame").ValueKind));
+        var dest = Directory.CreateDirectory(Path.Combine(root, "qa")).FullName;
+        string[] args = ["--run", store.DirectoryPath, "--allow-root", root, "--qa-video"];
+        var preview = await Report(true, [..args, "preview"]);
+        Assert.Equal(0, preview.Exit);
+        using var approval = JsonDocument.Parse(preview.Text);
+        var digest = approval.RootElement.GetProperty("details").GetProperty("approvalSha256").GetString()!;
+        Assert.Equal(0, (await Report(true, [..args, digest, "--qa-output-root", dest, "--approve-sharing",
+            store.RunId, "--reviewed-for-secrets"])).Exit);
+        var path = Path.Combine(dest, store.RunId, "completion.json");
+        using var copy = JsonDocument.Parse(File.ReadAllBytes(path));
+        var receipt = copy.RootElement.GetProperty("video");
+        Assert.Equal(expectedGap > 0, receipt.TryGetProperty("trailingGapUs", out var received));
+        if (expectedGap > 0)
+        {
+            Assert.Equal(expectedGap, received.GetInt64());
+            var saved = Path.Combine(store.DirectoryPath, "completion.json");
+            var metadata = JsonNode.Parse(File.ReadAllBytes(saved))!;
+            metadata["video"]!["trailingGapUs"] = expectedGap + 1;
+            File.WriteAllText(saved, metadata.ToJsonString());
+            Assert.Equal("Unreadable", (await Review(store)).Video.State);
+            Assert.True(metadata["video"]!.AsObject().Remove("trailingGapUs"));
+            File.WriteAllText(saved, metadata.ToJsonString());
+            Assert.Equal(expectedGap, (await Review(store)).Video.Binding!.TrailingGapUs);
+        }
     }
 
     [Fact]

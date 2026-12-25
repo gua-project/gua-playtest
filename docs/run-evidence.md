@@ -11,7 +11,7 @@
 dotnet restore --locked-mode
 dotnet build --no-restore -c Release
 dotnet test tests/Gua.Playtest.Foundation.Tests --no-build -c Release --filter 'FullyQualifiedName~GuaRunArtifactsTests|FullyQualifiedName~CheckpointReportTests|FullyQualifiedName~ArtifactTests|FullyQualifiedName~RunTests'
-node --test tools/fixture-oracle.test.mjs
+node --test tools/fixture-oracle.test.mjs tools/live-peer.test.mjs tools/review.test.mjs
 ./scripts/test-projects.ps1
 ./scripts/package-smoke.ps1 -Rid win-x64
 ./scripts/contract-smoke.ps1
@@ -78,4 +78,13 @@ Windows で [live-choice](../fixtures/live-choice) の Player 画面と公開目
 - `click-both` では操作完了後も画像を受け続ける専用接続が残り、5 枚で録画が途絶えました。計測用ゲームで EndFrame の停止を確認し、`Assert-Video.ps1 -Expected Failed` が旧データを拒否しました。最終操作の成功確認後に専用接続を閉じ、`click-confirmed` で待機中も UI フレームが 163 まで進みました。`audit1-rechecks.trx` は接続解放、送信応答の停滞、欠損と回復を含めて 23 件成功です。
 - `da0a6df-package.log` で録画未指定を旧 Run の NotRecorded と照合して失敗しました。新規 Run とレポートが両方とも NotRequested であること、送信なし、動画ディレクトリなしを配布試験に加えました。旧 Run の読取試験は維持しています。
 
-実 AI の 3 件は後続の保存・表示修正前の試行です。実エンジンでの追加検証には台本を使いました。Windows 以外の収録、他エンジン、実 Codex、実 Cloud への転送、録画後の外部 AI 解析は未検証です。[#92](https://github.com/gua-project/gua-playtest/issues/92) の公開版への移行、同意撤回・既存キューの移行、[QA #65](https://github.com/gua-project/gua-qa/issues/65) の解析は別の範囲です。
+### `4f843bc` で確認した問題と追加の検証
+
+- `negative-audit2.trx` で 6 件失敗しました。動画の作業中ディレクトリを未確定 Run と誤認する問題、入力上限に達したときの接続解放漏れ、長い有効なチェックポイント ID の同期漏れ、QA 用の基本文書で末尾の欠損期間が分からない問題です。`OnlyTheReservedStagingNameIsExcluded`、`OnlyTheConfirmedFinalDispatchIsRetiredWhileGoalMonitoringContinues`、`RunVideoTests` で列挙上限、未確認時の所有権、同期キー全体の境界、欠損期間の改変も照合します。`audit2-confirmed.trx` は 40 件成功です。
+- `budget-stall` と `budget-press-stall` は 2 操作の 1 回目で上限に達し、待機中に Player の更新が止まりました。台本の固定クリックと Game Input で再検証した `budget-renewed` と `budget-press-renewed` は、いずれも送信 1 回、Failed / ActionsExhausted、39 枚で欠損なし。撮影前の操作には対応フレームを付けませんでした。
+- 旧サンプルは最後の操作後の待機が 25 秒でした。`package-emote` で約 30 秒後の映像の欠損を確認し、待機を 36 秒に延長した `diag-long` で撮影用接続の例外と末尾 11 秒以上の欠損を再現しました。`observe-control` では動画なしの UI 観測でも約 30 秒後に ExecutionError となりました。ローカル Player の撮影専用接続と、操作やカーソルを引き継がない UI 観測の接続を更新するよう変更しました。接続更新の試験で能力集合の参照比較が 2 件失敗し（`audit2-channel.trx`）、集合の内容と更新後の所有者を検証するよう修正しました。`audit2-closed.trx` は 42 件成功。録画ありの `observe-33-video` と録画なしの `observe-33-off` は両方とも 33 秒の期限で TimedOut / MaxDuration、終了 3、後処理完了です。履歴カーソルや別の接続方式には一般化していません。
+- `renewed-emote` / `40ebde44b34444229d28c9620c547246` は Passed。最後の入力後、22.024 秒の演出を含む無入力区間を収録しました。`video-renewed-emote.json` は 40.614 秒、全 312 枚、PTS 差 86 種、欠損なし、操作 7 / 17 / 27、公開状態 193、同期 2 件です。実 QA の読み取りでも最後の操作後 37,103,195 µs、音声なし、8 ファイルを確認しました（`qa-long-renewed.json`）。模擬転送を含む `qa-consumer-renewed.trx` は 6 件成功です。
+- `handoff-short-tail` / `01dca4b94b6a44aaad78f55d9f4adc1a` は Aborted、Partial、末尾 254,891 µs の欠損。`handoff-gap` / `b9b39c419099404299965b6ef4c15941` は Passed、Partial、末尾 3,377,417 µs の欠損。QA の 8 ファイルからも欠損期間と `count-2` の同期なしを照合しました（`qa-gap-renewed.json`）。直近の台本 3 Run は Gua 単独のプロセスでも確認しました（`renewed-trace.json`）。
+- Chrome ではフレーム 8 の指定が 1.035 秒から 1.034999 秒に丸められ、実際にフレーム 7 が描画されました。1 µs 未満の補正でも同じ絵が表示されました（`browser-ui-precise/measured.json`、`negative-seek.log`、`negative-double-seek.log`）。[回帰試験](../tools/review.test.mjs) を加え、指定時だけフレームの内側へ最大 4 µs 移動します。`browser-ui-frame.log` で両方の閲覧画面を再確認し、単体 HTML で 1 から 311 までの各フレームの表示番号と `requestVideoFrameCallback` の描画時刻が PTS と一致しました（`browser-ui-frame-frames.log`）。`audit2-frame-focused.trx` は 375 件成功です。
+
+実 AI の表の 3 件は後続の保存・表示修正前の試行です。最終版の追加試験は PR に記載します。Windows 以外の収録、他エンジン、実 Codex、実 Cloud への転送、録画後の外部 AI 解析は未検証です。[#92](https://github.com/gua-project/gua-playtest/issues/92) の公開版への移行、同意撤回・既存キューの移行、[QA #65](https://github.com/gua-project/gua-qa/issues/65) の解析は別の範囲です。

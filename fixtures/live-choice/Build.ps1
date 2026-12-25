@@ -31,8 +31,8 @@ $environment.buildId = "sha256-$hash"
 $environment.connection.endpoint = "ws://127.0.0.1:$Port"
 $scripted = Get-Content -LiteralPath "$PSScriptRoot/recording-script.json" -Raw | ConvertFrom-Json
 if ($LongEnding) {
-    $environment.limits.waitTimeoutMilliseconds = 30000
-    $scripted.decisions += [pscustomobject]@{kind='wait'; durationMilliseconds=25000}
+    $environment.limits.waitTimeoutMilliseconds = 40000
+    $scripted.decisions += [pscustomobject]@{kind='wait'; durationMilliseconds=36000}
 }
 $scripted | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath "$stage/recording-script.json" -Encoding utf8NoBOM
 $environment | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath "$stage/environment.json" -Encoding utf8NoBOM

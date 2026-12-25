@@ -84,10 +84,10 @@ does not invalidate a known target.
 The CLI composition owner resolves its explicit inputs and calls
 `DashboardApplication.RunAsync(DashboardIndex, port, readyCallback, token)`.
 `DashboardIndex` takes the registry path, artifact roots, caller allowed roots
-and `DashboardLimits`. It indexes immediate Run directories only. Gua's reserved
-`.gua-pending-` directories with a 32-hex-digit GUID suffix count toward the
-entry limit but are never opened as Runs, even if a failed Trace leaves them
-in place. All other immediate directories remain Run candidates. Defaults bound
+and `DashboardLimits`. It indexes immediate Run directories only. Trace and video
+staging directories (`.gua-pending-` and `.video-encode-` with a 32-hex-digit
+GUID suffix) count toward the entry limit but are never opened as Runs, even
+after interrupted writes. All other immediate directories remain Run candidates. Defaults bound
 the index to 1000 Runs, 10000 examined filesystem entries, 16 roots, 1 MiB per opened file and 32 MiB total index
 read bytes. The CLI accepts `--max-file-bytes` from 256 to 16777216.
 Detail reads have a fresh bounded budget. They do not consume the remaining

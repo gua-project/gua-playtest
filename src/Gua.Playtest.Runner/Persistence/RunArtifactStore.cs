@@ -487,6 +487,7 @@ public sealed partial class RunArtifactStore
             if (video.Sha256 is string hash) Add(obj, "sha256", hash, ref count, depth, structural: true);
             if (video.DurationUs is long duration) Add(obj, "durationUs", duration, ref count, depth, structural: true);
             if (video.StoppedRunUs is long stop) Add(obj, "stoppedRunUs", stop, ref count, depth, structural: true);
+            if (video.TrailingGapUs is long gap) Add(obj, "trailingGapUs", gap, ref count, depth, structural: true);
             if (video.Reason is string reason) Add(obj, "reason", reason, ref count, depth, structural: true);
             return obj;
         }

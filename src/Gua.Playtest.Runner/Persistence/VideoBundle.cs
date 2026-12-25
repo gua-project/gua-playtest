@@ -37,10 +37,11 @@ internal sealed record VideoManifest(int SchemaVersion, string RunId, string Sta
     long? DurationUs = null, long? StoppedRunUs = null, string? Reason = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? TrailingGapUs = null);
 internal sealed record VideoReceipt(string State, long? Bytes = null, string? Sha256 = null,
-    long? DurationUs = null, long? StoppedRunUs = null, string? Reason = null)
+    long? DurationUs = null, long? StoppedRunUs = null, string? Reason = null, long? TrailingGapUs = null)
 {
     internal static VideoReceipt For(VideoManifest manifest, byte[] bytes) =>
-        new(manifest.State, bytes.Length, VideoBundle.Hash(bytes), manifest.DurationUs, manifest.StoppedRunUs, manifest.Reason);
+        new(manifest.State, bytes.Length, VideoBundle.Hash(bytes), manifest.DurationUs, manifest.StoppedRunUs,
+            manifest.Reason, manifest.TrailingGapUs);
 }
 internal sealed record EncodedMovie(byte[] Mp4, int Width, int Height, int TimeBaseNumerator, int TimeBaseDenominator,
     VideoFrame[] Frames, long DurationUs);

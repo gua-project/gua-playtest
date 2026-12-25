@@ -120,9 +120,9 @@ public sealed partial class DashboardIndex
                     token.ThrowIfCancellationRequested();
                     examined++;
                     var directory = entries.Current;
-                    // Gua may keep an unfinished native Trace next to its Run. Count
-                    // the entry, but never open the private staging tree as a Run.
-                    if (IsGuaStaging(Path.GetFileName(directory))) continue;
+                    // Trace and video can leave private staging trees next to a Run.
+                    // Charge the entry without opening the temporary directory.
+                    if (IsStaging(Path.GetFileName(directory))) continue;
                     if ((File.GetAttributes(directory) & FileAttributes.Directory) == 0) continue;
                     if (runs.Count == limits.MaxRuns || remaining <= 0) { truncated = true; break; }
                     runs.Add(await ReadRunAsync(directory, RunKey(directory), token));
@@ -137,11 +137,11 @@ public sealed partial class DashboardIndex
         return new("Ready", scenarios, runs, warnings, truncated || remaining < 0);
     }
 
-    private static bool IsGuaStaging(string name)
+    private static bool IsStaging(string name)
     {
-        const string prefix = ".gua-pending-";
-        return name.Length == prefix.Length + 32 && name.StartsWith(prefix, StringComparison.Ordinal) &&
+        bool Matches(string prefix) => name.Length == prefix.Length + 32 && name.StartsWith(prefix, StringComparison.Ordinal) &&
             Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _);
+        return Matches(".gua-pending-") || Matches(RunArtifactStore.VideoEncodingPrefix);
     }
 
     public static IReadOnlyList<DashboardSelection> Select(DashboardSnapshot snapshot, string buildId, string environmentSha256)

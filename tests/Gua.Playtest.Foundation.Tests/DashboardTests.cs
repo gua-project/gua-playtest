@@ -206,10 +206,12 @@ public sealed class DashboardTests : IDisposable
         Assert.Equal(["Failed", "Unrun"], DashboardIndex.Select(complete, "buildA", EnvironmentHash).Select(x => x.State));
     }
 
-    [Fact]
-    public async Task GuaStagingDoesNotObscureAnIncompleteResultButCountsAgainstEnumerationLimits()
+    [Theory]
+    [InlineData(".gua-pending-")]
+    [InlineData(".video-encode-")]
+    public async Task StagingDoesNotObscureAnIncompleteResultButCountsAgainstEnumerationLimits(string prefix)
     {
-        var staging = Directory.CreateDirectory(Path.Combine(Artifacts, ".gua-pending-" + Guid.NewGuid().ToString("N")));
+        var staging = Directory.CreateDirectory(Path.Combine(Artifacts, prefix + Guid.NewGuid().ToString("N")));
         var marker = Path.Combine(staging.FullName, "trace");
         File.WriteAllText(marker, "blocked");
         var bounded = await Index(new(MaxEntries: 1)).ReadAsync();
@@ -235,7 +237,10 @@ public sealed class DashboardTests : IDisposable
     [InlineData(".gua-pending-")]
     [InlineData(".gua-pending-0000000000000000000000000000000x")]
     [InlineData("gua-pending-00000000000000000000000000000000")]
-    public async Task OnlyTheReservedGuaStagingNameIsExcluded(string name)
+    [InlineData(".video-encode-")]
+    [InlineData(".video-encode-0000000000000000000000000000000x")]
+    [InlineData("video-encode-00000000000000000000000000000000")]
+    public async Task OnlyTheReservedStagingNameIsExcluded(string name)
     {
         Directory.CreateDirectory(Path.Combine(Artifacts, name));
         var snapshot = await Index().ReadAsync();

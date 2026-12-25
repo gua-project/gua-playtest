@@ -53,7 +53,15 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         RequireSameSequenceHost(expected, receipt.SourceId, receipt.SessionEpoch);
     }
     internal GuardedUiClick? Click { get; private set; }
-    internal bool RecordingVideo { get; init; }
+    internal static readonly TimeSpan PlayerConnectionLifetime = TimeSpan.FromSeconds(20);
+    internal bool LocalPlayer { get; init; }
+    private TimeSpan? renewAt;
+    private volatile bool dispatchRetired;
+    internal Action? RetireAfterConfirmation(IDisposable owner) => !LocalPlayer ? null : () =>
+    {
+        owner.Dispose();
+        dispatchRetired = true;
+    };
     internal RunDispatchProgress Dispatch { get; init; } = new();
     internal Func<BridgeObservations, GuardedGameInput>? CreateInput { get; init; }
     internal GuardedGameInput? Input { get; private set; }
@@ -101,6 +109,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
     private HostIdentity Identify(out BridgeSessionIdentity session)
     {
         ObjectDisposedException.ThrowIf(closed, this); verifyOwner();
+        if (LocalPlayer && !scopedSnapshots) renewAt ??= clock.Elapsed + PlayerConnectionLifetime;
         var identity = session = observations.Identify();
         // A fresh socket, a recreated UI node or another frame never gives a
         // running Scenario permission to continue in a different game session.
@@ -302,6 +311,16 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         // One cursor poll and one timestamp cover all active trees. A separate
         // Checkpoint read could consume a Goal change or delay the next send.
         var (_, _, requests, slots, judgementReads, progressSlots, oneTree) = BindReads(setup, checkpoint);
+        // Only a fresh, complete UI tree is independent of the previous
+        // subscription. Never replace a cursor or a borrowed dispatch context.
+        // Identify still requires the original source and epoch on the new socket.
+        if (synchronized && oneTree && renewAt is { } due &&
+            (dispatchRetired || Click is null && Input is null) && clock.Elapsed >= due)
+        {
+            observations.Dispose();
+            currentObservations = createObservations();
+            renewAt = null;
+        }
         var identity = Identify(out var before);
         if (includePrecondition && identity.HasOutstandingRequests)
             throw new PreparationException(PreparationStage.Identity, PreparationCode.OutstandingRequests);

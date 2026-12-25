@@ -95,7 +95,7 @@ internal sealed class FfmpegVideoEncoder : IDisposable
     {
         token.ThrowIfCancellationRequested();
         RunArtifactStore.CheckPath(privateRoot);
-        var work = Path.Combine(privateRoot, ".video-encode-" + Guid.NewGuid().ToString("N"));
+        var work = Path.Combine(privateRoot, RunArtifactStore.VideoEncodingPrefix + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(work);
         try
         {

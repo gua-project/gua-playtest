@@ -120,9 +120,9 @@ internal static class ObservationRunCommand
             int fileBytes = checked((int)Math.Min(16 * 1024 * 1024, (limits.TraceMaxBytes - 65536) / 2));
             var artifactLimits = new ArtifactLimits(fileBytes, limits.TraceMaxBytes, checked((int)Math.Min(100000, limits.TraceMaxEvents)), Math.Min(65536, fileBytes));
             var redactor = liveKey is null ? target.CreateRedactor() : RuntimeRunTarget.CreateRedactor(liveKey);
+            var localPlayer = OperatingSystem.IsWindows() && target.Mode == HostMode.Launch && environment.Profile == "Player";
             using var video = options.TryGetValue(PlayerVideoRecorder.Option, out var encoder)
-                ? new PlayerVideoRecorder(encoder.Single(), roots, OperatingSystem.IsWindows() &&
-                    target.Mode == HostMode.Launch && environment.Profile == "Player", clock, artifactLimits, redactor)
+                ? new PlayerVideoRecorder(encoder.Single(), roots, localPlayer, clock, artifactLimits, redactor)
                 : null;
             if (video is not null) run.Budget.TrackDispatchTimes();
             var store = attemptRunId is null ? RunArtifactStore.Create(destination, artifactLimits, redactor)
@@ -265,7 +265,7 @@ internal static class ObservationRunCommand
                     ScenarioCheckpoints = progress.Checkpoints,
                     ProgressReads = program?.Progress,
                     Dispatch = artifacts.Dispatch,
-                    RecordingVideo = video is not null,
+                    LocalPlayer = localPlayer,
                     CreateInput = presses is null ? null : source => presses.CreateOwner(source, store.RunId)
                 };
             });

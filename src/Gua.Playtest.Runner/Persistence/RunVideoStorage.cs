@@ -5,6 +5,7 @@ namespace Gua.Playtest.Runner.Artifacts;
 
 public sealed partial class RunArtifactStore
 {
+    internal const string VideoEncodingPrefix = ".video-encode-";
     private VideoIdentity? videoIdentity;
     private VideoBundle? pendingVideo;
     internal VideoReceipt? Video { get; private set; }
