@@ -25,7 +25,9 @@ public sealed partial class GuaRunArtifactsTests
         public readonly TaskCompletionSource Failure = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TimeSpan Elapsed => TimeSpan.FromTicks(Volatile.Read(ref ticks));
         public void Reach(TimeSpan time) => Volatile.Write(ref ticks, time.Ticks);
-        public ValueTask DelayAsync(TimeSpan duration, CancellationToken token) => new(Task.Delay(duration, token));
+        public bool Frozen { get; init; }
+        public ValueTask DelayAsync(TimeSpan duration, CancellationToken token)
+            => new(Task.Delay(Frozen && duration > TimeSpan.Zero ? Timeout.InfiniteTimeSpan : duration, token));
         public ValueTask<RunObservation> CaptureAsync(CancellationToken token)
             => ValueTask.FromResult(new RunObservation(Elapsed, new([]), RunTests.Unit(Failure.Task.IsCompleted ? "true" : "false", true)));
         public ValueTask WaitForChangeAsync(CancellationToken token) => new(Failure.Task.WaitAsync(token));
