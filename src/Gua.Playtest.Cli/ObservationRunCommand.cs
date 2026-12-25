@@ -165,7 +165,7 @@ internal static class ObservationRunCommand
             var identity = new RunIdentity(scenario.ScenarioId, scenario.DefinitionVersion, scenarioFile.Sha256, environment.BuildId, runtimeHash);
             RunAdmission.Require(admission, store.RunId, identity, environmentFile.Sha256, token);
             var metadata = new RunArtifactMetadata(environment.Profile.ToLowerInvariant(),
-                GuaRunArtifacts.Settings(driverName, target.BuildSetting, runtimeHash, limits, environment, useLive),
+                GuaRunArtifacts.Settings(driverName, target.BuildSetting, runtimeHash, limits, environment, useLive, video is not null),
                 GuaRunArtifacts.UsedVersions(),
                 [new("scenario", JsonSerializer.SerializeToElement(scenarioFile.CopyJson()), scenarioFile.CopyBytes(), Path.GetExtension(scenarioPath)),
                     new("environment", JsonSerializer.SerializeToElement(environmentFile.CopyJson()), environmentFile.CopyBytes(), Path.GetExtension(environmentPath)),

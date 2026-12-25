@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory)][string]$Stage,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateSet('random','left','right')][string]$FirstSide = 'random',
-    [switch]$LongEnding
+    [switch]$LongEnding,
+    [switch]$InterruptVideo
 )
 $ErrorActionPreference = 'Stop'
 $image = (Resolve-Path -LiteralPath $Godot).Path
@@ -27,6 +28,7 @@ $hash = (Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash.ToLowerInvaria
     '--argument', '--log-file', '--argument', "$out/godot.log"
     '--child-env', "FACTORY_SAVE_DIR=$save"
 )
-if ($FirstSide -ne 'random' -or $LongEnding) { '--argument', '--' }
+if ($FirstSide -ne 'random' -or $LongEnding -or $InterruptVideo) { '--argument', '--' }
 if ($FirstSide -ne 'random') { '--argument', "first-$FirstSide" }
 if ($LongEnding) { '--argument', 'long-ending' }
+if ($InterruptVideo) { '--argument', 'interrupt-video' }

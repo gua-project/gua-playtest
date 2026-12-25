@@ -70,27 +70,24 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
     };
 
     internal static EffectiveSetting[] Settings(string driver, EffectiveSetting build, string runtimeHash,
-        ResourceLimits limits, EnvironmentDocument environment, bool live = false)
+        ResourceLimits limits, EnvironmentDocument environment, bool live = false, bool recordVideo = false)
     {
-        var settings = new List<EffectiveSetting>
-        {
+        // effective-runtime already carries every effective limit, including
+        // those taken verbatim from Environment. Record the exceptions to that
+        // provenance here without charging every duplicate against MaxItems.
+        return [
             new("driver", driver, "explicit-command"), new("clock", "real", "explicit-command"), build,
             new("effectiveEnvironmentSha256", runtimeHash, "explicit-runtime-configuration"),
             new("profile", environment.Profile, "environment"),
             new("traceCaptureMode", environment.Trace.CaptureMode, "environment"),
-            new("traceSavePolicy", environment.Trace.SavePolicy, "environment")
-        };
-        foreach (var item in JsonSerializer.SerializeToElement(limits, JsonSerializerOptions.Web).EnumerateObject())
-        {
-            var source = item.Name switch
-            {
-                "maxDurationMilliseconds" or "maxActions" => "scenario-environment-minimum",
-                "maxDecisions" when live => "environment-live-provider-minimum",
-                _ => "environment"
-            };
-            settings.Add(new(item.Name, item.Value.ToString(), source));
-        }
-        return settings.ToArray();
+            new("traceSavePolicy", environment.Trace.SavePolicy, "environment"),
+            new("limits", "effective-runtime.limits", "environment"),
+            new("maxDurationMilliseconds", FormattableString.Invariant($"{limits.MaxDurationMilliseconds}"), "scenario-environment-minimum"),
+            new("maxActions", FormattableString.Invariant($"{limits.MaxActions}"), "scenario-environment-minimum"),
+            new("maxDecisions", FormattableString.Invariant($"{limits.MaxDecisions}"),
+                live ? "environment-live-provider-minimum" : "environment"),
+            new("recordVideo", recordVideo ? "true" : "false", recordVideo ? "explicit-command" : "default-off")
+        ];
     }
     /// <summary>Storage failure evidence only; never changes the Run's primary outcome.</summary>
     public void MarkCaptureFailure() { lock (gate) captureFailed = true; }

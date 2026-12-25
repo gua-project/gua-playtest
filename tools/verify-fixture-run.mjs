@@ -201,7 +201,7 @@ export function checkObservationLinks(primary, events, snapshots, click, goalVer
   for (const [index, { data }] of observed.entries()) {
     const reference = primary.observations[index];
     const id = data.observationId;
-    requireFact(reference.boundary === 'Before' && typeof id === 'string' && /^[0-9a-f]{32}$/.test(id) &&
+    requireFact(typeof id === 'string' && /^[0-9a-f]{32}$/.test(id) &&
       reference.observationId === id && !seen.has(id), 'observation-link');
     seen.add(id);
     requireFact(data.channel === 'gua' && data.continuity === 'snapshot' && data.reason === 'fresh-read' &&
@@ -225,6 +225,12 @@ export function checkObservationLinks(primary, events, snapshots, click, goalVer
     requireFact(checked.Identity.Revision === enabled.Identity.Revision &&
       checked.Identity.FrameSequence === enabled.Identity.FrameSequence &&
       enabled.Value.value && (i > 0 || !checked.Value.value) && (!purchased || checked.Value.value), 'observation-pair');
+    // The first confirmed purchase is latched during the replay wait. Later
+    // reads of the same tree and the failure checks cannot replace that basis.
+    const basis = primary.result.cause.reason === 'GoalSatisfied' && checked.Value.value && !purchased
+      ? 'PrimaryDecision' : 'Before';
+    requireFact(primary.observations[i].boundary === basis &&
+      primary.observations[i + 1].boundary === 'Before', 'observation-link');
     // The shop publishes a tree on startup and once when Buy commits.
     // A rejected click only repeats the initial tree.
     const { Revision: revision, FrameSequence: frame } = checked.Identity;

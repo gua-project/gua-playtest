@@ -121,9 +121,10 @@ test('every referenced snapshot must match its content address and descriptor', 
   assert.throws(() => check({ ...file, sha256: 'f'.repeat(64) }, bytes), /trace-snapshot/);
   assert.throws(() => check({ ...file, fileName: '../another.json' }, bytes), /ambiguous-or-missing/);
 });
-test('shop observations bind ordered Before references, host, UI tree and purchase state', () => {
+test('shop observations bind the first purchase to PrimaryDecision, host and ordered UI reads', () => {
   const click = { sourceId: 'shop', sessionEpoch: 3, nodeId: 'purchase', revision: 1 };
   const observations = ['a','b','c','d'].map(c => ({ boundary: 'Before', observationId: c.repeat(32) }));
+  observations[2].boundary = 'PrimaryDecision';
   const events = observations.map(({ observationId }, i) => ({ type: 'observation', data: {
     observationId, host: { sourceId: 'shop', sessionEpoch: '3' }, availability: 'Available',
     continuity: 'snapshot', channel: 'gua', reason: 'fresh-read', blob: ['unchecked','enabled','checked','checked'][i]
@@ -132,8 +133,13 @@ test('shop observations bind ordered Before references, host, UI tree and purcha
     [blob, { Availability: 0, Reads: [{ Availability: 0, Value: { type: 'bool', value: i > 0 },
       Identity: { SourceId: 'shop', SessionEpoch: 3, Source: 'ui', RuntimeId: 'purchase', Profile: 'player',
         Revision: i < 2 ? 1 : 2, FrameSequence: i < 2 ? 10 : 11 } }] }]));
-  const sample = [{ observations }, events, snapshots, click, true];
+  const sample = [{ observations, result: { cause: { reason: 'GoalSatisfied' } } }, events, snapshots, click, true];
   checkObservationLinks(...sample);
+  const lost = structuredClone(sample);
+  lost[0].result.cause.reason = 'ActionUnconfirmed';
+  assert.throws(() => checkObservationLinks(...lost), /observation-link/);
+  lost[0].observations[2].boundary = 'Before';
+  checkObservationLinks(...lost);
   const repeated = structuredClone(sample);
   for (const i of [1, 0]) {
     const observationId = String(i).repeat(32);
@@ -151,6 +157,9 @@ test('shop observations bind ordered Before references, host, UI tree and purcha
   for (const [change, code] of [
     [([p]) => p.observations.pop(), /observation-count/],
     [([p]) => p.observations[0].boundary = 'After', /observation-link/],
+    [([p]) => p.observations[0].boundary = 'PrimaryDecision', /observation-link/],
+    [([p]) => p.observations[2].boundary = 'Before', /observation-link/],
+    [([p]) => p.observations[3].boundary = 'PrimaryDecision', /observation-link/],
     [([p]) => p.observations.reverse(), /observation-link/],
     [([p,e]) => { p.observations[1] = p.observations[0]; e[1].data.observationId = e[0].data.observationId; }, /observation-link/],
     [([,e]) => e[0].data.host.sourceId = 'other', /observation-host/],

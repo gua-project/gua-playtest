@@ -29,6 +29,15 @@ public sealed partial class CheckpointReportTests
     }
 
     [Fact]
+    public void TailOnlyExtendsThroughAContiguousStop()
+    {
+        Assert.Equal(0, PlayerVideoRecorder.TrailingGapUs(50, 375050));
+        Assert.Equal(375001, PlayerVideoRecorder.TrailingGapUs(50, 375051));
+        Assert.Equal(0, PlayerVideoRecorder.TrailingGapUs(null, 470000));
+        Assert.Equal(0, PlayerVideoRecorder.TrailingGapUs(470000, null));
+    }
+
+    [Fact]
     public async Task WrittenVfrTimelinePreservesMeasuredOffsetsAndDoesNotInferAcrossGaps()
     {
         var store = Save(recording: Example);
@@ -60,6 +69,33 @@ public sealed partial class CheckpointReportTests
         Assert.DoesNotContain("private-echo", text);
         foreach (var range in new[] { "0..4", "-1..1", "1..0", "0.1", "0..1..2", "1.. +2" })
             Assert.Equal(2, (await Report(true, "--run", store.DirectoryPath, "--allow-root", root, "--video-frames", range)).Exit);
+    }
+
+    [Fact]
+    public async Task NewRunsNeverTreatAnUnsealedVideoAsALegacyRecording()
+    {
+        var store = Save(recording: Example);
+        var run = Path.Combine(store.DirectoryPath, "run.json");
+        var metadata = JsonNode.Parse(File.ReadAllBytes(run))!;
+        var settings = metadata["settings"]!.AsArray();
+        settings.Add(new JsonObject { ["name"] = "recordVideo", ["value"] = "true", ["source"] = "explicit-command" });
+        File.WriteAllText(run, metadata.ToJsonString());
+        Assert.Equal("Partial", (await Review(store)).Video.State);
+        var completion = Path.Combine(store.DirectoryPath, "completion.json");
+        var receipt = JsonNode.Parse(File.ReadAllBytes(completion))!.AsObject();
+        Assert.True(receipt.Remove("video"));
+        File.WriteAllText(completion, receipt.ToJsonString());
+        var read = await Review(store);
+        Assert.Equal("Missing", read.Video.State);
+        Assert.Null(read.Video.Content);
+        Assert.Equal("Passed", read.Run.State);
+        Assert.Equal("Saved", read.CheckpointState);
+        settings[^1]!["value"] = "false";
+        File.WriteAllText(run, metadata.ToJsonString());
+        Assert.Equal("NotRequested", (await Review(store)).Video.State);
+        settings.Add(settings[^1]!.DeepClone());
+        File.WriteAllText(run, metadata.ToJsonString());
+        Assert.Equal("Unreadable", (await Review(store)).Video.State);
     }
 
     [Fact]

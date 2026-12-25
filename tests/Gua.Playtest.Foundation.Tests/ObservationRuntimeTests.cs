@@ -679,6 +679,18 @@ public sealed partial class ObservationRuntimeTests : IDisposable
         }
         var inputs = metadata.RootElement.GetProperty("inputs").EnumerateArray().ToArray();
         var runtime = inputs.Single(x => x.GetProperty("name").GetString() == "effective-runtime");
+        var provenance = metadata.RootElement.GetProperty("settings").EnumerateArray()
+            .ToDictionary(s => s.GetProperty("name").GetString()!);
+        Assert.Equal("scenario-environment-minimum", provenance["maxDurationMilliseconds"].GetProperty("source").GetString());
+        Assert.Equal(runtime.GetProperty("document").GetProperty("limits").GetProperty("MaxDurationMilliseconds").GetRawText(),
+            provenance["maxDurationMilliseconds"].GetProperty("value").GetString());
+        Assert.Equal("environment", provenance["limits"].GetProperty("source").GetString());
+        Assert.Equal("default-off", provenance["recordVideo"].GetProperty("source").GetString());
+        Assert.Equal("NotRequested", details.GetProperty("video").GetProperty("state").GetString());
+        Assert.False(Directory.Exists(Path.Combine(directory, "video")));
+        var versions = metadata.RootElement.GetProperty("versions");
+        Assert.Equal(CliApplication.Version, versions.GetProperty("Gua.Playtest.Cli").GetString());
+        Assert.Equal(Environment.Version.ToString(), versions.GetProperty("dotnet").GetString());
         var sourceEnvironment = inputs.Single(x => x.GetProperty("name").GetString() == "environment");
         Assert.Equal(sourceEnvironment.GetProperty("sha256").GetString(), runtime.GetProperty("document").GetProperty("sourceEnvironmentCopySha256").GetString());
         Assert.Equal(runtime.GetProperty("sha256").GetString(), metadata.RootElement.GetProperty("identity").GetProperty("environmentSha256").GetString());

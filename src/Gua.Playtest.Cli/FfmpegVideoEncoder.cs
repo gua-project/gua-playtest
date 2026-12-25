@@ -173,7 +173,7 @@ internal sealed class FfmpegVideoEncoder : IDisposable
         output.Write(bytes);
     }
 
-    private static async Task<byte[]> ExecuteAsync(string program, string work, int maximum, CancellationToken token,
+    internal static async Task<byte[]> ExecuteAsync(string program, string work, int maximum, CancellationToken token,
         params string[] arguments)
     {
         var start = new ProcessStartInfo(program)

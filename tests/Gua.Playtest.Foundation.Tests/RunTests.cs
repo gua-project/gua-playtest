@@ -49,6 +49,19 @@ public sealed partial class RunTests
     }
     private static RunEvent Event(RunReason reason) => new(reason, RunPhase.Execution, RunOrigin.Host);
 
+    [Fact]
+    public void LaterFailureInOneCycleCannotReplaceTheFirstFailureWitness()
+    {
+        var clock = new Clock();
+        var run = Running(clock, failure: true);
+        RunObservation Failure(int ms, string id) => new(TimeSpan.FromMilliseconds(ms), Unit("false"),
+            new ConditionObservationUnit(Unit().Leaves) { TraceObservationIds = [id] });
+        clock.At(4);
+        var result = run.EvaluateCapturedUnits([Failure(1, "first"), Failure(3, "last")], [], false);
+        Assert.Equal(RunReason.FailureCondition, result!.Cause.Reason);
+        Assert.Equal("first", Assert.Single(run.CapturePrimary().DecisionObservationIds));
+    }
+
     [Theory]
     [InlineData(false, false, RunReason.GoalSatisfied, "first-success")]
     [InlineData(true, false, RunReason.FailureCondition, "failure")]

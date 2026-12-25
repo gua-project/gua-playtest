@@ -200,6 +200,7 @@ public sealed partial class DashboardIndex
         CheckpointLabel[]? labels = null;
         string? scenarioCopyHash = null;
         string? buildSha256 = null;
+        string? videoRequest = null;
         var metadataState = "Ready";
         try
         {
@@ -233,6 +234,8 @@ public sealed partial class DashboardIndex
                         buildSha256 = buildSettingSeen ? string.Empty : value.GetString();
                         buildSettingSeen = true;
                     }
+                    if (Text(setting, "name") == "recordVideo")
+                        videoRequest = videoRequest is null ? value.GetString() ?? "" : "";
                 }
                 // Sensitive setting/version values are explicitly null in legitimate sanitized storage.
                 foreach (var version in versions.EnumerateObject())
@@ -337,7 +340,7 @@ public sealed partial class DashboardIndex
         var entry = new DashboardRun(key, displayedRunId, identity?.ScenarioId ?? scenarioId, identity?.DefinitionVersion, identity?.ScenarioSha256,
             identity?.BuildId, identity?.EnvironmentSha256, started, state, result, details)
             { Review = identity is null ? null : review };
-        if (includeDetails) reviews.Add(key, new(directory, entry, identity, scenarioCopyHash, labels, reviewReceipt, buildSha256));
+        if (includeDetails) reviews.Add(key, new(directory, entry, identity, scenarioCopyHash, labels, reviewReceipt, buildSha256, videoRequest));
         return entry;
     }
 

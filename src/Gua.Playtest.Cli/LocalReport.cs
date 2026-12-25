@@ -31,6 +31,8 @@ internal static class LocalReport
         video.ManifestSha256, time.Identity, time.Video, time.Width, time.Height, time.TimeBaseNumerator, time.TimeBaseDenominator,
         time.HasAudio, video.Binding?.DurationUs, video.Binding?.StoppedRunUs, frames = time.Frames.Length,
         firstRunUs = time.Frames[0].RunUs, lastRunUs = time.Frames[^1].RunUs,
+        trailingGapUs = video.ManifestSha256 is null ? 0 :
+            PlayerVideoRecorder.TrailingGapUs(time.Frames[^1].RunUs, video.Binding?.StoppedRunUs),
         gapCount = time.Frames.Count(frame => frame.GapBefore), unmappedFrames = time.Frames.Count(frame => frame.RunUs is null)
     };
 

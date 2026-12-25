@@ -19,6 +19,8 @@ internal sealed class PlayerVideoRecorder : IDisposable
     internal const string Option = "--record-video";
     private const int PeriodMs = 125;
     private const long GapUs = PeriodMs * 3000L;
+    internal static long TrailingGapUs(long? last, long? stop) =>
+        stop - last is long gap && gap > GapUs ? gap : 0;
     private readonly FfmpegVideoEncoder? encoder;
     private readonly IClock clock;
     private readonly ArtifactLimits limits;
@@ -206,8 +208,16 @@ internal sealed class PlayerVideoRecorder : IDisposable
         samples.RemoveAll(sample => sample.RunUs > end);
         if (samples.Count == 0 && partial == "PlayerCaptureUnsupported") return Failure("Unsupported", partial);
         if (samples.Count == 0) return Failure("CaptureFailed", partial ?? "NoFrames");
-        if (end - samples[^1].RunUs > GapUs) partial ??= "FrameGap";
-        if (stateLoss || attempts.Length != budget.Snapshot.Actions) partial ??= "TrackGap";
+        var tailGap = TrailingGapUs(samples[^1].RunUs, end);
+        if (tailGap > 0) partial ??= "FrameGap";
+        // Without a complete ordinal join a later receipt could borrow an
+        // earlier input's clock. Leave the Action track empty in that case.
+        if (attempts.Length != budget.Snapshot.Actions || attempts.Where((item, i) => item.Number != i + 1).Any())
+        {
+            attempts = [];
+            partial ??= "TrackGap";
+        }
+        if (stateLoss) partial ??= "TrackGap";
         try
         {
             var actions = new List<ReviewAction> { new("start", 0, "event", "running") };
@@ -225,7 +235,9 @@ internal sealed class PlayerVideoRecorder : IDisposable
                 actions.Add(new(FormattableString.Invariant($"action-{attempt.Number}"), Timestamp(at), "action", name));
             }
             actions.Add(new("stop", end, "event", "primary-confirmed"));
-            var movie = await encoder.EncodeAsync(privateRoot, samples, end, limits.MaxFileBytes, finalization.Token);
+            // Do not hold a stale last image over the unobserved remainder of
+            // the Run. Keep the actual stop on the event track and in the receipt.
+            var movie = await encoder.EncodeAsync(privateRoot, samples, end - tailGap, limits.MaxFileBytes, finalization.Token);
             return VideoBundle.Create(identity, movie, actions.OrderBy(item => item.RunUs).ToArray(),
                 states.OrderBy(item => item.RunUs).ToArray(), end, partial, limits);
         }

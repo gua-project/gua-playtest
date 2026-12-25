@@ -33,6 +33,12 @@ public sealed partial class DashboardIndex
         try
         {
             token.ThrowIfCancellationRequested();
+            // Only legacy Runs may have a standalone #26 manifest. A present-day
+            // recording must be sealed in completion, even after interruption.
+            if (source.VideoRequest == "false")
+                return new(source.Receipt.Video is null ? "NotRequested" : "Unreadable");
+            if (source.VideoRequest is not (null or "true")) return new("Unreadable");
+            if (source.VideoRequest == "true" && source.Receipt.Video is null) return new("Missing");
             VideoReceipt? receipt = null;
             if (source.Receipt.Video is { } saved)
             {

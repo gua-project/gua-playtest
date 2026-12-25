@@ -111,7 +111,8 @@ public sealed class RunSession
     private TimeSpan lastReal, lastCondition, lastCapture, preparationOrigin;
     private long lastRealTicks;
     private bool goalVerified;
-    private IReadOnlyList<string> goalObservations = [], failureObservations = [], impossibleObservations = [];
+    private IReadOnlyList<string> goalObservations = [];
+    private IReadOnlyList<string>? failureObservations, impossibleObservations;
     private bool approvalsClosing;
     private readonly HashSet<RunReason> closingExhaustions = [];
     private bool startCaptureArmed;
@@ -1015,7 +1016,7 @@ public sealed class RunSession
                     AddError(failed);
                     if (IsTrue(failed))
                     {
-                        failureObservations = captured.Failure?.TraceObservationIds ?? [];
+                        failureObservations ??= captured.Failure?.TraceObservationIds ?? [];
                         cycle.Add(new(RunReason.FailureCondition, Phase, RunOrigin.Condition));
                     }
                 })) return Primary;
@@ -1036,7 +1037,7 @@ public sealed class RunSession
                     }
                     if (passed?.Completion == ConditionCompletion.Expired && !goalVerified)
                     {
-                        impossibleObservations = captured.Success?.TraceObservationIds ?? [];
+                        impossibleObservations ??= captured.Success?.TraceObservationIds ?? [];
                         cycle.Add(new(RunReason.GoalImpossible, Phase, RunOrigin.Condition));
                     }
                     if (currentEvaluation.Value is { } frame) frame.Evidence = cycle.ToArray();
@@ -1334,8 +1335,8 @@ public sealed class RunSession
                 DecisionObservationIds = Primary!.Cause.Reason switch
                 {
                     RunReason.GoalSatisfied => goalObservations,
-                    RunReason.FailureCondition => failureObservations,
-                    RunReason.GoalImpossible => impossibleObservations,
+                    RunReason.FailureCondition => failureObservations ?? [],
+                    RunReason.GoalImpossible => impossibleObservations ?? [],
                     _ => []
                 }
             };

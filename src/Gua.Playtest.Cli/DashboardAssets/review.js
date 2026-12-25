@@ -144,7 +144,9 @@ function renderReview(container, detail, embeddedVideo) {
     screen.insertBefore(summary, player);
     if (video.reason || media.gapCount || media.unmappedFrames) {
       screen.insertBefore(el('p', '一部欠損　' + (video.reason || '') + ' · 区間の途切れ ' +
-        media.gapCount + ' 回 · 時刻不明 ' + media.unmappedFrames + ' 枚。欠損区間は補間しません。', 'warning'), player);
+        media.gapCount + ' 回 · 時刻不明 ' + media.unmappedFrames + ' 枚。' +
+        (media.trailingGapUs ? '最後の撮影から停止まで ' + time(media.trailingGapUs / 1000) + ' は未収録です。' : '') +
+        '欠損区間は補間しません。', 'warning'), player);
     }
     const tools = el('div', undefined, 'timeline');
     const info = el('p', '', 'sub');
@@ -161,6 +163,7 @@ function renderReview(container, detail, embeddedVideo) {
       } else position.value = String(current);
     }
     position.addEventListener('change', () => jump(position.valueAsNumber));
+    position.addEventListener('blur', () => { position.value = String(current); });
     const back = button('前のコマ', () => jump(current - 1));
     const next = button('次のコマ', () => jump(current + 1));
     tools.append(back, position, el('span','/ ' + position.max), next);
@@ -206,6 +209,7 @@ function renderReview(container, detail, embeddedVideo) {
         (frame.gapBefore ? ' · 直前に欠損あり' : '');
       context.replaceChildren(...(byFrame.get(i) || []).map(text => el('code', text)));
     }
+    player.addEventListener('playing', () => { message.textContent = ''; });
     player.addEventListener('timeupdate', update);
     player.addEventListener('seeked', update);
     update();

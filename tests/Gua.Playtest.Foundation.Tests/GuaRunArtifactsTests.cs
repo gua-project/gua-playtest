@@ -460,6 +460,73 @@ public sealed partial class GuaRunArtifactsTests : IDisposable
         Assert.Equal("passed", GuaTraceReader.Read(interrupted.Trace.ArtifactPath).Manifest.PrimaryOutcome);
     }
 
+    [Theory]
+    [InlineData(GuaTraceCaptureMode.Recent)]
+    [InlineData(GuaTraceCaptureMode.Streaming)]
+    public async Task Published_Gua_report_preserves_received_intermediate_changes_and_gaps_after_rotation(GuaTraceCaptureMode mode)
+    {
+        var store = Store();
+        await using var capture = new GuaRunArtifacts(store, Metadata, Limits, Options(mode), Redactor);
+        for (var i = 0; i < 101; i++)
+        {
+            var earlier = capture.Trace.BeginStep(GuaTraceStepKind.Mark, "past-" + i);
+            Assert.NotEmpty(earlier);
+            capture.Trace.EndStep(earlier, GuaTraceOutcome.Passed);
+        }
+        var step = capture.Trace.BeginStep(GuaTraceStepKind.Mark, "state changes");
+        using var first = GuaValue.String("First");
+        using var second = GuaValue.String("Second");
+        using var last = GuaValue.String("Final");
+        Assert.True(capture.Trace.Change(step, "phase", "changed", new("source", "1", Revision: "2"), first, second, "continuous"));
+        Assert.True(capture.Trace.Change(step, "phase", "changed", new("source", "1", Revision: "3"), second, last, "continuous"));
+        var missing = capture.Observe("cursor-loss", ObservationBoundary.After, step, "gua", "resubscribe", "unavailable",
+            new("source", "1", Revision: "8"), continuity: "gap");
+        Assert.NotEmpty(missing);
+        capture.Trace.EndStep(step, GuaTraceOutcome.Failed);
+        var primary = Primary(false);
+        await Confirm(capture, primary);
+        var saved = await capture.CompleteAsync(Outcome(primary), DateTimeOffset.UtcNow);
+        var trace = saved.Receipts[0];
+        Assert.Equal(ArtifactState.Saved, trace.State);
+        var read = GuaTraceReader.Read(capture.Trace.ArtifactPath);
+        Assert.True(read.Manifest.Finalized);
+        Assert.True(read.Manifest.Quality.EvictedSteps > 0);
+        var begins = read.Events.Where(e => e.Type == "step.begin").ToArray();
+        Assert.Equal(mode == GuaTraceCaptureMode.Recent ? 100 : 104, begins.Length);
+        Assert.Equal(mode == GuaTraceCaptureMode.Streaming, begins.Any(e => e.Data.GetProperty("label").GetString() == "past-0"));
+        var changes = read.Events.Where(e => e.Type == "observation.change").ToArray();
+        Assert.Equal(2, changes.Length);
+        Assert.Equal("Second", changes[0].Data.GetProperty("after").GetProperty("value").GetString());
+        Assert.Equal("Second", changes[1].Data.GetProperty("before").GetProperty("value").GetString());
+        var gap = Assert.Single(read.Events, e => e.Type == "observation");
+        Assert.Equal(missing, gap.Data.GetProperty("observationId").GetString());
+        Assert.Equal("gap", gap.Data.GetProperty("continuity").GetString());
+        Assert.Equal("unavailable", gap.Data.GetProperty("availability").GetString());
+        var report = File.ReadAllBytes(Path.Combine(store.DirectoryPath, trace.FileName!));
+        Assert.Equal(trace.Sha256, Convert.ToHexStringLower(SHA256.HashData(report)));
+        Assert.Contains("Second", Encoding.UTF8.GetString(report));
+        Assert.Contains(missing, Encoding.UTF8.GetString(report));
+    }
+
+    [Theory]
+    [InlineData(GuaTraceCaptureMode.Recent)]
+    [InlineData(GuaTraceCaptureMode.Streaming)]
+    public async Task Disposing_before_primary_keeps_interrupted_Gua_evidence_isolated_and_no_result(GuaTraceCaptureMode mode)
+    {
+        var store = Store();
+        string staging;
+        await using (var capture = new GuaRunArtifacts(store, Metadata, Limits, Options(mode, GuaTraceSavePolicy.OnFailure), Redactor))
+        {
+            var step = capture.Trace.BeginStep(GuaTraceStepKind.Mark, "last observation");
+            Assert.NotEmpty(capture.Observe("last", ObservationBoundary.Before, step, "ui", "before", "available",
+                new("source", "1"), JsonSerializer.SerializeToElement(new { displayed = "Passed" })));
+            staging = capture.Trace.ArtifactPath;
+        }
+        Assert.Equal("interrupted", GuaTraceReader.Read(staging).Manifest.PrimaryOutcome);
+        Assert.Equal(ResultReadState.Missing, (await RunArtifactReader.ReadResultAsync(store.DirectoryPath, Limits)).State);
+        Assert.False(Directory.Exists(Path.Combine(store.DirectoryPath, "trace")));
+    }
+
     [Fact]
     public async Task Gua_retained_uncertainty_on_success_is_not_claimed_as_omitted()
     {

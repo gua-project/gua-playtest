@@ -335,7 +335,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         }
         int index = 0;
         var projected = ScenarioCheckpoints.Count == 0 ? null : new Dictionary<(int, string), ConditionLeafObservation>();
-        ConditionObservationUnit Unit(PreparedCondition? condition)
+        ConditionObservationUnit Unit(PreparedCondition? condition, bool primaryCandidate = false)
         {
             if (condition is null) return new([]);
             int firstSlot = index;
@@ -359,13 +359,14 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
                 projected?.Add((slot, leaf.DefinitionJson), sample);
                 leaves.Add(new(leaf.ConditionPath, sample));
             }
+            if (!primaryCandidate) return new(leaves);
             return new(leaves)
             {
                 TraceObservationIds = Array.AsReadOnly(slots.Skip(firstSlot).Take(index - firstSlot)
                     .Select(slot => traceIds[slot]).OfType<string>().Distinct(StringComparer.Ordinal).ToArray())
             };
         }
-        var s = Unit(success); var f = Unit(failure); var initial = Unit(setup);
+        var s = Unit(success, true); var f = Unit(failure, true); var initial = Unit(setup);
         if (setup is not null)
         {
             var evaluated = setup.Start(clock, capturedAt).EvaluateAt(initial, capturedAt);

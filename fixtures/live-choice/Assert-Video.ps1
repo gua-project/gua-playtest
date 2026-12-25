@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [ValidateSet('Passed','Aborted','Failed','TimedOut')][string]$Expected = 'Passed',
     [switch]$LongEnding,
+    [switch]$InterruptVideo,
     [string]$FFmpeg = 'ffmpeg',
     [string]$FFprobe = 'ffprobe'
 )
@@ -62,15 +63,44 @@ if ($LASTEXITCODE -or $hashes.Count -ne $media.frames -or $deltas.Count -lt 2) {
 $facts = Get-Content -LiteralPath "$root/save/game.jsonl" | ForEach-Object { $_ | ConvertFrom-Json }
 $clicks = @($facts | Where-Object kind -CEQ 'click')
 $actions = @($index.actions | Where-Object { $_.entry.kind -ceq 'action' })
+if ($InterruptVideo) {
+    if ($d.video.state -cne 'Partial' -or $media.trailingGapUs -le 375000 -or
+        $media.durationUs -ne $index.frames[-1].mediaUs + 1000 -or
+        @($facts | Where-Object kind -CEQ 'capture-disabled').Count -ne 1 -or
+        $clicks.Count -ne 3 -or $actions[-1].entry.runUs -le $media.lastRunUs -or
+        'count-2' -cnotin $d.checkpoints.id -or ($d.checkpoints | Where-Object id -CEQ 'count-2').status -cne 'Reached' -or
+        'count-2.1' -cin @($index.checkpoints | ForEach-Object { $_.syncKey })) {
+        throw 'Expected a missing tail with continuing gameplay and no invented synchronization.'
+    }
+}
+if ($d.driver -ceq 'single-ui-click') {
+    # This driver never has a Planner projection. Instead it saves the native
+    # Gua input Recording independently from the screen recording.
+    $receipt = $completion.artifacts[1]
+    $inputFile = Join-Path $dir 'recording/recording.json'
+    $inputRecord = Get-Content -LiteralPath $inputFile -Raw | ConvertFrom-Json
+    if ($receipt.kind -cne 'Recording' -or $receipt.state -cne 'Saved' -or $receipt.fileName -cne 'recording/recording.json' -or
+        $receipt.sha256 -ine (Get-FileHash -Algorithm SHA256 -LiteralPath $inputFile).Hash -or
+        $actions.Count -ne 1 -or $inputRecord.steps.Count -ne 1 -or $inputRecord.steps[0].action -cne 'click' -or
+        $inputRecord.steps[0].target.id -cne $clicks[0].id -or $index.states.Count -ne 0) {
+        throw 'Wrong operation Recording or unexpected state projection.'
+    }
+} elseif (!$index.states.Count) { throw 'Missing public Planner state history.' }
 if ($actions.Count -ne $clicks.Count -or $actions.Count -lt 1 -or $actions.Count -ne $primary.dispatches.Count -or
     $index.actions[-1].entry.id -cne 'stop' -or $index.actions[-1].entry.runUs -ne $media.stoppedRunUs -or
-    @($facts | Where-Object kind -CEQ 'manual').Count -or !$index.states.Count) { throw 'Incomplete action or public state history.' }
+    @($facts | Where-Object kind -CEQ 'manual').Count) { throw 'Incomplete action history.' }
 for ($i=0; $i -lt $actions.Count; $i++) {
     $item = $actions[$i]
     $dispatch = $primary.dispatches[$i]
     if ($dispatch.targetId -cne $clicks[$i].id -or $dispatch.number -ne ($i+1) -or
-        $item.entry.id -cne "action-$($i+1)" -or $item.entry.name -cne "click.$($clicks[$i].id)" -or
-        $null -eq $item.frame -or $index.frames[$item.frame].runUs + $item.offsetUs -ne $item.entry.runUs -or
+        $item.entry.id -cne "action-$($i+1)" -or $item.entry.name -cne "click.$($clicks[$i].id)") {
+        throw "Wrong action $($i+1)."
+    }
+    if ($InterruptVideo -and $item.entry.runUs -gt $media.lastRunUs) {
+        if ($null -ne $item.frame -or $null -ne $item.offsetUs) { throw 'Estimated missing frame.' }
+        continue
+    }
+    if ($null -eq $item.frame -or $index.frames[$item.frame].runUs + $item.offsetUs -ne $item.entry.runUs -or
         $item.offsetUs -lt 0 -or ($item.offsetUs -gt 0 -and ($index.frames[$item.frame+1].gapBefore -or
             $item.entry.runUs -ge $index.frames[$item.frame+1].runUs))) { throw "No measured mapping for action $($i+1)." }
 }
@@ -98,6 +128,7 @@ if ($LongEnding) {
     durationUs = $media.durationUs
     decoded = $hashes.Count
     gaps = $media.gapCount
+    trailingGapUs = $media.trailingGapUs
     deltas = $deltas.Count
     clicks = $clicks.Count
     frames = @($actions.frame)

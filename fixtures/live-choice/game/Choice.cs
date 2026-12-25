@@ -19,6 +19,7 @@ public partial class Choice : Node
     private StreamWriter? facts;
     private bool dispatched;
     private bool longEnding;
+    private bool interruptVideo;
     private ulong? finaleStart;
     private readonly ColorRect progress = new() { Position = new(48, 400), Color = new(1, .82f, .38f) };
     private int Star => correct < 2 ? first : 1 - first;
@@ -27,6 +28,8 @@ public partial class Choice : Node
     {
         string Env(string name) => System.Environment.GetEnvironmentVariable(name) ?? throw new InvalidOperationException(name);
         var arguments = OS.GetCmdlineUserArgs();
+        interruptVideo = arguments is [.., "interrupt-video"];
+        if (interruptVideo) arguments = arguments[..^1];
         longEnding = arguments is [.., "long-ending"];
         first = (longEnding ? arguments[..^1] : arguments) switch
         {
@@ -139,6 +142,14 @@ public partial class Choice : Node
                 var frameSequence = tree.RootElement.GetProperty("frameSequence").GetUInt64();
                 Log(new { kind = "frame", frameSequence, correct, tick = Engine.GetProcessFrames(),
                     sha256 = Convert.ToHexString(SHA256.HashData(pixels)) });
+                if (interruptVideo && correct > 0)
+                {
+                    // Lose access to the Player viewport only. Input, ordinary
+                    // observations and Checkpoints must remain operational.
+                    interruptVideo = false;
+                    host.SetPlayerScreenshotEnabled(false);
+                    Log(new { kind = "capture-disabled", correct });
+                }
             }
         }
     }
