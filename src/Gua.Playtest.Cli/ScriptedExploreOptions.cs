@@ -92,10 +92,10 @@ internal sealed class ScriptedExploreOptions
             GameInputSequence.ValidTarget(id, true));
 
         var reads = new List<JsonObject>();
-        foreach (var read in Targets.SelectMany(ScriptedUiExplore.PublicReads).Concat(policy.PublicReads ?? []))
+        foreach (var read in Targets.SelectMany(PlayerUiExplore.PublicReads).Concat(policy.PublicReads ?? []))
         {
             if (read is null || !environment.Permissions.Reads.Any(item => JsonNode.DeepEquals(item, read)) ||
-                !ScriptedUiExplore.PublicUiReadAllowed(read)) throw new InvalidDataException(Refusal);
+                !PlayerUiExplore.PublicUiReadAllowed(read)) throw new InvalidDataException(Refusal);
             if (!reads.Any(item => JsonNode.DeepEquals(item, read))) reads.Add(read);
             if (reads.Count > Math.Min(limits.MaxObservationNodes, 1000)) throw new InvalidDataException(Refusal);
         }

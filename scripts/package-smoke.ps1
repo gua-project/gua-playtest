@@ -293,6 +293,9 @@ function Assert-OfflineCommands([string]$Command, [string]$Label) {
     $replayMissing = if ($IsWindows) { 'RuntimeArgumentsRequired' } else { 'WindowsRuntimeRequired' }
     Assert-Cli $Command @('replay-run') 2 $replayMissing
     Assert-Cli $Command @('scripted-explore-run') 2 $replayMissing
+    Assert-Cli $Command @('explore-run', '--provider', 'scripted') 2 $replayMissing
+    Assert-Cli $Command @('explore-run', '--provider', 'gpt-live-1.2') 2 'LiveConsentRequired'
+    Assert-Cli $Command @('explore-run', '--provider', 'codex') 2 'CodexRuntimeUnavailable'
     Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'scenario.json')) 0 'Valid'
     Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'treasure.yaml')) 0 'Valid'
     $duplicate = Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'duplicate-checkpoint.json')) 2 'DuplicateCheckpointId' -PassThru

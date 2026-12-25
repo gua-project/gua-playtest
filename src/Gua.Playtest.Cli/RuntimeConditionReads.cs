@@ -95,7 +95,7 @@ internal static class RuntimeConditionReads
             }
         }
         var allReads = reads.Concat(checkpointReads);
-        if (scripted && (environment.Profile != "Player" || !allReads.All(ScriptedUiExplore.PublicUiReadAllowed)))
+        if (scripted && (environment.Profile != "Player" || !allReads.All(PlayerUiExplore.PublicUiReadAllowed)))
             throw new InvalidDataException("ScriptedExplorePublicUiRequired");
         return !sequence || allReads.All(UiPoint);
     }

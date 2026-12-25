@@ -225,6 +225,9 @@ public sealed partial class RunTests
         }
         var run = new RunSession(Limits(), clock, clock, failure: certified ? Condition() : null,
             scenarioProgress: progress);
+        using var timing = new ExecutorTimingCapture(run);
+        Exception? bodyFailure = null;
+        Task? cancelling = null;
         RunSnapshot? saved = null;
         using var caller = new CancellationTokenSource(); using var resume = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -245,11 +248,17 @@ public sealed partial class RunTests
             }, Execute, caller.Token, (snapshot, _) => { saved = snapshot; return ValueTask.FromResult(true); }).AsTask()
             : RunExecutor.ExecuteAsync(run, clock, cleanup, (_, token) =>
                 { Register(token); return ValueTask.FromResult(false); }, Execute, caller.Token).AsTask();
+        string Diagnostic() => $"state={run.State}; entered={entered.Task.Status}; ended={ended.Task.Status}; cancel={cancelling?.Status}; releases={Volatile.Read(ref releases)}; timing={timing.FailureSnapshot()}";
+        // The fixture can observe completion late. Check the Runner's own budgets and timeout evidence.
+        Assert.Equal(TimeSpan.FromSeconds(1), run.Limits.PreparationTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(1), run.Limits.CleanupTimeout);
+        RunOutcome outcome;
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
-            var cancelling = RunBlockingFixture(caller.Cancel);
-            var outcome = await executing.WaitAsync(TimeSpan.FromSeconds(1));
+            await AwaitFixturePhaseAsync(entered.Task, "cancellation-callback-entered", Diagnostic);
+            cancelling = RunBlockingFixture(caller.Cancel);
+            outcome = await AwaitFixturePhaseAsync(executing, "executor-finalized", Diagnostic);
+            Assert.DoesNotContain(outcome.PostProcessing, issue => issue.Reason == PostProcessingReason.CleanupTimeout);
             Assert.Equal(invalidCheckpoint ? RunReason.ObservationContractViolation :
                 certified ? RunReason.FailureCondition : RunReason.ExecutionError, outcome.Primary.Cause.Reason);
             if (certified)
@@ -263,10 +272,16 @@ public sealed partial class RunTests
             Assert.Equal(RunPhase.Preparation, outcome.Primary.Cause.Phase);
             Assert.Contains(outcome.Events, item => item.Reason == RunReason.Cancelled);
             Assert.Equal(1, releases); Assert.False(executed); Assert.False(ended.Task.IsCompleted);
-            resume.Set(); await ended.Task.WaitAsync(TimeSpan.FromSeconds(1)); await cancelling.WaitAsync(TimeSpan.FromSeconds(1));
-            Assert.Same(outcome.Primary, run.Primary); Assert.Equal(outcome.Events, run.Events);
         }
-        finally { resume.Set(); await ended.Task.WaitAsync(TimeSpan.FromSeconds(1)); }
+        catch (Exception error) { bodyFailure = error; throw; }
+        finally
+        {
+            resume.Set();
+            await JoinFixtureWithoutMaskingAsync(() => AwaitFixturePhaseAsync(
+                Task.WhenAll(ended.Task, cancelling ?? Task.CompletedTask), "cancellation-joined", Diagnostic),
+                bodyFailure, raceOutput.WriteLine);
+        }
+        Assert.Same(outcome.Primary, run.Primary); Assert.Equal(outcome.Events, run.Events);
     }
 
     [Theory] [InlineData(0)] [InlineData(1)] [InlineData(2)]

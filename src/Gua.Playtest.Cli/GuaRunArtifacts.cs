@@ -20,7 +20,7 @@ internal sealed class RunDispatchProgress
 {
     internal GuardedDispatchProgress<GuardedUiReceipt> Setup { get; } = new();
     internal GuardedDispatchProgress<GuardedUiReceipt> Click { get; } = new();
-    internal ScriptedUiExplore.ProposalReference? ClickProposal { get; set; }
+    internal PlayerUiExplore.ProposalReference? ClickProposal { get; set; }
     internal GuardedDispatchProgress<GuardedInputReceipt> Input { get; } = new();
 }
 

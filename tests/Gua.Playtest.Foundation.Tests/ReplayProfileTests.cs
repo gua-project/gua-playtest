@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Text.Json;
 using Gua.Playtest.Cli;
 using Gua.Testing;
@@ -45,8 +46,7 @@ public sealed class ReplayProfileTests
             {
                 Assert.False(child.HasExited, "Native profile probe exited before connection");
                 using var context = new GuaWebSocketContext($"ws://127.0.0.1:{port}", TimeSpan.FromSeconds(1));
-                using var snapshot = JsonDocument.Parse(context.GetObserveSnapshotJson());
-                return snapshot.RootElement.GetProperty("document").GetProperty("profile").GetString();
+                return context.GetObserveSnapshotJson();
             }, deadline.Token);
             await check(actual, $"ws://127.0.0.1:{port}", pid);
         }
@@ -59,22 +59,25 @@ public sealed class ReplayProfileTests
         }
     }
 
-    private static async Task<string> WaitForProfileAsync(Func<string?> read, CancellationToken deadline)
+    private static async Task<string> WaitForProfileAsync(Func<string> read, CancellationToken deadline)
     {
         while (true)
         {
             deadline.ThrowIfCancellationRequested();
-            try
+            // The context owns a one-second request timeout. During startup even ConnectAsync
+            // can report it as cancellation. Only retry this read, never the test or an action.
+            string json;
+            try { json = read(); }
+            catch (Exception error) when (error is OperationCanceledException or TimeoutException
+                or WebSocketException or HttpRequestException or SocketException or IOException)
             {
-                var profile = read();
-                deadline.ThrowIfCancellationRequested();
-                if (profile is not null) return profile;
+                await Task.Delay(10, deadline);
+                continue;
             }
-            // A cancelled one-second SDK probe can precede host readiness. Only
-            // probe the profile again within the original child startup window.
-            catch (TaskCanceledException) when (!deadline.IsCancellationRequested) { }
-            catch (Exception error) when (error is not (Xunit.Sdk.XunitException or OperationCanceledException)) { }
-            await Task.Delay(10, deadline);
+            deadline.ThrowIfCancellationRequested();
+            using var snapshot = JsonDocument.Parse(json);
+            return snapshot.RootElement.GetProperty("document").GetProperty("profile").GetString()
+                ?? throw new JsonException("Native profile was null.");
         }
     }
 
@@ -82,27 +85,39 @@ public sealed class ReplayProfileTests
     public async Task Readiness_can_outlive_an_individual_connection_timeout()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var calls = 0;
-        var profile = await WaitForProfileAsync(() =>
-            ++calls == 1 ? throw new TaskCanceledException() : "player", deadline.Token);
-        Assert.Equal("player", profile);
-        Assert.Equal(2, calls);
+        var attempts = 0;
+        var profile = await WaitForProfileAsync(() => ++attempts == 1
+            ? throw new TaskCanceledException()
+            : """{"document":{"profile":"debug"}}""", deadline.Token);
+        Assert.Equal(2, attempts);
+        Assert.Equal("debug", profile);
+    }
+
+    [Fact]
+    public async Task A_malformed_probe_profile_is_not_retried()
+    {
+        var attempts = 0;
+        await Assert.ThrowsAsync<JsonException>(() => WaitForProfileAsync(() => ++attempts == 1
+            ? """{"document":{"profile":null}}"""
+            : """{"document":{"profile":"player"}}""", CancellationToken.None));
+        Assert.Equal(1, attempts);
     }
 
     [Theory]
-    [InlineData(true)]
     [InlineData(false)]
-    public async Task Expired_readiness_never_adopts_a_late_profile_or_restarts(bool lateReply)
+    [InlineData(true)]
+    public async Task Expired_readiness_never_adopts_a_late_profile_or_restarts(bool returnsSnapshot)
     {
         using var deadline = new CancellationTokenSource();
-        var calls = 0;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WaitForProfileAsync(() =>
+        var attempts = 0;
+        var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WaitForProfileAsync(() =>
         {
-            calls++;
+            attempts++;
             deadline.Cancel();
-            return lateReply ? "player" : throw new TaskCanceledException();
+            return returnsSnapshot ? """{"document":{"profile":"player"}}""" : throw new TaskCanceledException();
         }, deadline.Token));
-        Assert.Equal(1, calls);
+        Assert.Equal(deadline.Token, error.CancellationToken);
+        Assert.Equal(1, attempts);
     }
 
     [Fact]

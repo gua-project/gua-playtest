@@ -5,6 +5,7 @@
     <Project Path="src/Gua.Playtest.Core/Gua.Playtest.Core.csproj" />
     <Project Path="src/Gua.Playtest.GuaIntegration/Gua.Playtest.GuaIntegration.csproj" />
     <Project Path="src/Gua.Playtest.Planners.Codex/Gua.Playtest.Planners.Codex.csproj" />
+    <Project Path="src/Gua.Playtest.Planners.Live/Gua.Playtest.Planners.Live.csproj" />
     <Project Path="src/Gua.Playtest.Runner/Gua.Playtest.Runner.csproj" />
   </Folder>
   <Folder Name="/tests/">

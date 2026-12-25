@@ -295,7 +295,7 @@ public sealed partial class GuaRunArtifactsTests
         if (setup) capture.RecordSetup(reply);
         else
         {
-            var evidence = new ScriptedUiExplore.ClickEvidence(receipt => playing = receipt);
+            var evidence = new PlayerUiExplore.ClickEvidence(receipt => playing = receipt);
             evidence.Receive(reply);
             if (accepted) evidence.Confirm();
         }

@@ -25,5 +25,6 @@
     <ProjectReference Include="../Gua.Playtest.Runner/Gua.Playtest.Runner.csproj" />
     <ProjectReference Include="../Gua.Playtest.GuaIntegration/Gua.Playtest.GuaIntegration.csproj" />
     <ProjectReference Include="../Gua.Playtest.Planners.Codex/Gua.Playtest.Planners.Codex.csproj" />
+    <ProjectReference Include="../Gua.Playtest.Planners.Live/Gua.Playtest.Planners.Live.csproj" />
   </ItemGroup>
 </Project>

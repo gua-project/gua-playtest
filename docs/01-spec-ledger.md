@@ -904,7 +904,7 @@ plan createは候補のみ。allow-candidateは候補試験を許すだけ。pla
 
 ### PACK-001 C#単一実装
 
-C#/.NET 10 で Core / Analysis / Runner / GuaIntegration / Planners.Codex / Cli を構成し、ゲーム外で実行する。TypeScript版RunnerとC#版Runnerの二系統は作らない。
+C#/.NET 10 で Core / Analysis / Runner / GuaIntegration / Planners.Codex / Planners.Live / Cli を構成し、ゲーム外で実行する。TypeScript版RunnerとC#版Runnerの二系統は作らない。
 
 **主担当案:** `P-02`　**協力:** `P-16`
 

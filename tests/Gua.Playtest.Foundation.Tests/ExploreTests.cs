@@ -94,7 +94,7 @@ public sealed class ExploreTests
                 ["expected"] = new JsonObject { ["type"] = "bool", ["value"] = true }
             }
         }, new(100, 1024));
-        var wait = new ScriptedUiExplore.PublicWait(condition, condition.Start(s.Clock));
+        var wait = new PlayerUiExplore.PublicWait(condition, condition.Start(s.Clock));
         s.Clock.At(publicMs);
         var projection = s.Feed.Frame().Public;
         projection.Observation["reads"] = new JsonArray(new JsonObject
@@ -102,7 +102,7 @@ public sealed class ExploreTests
             ["read"] = Read("bool"), ["status"] = "available",
             ["value"] = new JsonObject { ["type"] = "bool", ["value"] = true }
         });
-        var sample = new ScriptedUiExplore.PublicSample(projection, s.Clock.Elapsed);
+        var sample = new PlayerUiExplore.PublicSample(projection, s.Clock.Elapsed);
         s.Clock.At(privateMs);
         var judgement = s.Feed.Frame();
         var frame = sample.Combine(judgement.Run, judgement.Progress, wait);

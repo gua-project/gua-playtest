@@ -13,7 +13,7 @@ using Gua.Playtest.Runner.Planning;
 
 namespace Gua.Playtest.Cli;
 
-internal sealed partial class ScriptedUiExplore
+internal sealed partial class PlayerUiExplore
 {
     internal IReadOnlyList<PlannerDecisionReference> Feedback => plannerGate?.Feedback ?? [];
     internal long OmittedFeedback => plannerGate?.OmittedFeedback ?? 0;

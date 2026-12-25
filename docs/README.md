@@ -17,6 +17,7 @@
 | ゲーム開始前にセーブやチェックポイントをロードしたい | [開始条件とロードの承認](preparation.md#fixture-load) |
 | 操作の再判断・待機・停滞からの回復を台本で試したい | [explore --planner-script](planner-exploration.md) |
 | Player の公開 UI を1回操作して Recording を残したい | [scripted-explore-run](scripted-explore-runtime.md) |
+| 公開可能なゲーム画面を GPT-Live-1.2 と共有して選択肢を操作したい | [Live Planner の実行手順と検証結果](live-planner.md) |
 | 初期条件と検証点を含む UI 操作列を再生したい | [replay / replay-run](replay-runtime.md) |
 | Player の Recording を候補・試行・明示採用・別 Run での再生に使いたい | [Player Recording からの再生手順](scripted-explore-replay.md) |
 | Replay と Plan 採用で何を検証したか調べたい | [要件別の試験と証拠の範囲](replay-plan-evidence.md) |

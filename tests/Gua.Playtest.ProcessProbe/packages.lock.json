@@ -117,6 +117,7 @@
           "Gua.Playtest.Analysis": "[0.1.0-dev, )",
           "Gua.Playtest.GuaIntegration": "[0.1.0-dev, )",
           "Gua.Playtest.Planners.Codex": "[0.1.0-dev, )",
+          "Gua.Playtest.Planners.Live": "[0.1.0-dev, )",
           "Gua.Playtest.Runner": "[0.1.0-dev, )"
         }
       },
@@ -138,6 +139,12 @@
         }
       },
       "gua.playtest.planners.codex": {
+        "type": "Project",
+        "dependencies": {
+          "Gua.Playtest.Core": "[0.1.0-dev, )"
+        }
+      },
+      "gua.playtest.planners.live": {
         "type": "Project",
         "dependencies": {
           "Gua.Playtest.Core": "[0.1.0-dev, )"

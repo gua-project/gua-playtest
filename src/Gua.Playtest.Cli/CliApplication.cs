@@ -116,6 +116,7 @@ public static class CliApplication
             help += "\ngua-playtest fixed-click-run (Windows Player launch options) --target-id <id> ... (ordered guarded clicks; see docs/guild-herb.md)";
             help += "\ngua-playtest scripted-explore-run (explicit Windows launch options) --target-id <ui-id> (Player-only scripted Planner/Explore; see docs/scripted-explore-runtime.md)";
             help += "\ngua-playtest explore --planner-script <json> [--explore-policy <json>] [--target-id <id>] [--allow-button <id>] [--allow-key <key>] (explicit Windows launch options, see docs/planner-exploration.md)";
+            help += "\ngua-playtest explore-run --provider scripted|gpt-live-1.2 (explicit Windows launch options) --target-id <ui-id> (Live requires --share-video player --live-key-source stdin; see docs/live-planner.md)";
             help += "\ngua-playtest plan create --managed-root <private-root> --allow-root <root> --scenario <file> (--from-run <directory> | --recording <file>) --timing <conditionSynchronized|recorded>";
             help += "\ngua-playtest plan accept --managed-root <private-root> --plan <managed-plan.json> --trial <id> --approve --approve-expectations";
             help += "\ngua-playtest replay-run --managed-root <private-root> --plan <managed-plan.json> --environment <file> (conditionSynchronized UI, explicit runtime, --allow-candidate before adoption, also replay with runtime options, see docs/replay-runtime.md)";
@@ -165,6 +166,8 @@ public static class CliApplication
         if (args.FirstOrDefault() == "scripted-explore-run" ||
             args.FirstOrDefault() == "explore" && args.Where((_, i) => i % 2 == 1).Contains(ScriptedExploreOptions.ScriptOption, StringComparer.Ordinal))
             return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, scriptedExplore: true, admission: admission, includeTimingDiagnostics: includeTimingDiagnostics, attemptRunId: attemptRunId);
+        if (args.FirstOrDefault() == "explore-run" && admission is null && attemptRunId is null)
+            return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, scriptedExplore: true);
         if (args.FirstOrDefault() == "replay-run")
             return await ReplayRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, admission, includeTimingDiagnostics, attemptRunId: attemptRunId);
         if (args.FirstOrDefault() is "plan" or "report" or "explore" or "replay")

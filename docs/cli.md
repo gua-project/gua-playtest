@@ -27,6 +27,7 @@
 | [`input-run`](gua-bridge.md#input-run) | ゲームが公開したボタンまたは物理キーを順に押す | Scenario と Environment の許可を照合し、ホストの応答と Goal を別々に記録します。 |
 | [`fixed-click-run`](guild-herb.md) | Windows で Player の UI を指定順にクリック | 薬草依頼サンプルはゲームの依頼状態と所持金を照合します。 |
 | [`scripted-explore-run`](scripted-explore-runtime.md) | Windows で Player に接続し、台本型 Planner で明示した UI を最大１回クリック | 外部モデルや任意のスクリプトを使いません。開始時に Goal が成立していれば、提案もクリックも行いません。 |
+| [`explore-run`](live-planner.md) | Windows の Player で `--provider scripted` または `--provider gpt-live-1.2` を指定 | Live のみ有料で、`--share-video player --live-key-source stdin` が必要です。`--target-id` ごとに許可された UI のクリックのみを扱います。 |
 | [`replay-run` / 接続先を指定した `replay`](replay-runtime.md) | 管理された Plan の UI 操作列を再生 | `conditionSynchronized` に対応します。採用前の候補を試すには `--allow-candidate` が必要です。 |
 
 ## 引数

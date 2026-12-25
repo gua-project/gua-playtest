@@ -40,12 +40,12 @@ public sealed partial class FixtureIntegrationTests
         Assert.Equal(3, decisions.Count);
         // Exercise the published observe, wait and click proposals with two
         // unsent refusals, recovery and a suffix which must never be consumed.
-        var invalid = ScriptedUiExplore.ClickDecision("purchase");
+        var invalid = PlayerUiExplore.ClickDecision("purchase");
         invalid["action"]!["confirmed"] = true;
         decisions.Insert(0, invalid);
         decisions.Insert(1, new JsonObject { ["kind"] = "wait", ["condition"] = success.DeepClone(), ["timeoutMilliseconds"] = 3000 });
         decisions.Insert(4, new JsonObject { ["kind"] = "finish", ["report"] = "stuck" });
-        decisions.Add(ScriptedUiExplore.ClickDecision("purchase"));
+        decisions.Add(PlayerUiExplore.ClickDecision("purchase"));
         foreach (var id in new[] { "shop-normal", "shop-response-lost", "shop-rejected" })
         {
             var run = new FixtureCase(suite, id, "planner-" + id);
@@ -207,7 +207,7 @@ public sealed partial class FixtureIntegrationTests
             limits[name] = pinned[name]!.GetValue<int>();
         environment["permissions"]!["actionIds"] = new JsonArray("click");
         var check = JsonNode.Parse(File.ReadAllBytes(scenario))!["goal"]!["success"]!["read"]!.DeepClone();
-        environment["permissions"]!["reads"] = new JsonArray([check, .. ScriptedUiExplore.PublicReads("purchase")]);
+        environment["permissions"]!["reads"] = new JsonArray([check, .. PlayerUiExplore.PublicReads("purchase")]);
         if (run.Id == "load-shop") environment["fixture"] = new JsonObject { ["fixtureId"] = "shop-checkpoint" };
         environment["trace"]!["savePolicy"] = "always";
         environment["trace"]!["captureMode"] = "streaming";

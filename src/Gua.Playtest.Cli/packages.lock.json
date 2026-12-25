@@ -134,6 +134,12 @@
           "Gua.Playtest.Core": "[0.1.0-dev, )"
         }
       },
+      "gua.playtest.planners.live": {
+        "type": "Project",
+        "dependencies": {
+          "Gua.Playtest.Core": "[0.1.0-dev, )"
+        }
+      },
       "gua.playtest.runner": {
         "type": "Project",
         "dependencies": {
