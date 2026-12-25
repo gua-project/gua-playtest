@@ -96,10 +96,16 @@ public sealed class SingleUiRuntimeTests
         environment["permissions"]!["actionIds"] = mode == "forbidden" ? new JsonArray("reset") : new JsonArray("click");
         environment["profile"] = "Debug"; environment["trace"]!["savePolicy"] = "always";
         environment["limits"]!["prepareTimeoutMilliseconds"] = 5000;
-        // The SDK also uses this timeout for the initial WebSocket snapshot.
-        // The private completion case needs to reach the click to test redaction.
-        // Keep the two-second Running ceiling and all deadline cases unchanged.
-        environment["limits"]!["waitTimeoutMilliseconds"] = mode == "ui-click-host-private-event" ? 5000 : 1000;
+        environment["limits"]!["waitTimeoutMilliseconds"] = 1000;
+        if (mode == "ui-click-host-private-event")
+        {
+            // The SDK snapshot and the guarded receipt use different limits.
+            // Give this redaction case the existing two-second Running window.
+            // Private_click_needs_a_timely_completion_even_after_goal checks
+            // both sides of the original one-second result deadline.
+            environment["limits"]!["waitTimeoutMilliseconds"] = 5000;
+            environment["limits"]!["maxSegmentMilliseconds"] = 2000;
+        }
         environment["limits"]!["cleanupTimeoutMilliseconds"] = 3000;
         using var port = new TcpListener(IPAddress.Loopback, 0); port.Start(); int number = ((IPEndPoint)port.LocalEndpoint).Port; port.Stop();
         environment["connection"] = new JsonObject { ["endpoint"] = $"ws://127.0.0.1:{number}" };
@@ -150,6 +156,8 @@ public sealed class SingleUiRuntimeTests
             Assert.Equal("Passed",result.RootElement.GetProperty("status").GetString());
             Assert.Equal("GoalSatisfied",result.RootElement.GetProperty("code").GetString());
             Assert.True(details.GetProperty("click").GetProperty("succeeded").GetBoolean());
+            Assert.Equal("HostCompleted", details.GetProperty("click").GetProperty("stage").GetString());
+            Assert.Equal("Succeeded", details.GetProperty("click").GetProperty("status").GetString());
             Assert.DoesNotContain("private-completion-marker",output.ToString());
             foreach(var file in Directory.GetFiles(details.GetProperty("artifactDirectory").GetString()!,"*",SearchOption.AllDirectories))
                 Assert.DoesNotContain("private-completion-marker",await File.ReadAllTextAsync(file));

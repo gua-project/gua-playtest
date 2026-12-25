@@ -54,12 +54,13 @@ public static class RunExecutor
     internal static ValueTask<RunOutcome> ExecuteWithTimeAsync(RunSession run, IClock realClock,
         OwnedCleanup cleanup, Func<RunSession, OwnedCleanup, CancellationToken, ValueTask<RunStartBoundary>> prepare,
         Func<RunSession, CancellationToken, ValueTask<bool>> execute, CancellationToken cancellationToken,
-        Action<RunSession>? registerInitialObservation, IExecutorTime time)
+        Action<RunSession>? registerInitialObservation, IExecutorTime time,
+        Func<RunSnapshot, CancellationToken, ValueTask<bool>>? confirmPrimary = null)
     {
         ArgumentNullException.ThrowIfNull(time);
         return ExecuteCoreAsync(run, realClock, cleanup, token => prepare(run, cleanup, token),
             boundary => new PreparedRun(true, boundary ?? throw new InvalidOperationException("RunningBoundaryCertificateRequired")),
-            execute, cancellationToken, null, registerInitialObservation, time);
+            execute, cancellationToken, confirmPrimary, registerInitialObservation, time);
     }
 
     private static async ValueTask<RunOutcome> ExecuteCoreAsync<T>(RunSession run, IClock realClock,

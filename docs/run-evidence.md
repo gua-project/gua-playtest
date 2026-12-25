@@ -4,7 +4,7 @@
 
 ## 実行環境と再現方法
 
-2026-12-25、Windows x64 (10.0.26300)、.NET SDK 10.0.401、Node 26.15.0、Gua.Testing / Gua.Testing.Recording 1.4.1。基点は `c041cfa`。実 AI は `606f0b2`、後述の修正後の実行コードは `b0ae500`、画面中断用サンプル修正と QA 読み取りは `da0a6df`。最終 HEAD の CI と独立監査の対象は PR に記載します。ログは非公開の作業ツリーの `artifacts/verification/`、各 Run は `artifacts/<試験名>/` に保存しています。秘密やローカルパスを含み得る入力、Trace、録画は配布物に含めません。
+2026-12-25、Windows x64 (10.0.26300)、.NET SDK 10.0.401、Node 26.15.0、Gua.Testing / Gua.Testing.Recording 1.4.1。基点は `c041cfa`。実 AI は `606f0b2` と `e125d51`、最初の修正後の実行コードは `b0ae500`、画面中断用サンプル修正と QA 読み取りは `da0a6df`。最終 HEAD の CI と独立監査の対象は PR に記載します。ログは非公開の作業ツリーの `artifacts/verification/`、各 Run は `artifacts/<試験名>/` に保存しています。秘密やローカルパスを含み得る入力、Trace、録画は配布物に含めません。
 
 ```powershell
 ./scripts/check-boundaries.ps1
@@ -93,4 +93,18 @@ Windows で [live-choice](../fixtures/live-choice) の Player 画面と公開目
 - ZIP 版でプレビューし、ツール版で承認不足、別の Run、別のハッシュ、進捗選択の変更を拒否しました。選択と承認が一致する場合だけ QA が中断例を読み、転送状態は NotSent でした（`93a0927-approvals.json`）。HTML の出力先を許可しなかった検証では書き込みが拒否され、出力先を許可した試行で到達履歴、再生できない項目の無効化、欠損表示を確認しました（`93a0927-partial-approved.log`）。
 - 手動パイプラインから録画を指定でき、アップロード処理の経路にも進めました。実転送はしていません。`pipeline-before/outcomes.json` で実行引数やビルド段階まで進んだことを、`negative-pipeline-video.trx` で拒否を期待する 6 件の失敗を確認しました。[PipelineTests](../tests/Gua.Playtest.Foundation.Tests/PipelineTests.cs) の `PipelineRejectsVideoBeforeBuildingLaunchingOrHandingOffTheRun` などで、登録・起動・外部プロバイダーへの引き渡し前に拒否し、同名の子プロセス引数は残すことを検証します。手動・自動ともプロファイル読み取り時に共通の引数解析を使います。修正後に 3 種類のモードが PipelineProfileInvalid で終了し（`pipeline-after/outcomes.json`）、再生、プロファイル、キューを含む関連試験は 154 件成功しました（`audit3-profiles.trx`）。
 
-実 AI の表の 3 件は後続の保存・表示修正前の試行です。最終版の追加試験は PR に記載します。Windows 以外の収録、他エンジン、実 Codex、実 Cloud への転送、録画後の外部 AI 解析は未検証です。[#92](https://github.com/gua-project/gua-playtest/issues/92) の公開版への移行、同意撤回・既存キューの移行、[QA #65](https://github.com/gua-project/gua-qa/issues/65) の解析は別の範囲です。
+### `e125d51` の実行と CI の失敗
+
+- このコミットでサンプルを両ビルド用に再構築しました。実 OpenAI の追加試験は B の `e0d51d116a6046e48ac5a98496909b77` が Passed、12.839 秒、97 枚、右 49 / 右 71 / 左 93。A の `3c24779579bb40baaaa7b7884a8b3d33` は左 39 の後に Aborted / Cancelled、5.684 秒、44 枚です。いずれも音声なし、欠損なし。セッション終了と解放を確認し、キャンセル時には診断を含む後処理が未完了でした。Gua 単独のプロセスでも判断 3 / 1 件、操作 3 / 1 件の一致を確認しました（`video-live-e125d51-*.json`、`e125d51-live-only-traces.json`）。
+- Windows ローカルは 4,068 件成功、macOS 専用 1 件スキップ。ZIP と新規ツールで上記 2 件を含む 10 Run のハッシュ、時刻、操作を照合しました（`e125d51-tests.log`、`e125d51-package-read.json`）。
+- [Windows CI](https://github.com/gua-project/gua-playtest/actions/runs/51756702832/job/160002058616) は 1 件失敗しました。[保存された試験記録](https://github.com/gua-project/gua-playtest/actions/runs/51756702832/artifacts/17837820633) の Run `2c1b3962593b4abd93661b8e62630dbc` でクリックは 1 回、受付済みのまま完了確認が間に合わず、GoalSatisfied と WaitExpired を併記して ActionUnconfirmed、終了 1 となりました。10 ms の待機を作ってから完了を観測するまで約 821 ms 経過しています。実行環境の遅延の原因は特定していません。
+- [機密イベントの試験](single-ui-runtime.md) の SDK 待機上限は 5 秒でも、操作結果は 1 秒で期限切れになっていました。実通信のこの 1 ケースだけを既存の Running 上限 2 秒に合わせ、終了 11、非公開文字列の不在、同期と要求 ID に加え HostCompleted と Succeeded も要求します。実装側の期限やタイムアウト試験の設定は変更していません。`Private_click_needs_a_timely_completion_even_after_goal` では制御した時計で元の 999 / 1000 ms の両側を検証します。試験中だけ上限を 1001 ms に置き換えると 1000 ms の期待値 ActionUnconfirmed に対して GoalSatisfied となり、該当する 1 件だけが失敗しました（`negative-ci1-private-deadline.trx`）。元に戻し、実通信を含む 86 件が成功しました（`ci1-click-recheck.trx`）。
+- [macOS Intel CI](https://github.com/gua-project/gua-playtest/actions/runs/51756702832/job/160002058270) は `CertifiedBoundaryValidationCannotBlockCleanup(false, true, true)` で、初期の FailureCondition を確定した後に未保存のスナップショットを参照し、1 件失敗しました。CI の遅延要因は不明です。検証用に保存直前で後処理の 1 秒を消費させると、同じ参照箇所での例外、CleanupTimeout、PrimarySnapshotFailed、解放 1 回を再現しました（`negative-ci1-expired-snapshot.trx`）。
+- [中断試験](../tests/Gua.Playtest.Foundation.Tests/RunExecutorCancellationTests.cs) で既存の制御時計を使い、内部の試験用実行経路にも公開経路と同じ保存コールバックを渡しました。準備と後処理はそれぞれ 1 秒のままです。キャンセルと準備期限の両方で、予算内なら観測 ID と主結果が一致し、予算を使い切れば保存せず時間切れと保存失敗が残ることを確認します。どちらでも主結果は変わらず、実行に進まず、時計の読み取りが戻る前に 1 回解放します。初期の失敗観測 ID を一時的に空にした試験は、同じ根拠を使う `CompletedPreparationSurvivesBlockedTokenCancellation` も含め 4 件が期待した比較で失敗しました（`negative-ci1-missing-witness.trx`）。
+- 意図的な変更を両方とも戻し、Windows x64 の Release で次の 108 件が成功しました（`ci1-recheck.trx`）。
+
+```powershell
+dotnet test tests/Gua.Playtest.Foundation.Tests --no-restore -c Release --filter 'FullyQualifiedName~CertifiedBoundaryValidationCannotBlockCleanup|FullyQualifiedName~CompletedPreparationSurvivesBlockedTokenCancellation|FullyQualifiedName~ControlledReleaseConfirmation|FullyQualifiedName~ExecutorFinalizationDoesNotStartAnotherBlockingProvider|FullyQualifiedName~PrimarySnapshot|FullyQualifiedName~ExecutorTimeBoundary|FullyQualifiedName~ControlledIndependent|FullyQualifiedName~SettlementCountsControlled|FullyQualifiedName~ConcurrentInterrupted|FullyQualifiedName~Private_click_needs|FullyQualifiedName~SingleUiRuntimeTests|FullyQualifiedName~GuardedInterruptionTests|FullyQualifiedName~ScriptedExploreRuntimeTests|FullyQualifiedName~ReplayRuntimeTests' --results-directory artifacts/verification --logger 'trx;LogFileName=ci1-recheck.trx'
+```
+
+Windows 以外の収録、他エンジン、実 Codex、実 Cloud への転送、録画後の外部 AI 解析は未検証です。[#92](https://github.com/gua-project/gua-playtest/issues/92) の公開版への移行、同意撤回・既存キューの移行、[QA #65](https://github.com/gua-project/gua-qa/issues/65) の解析は別の範囲です。
