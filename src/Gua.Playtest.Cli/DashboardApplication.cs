@@ -52,9 +52,10 @@ public static class DashboardApplication
                 response.Headers.CacheControl = "no-store";
                 response.Headers.XContentTypeOptions = "nosniff";
                 response.Headers["Referrer-Policy"] = "no-referrer";
+                response.Headers["Cross-Origin-Resource-Policy"] = "same-origin";
                 if (request.Host.Value != $"127.0.0.1:{port}" || request.Method != "GET" ||
                     request.Headers.TryGetValue("Origin", out var caller) && caller.ToString() != origin ||
-                    request.Headers["Sec-Fetch-Site"] == "cross-site")
+                    request.Headers["Sec-Fetch-Site"].ToString() is "cross-site" or "same-site")
                 { response.StatusCode = 403; return; }
                 await indexGate.WaitAsync(token); entered = true;
                 var path = request.Path.Value ?? "";
@@ -63,6 +64,21 @@ public static class DashboardApplication
                 {
                     if (path == "/api/refresh") snapshot = await index.ReadAsync(token);
                     body = JsonSerializer.SerializeToUtf8Bytes(snapshot, Json); response.ContentType = "application/json; charset=utf-8";
+                }
+                else if (path.StartsWith("/api/runs/", StringComparison.Ordinal))
+                {
+                    var detail = index.ReadReview(path["/api/runs/".Length..], includeVideo: false, token);
+                    body = JsonSerializer.SerializeToUtf8Bytes(LocalReport.Project(detail, dashboard: true), Json);
+                    response.ContentType = "application/json; charset=utf-8";
+                }
+                else if (path.StartsWith("/video/", StringComparison.Ordinal))
+                {
+                    if (path.Split('/') is not ["", "video", var key, var digest]) throw new InvalidDataException();
+                    var video = index.ReadReview(key, includeVideo: true, token).Video;
+                    if (video.Sha256 != digest || video.Content is null) throw new InvalidDataException();
+                    body = video.Content;
+                    response.ContentType = video.Mime;
+                    response.Headers.ContentSecurityPolicy = "sandbox; default-src 'none'; frame-ancestors 'none'";
                 }
                 else if (path.StartsWith("/reports/", StringComparison.Ordinal))
                 {
@@ -73,7 +89,7 @@ public static class DashboardApplication
                     response.ContentType = "text/html; charset=utf-8";
                     response.Headers.ContentSecurityPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
                 }
-                else if (path is "/" or "/dashboard.js" or "/dashboard.css")
+                else if (path is "/" or "/dashboard.js" or "/dashboard.css" or "/review.js")
                 {
                     var file = path == "/" ? "dashboard.html" : path[1..];
                     using var asset = typeof(DashboardApplication).Assembly.GetManifestResourceStream("Gua.Playtest.Cli.DashboardAssets." + file)
@@ -81,7 +97,7 @@ public static class DashboardApplication
                     using var buffer = new MemoryStream(); await asset.CopyToAsync(buffer, token); body = buffer.ToArray();
                     response.ContentType = file.EndsWith(".js", StringComparison.Ordinal) ? "text/javascript; charset=utf-8" :
                         file.EndsWith(".css", StringComparison.Ordinal) ? "text/css; charset=utf-8" : "text/html; charset=utf-8";
-                    response.Headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+                    response.Headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
                 }
                 else { response.StatusCode = 404; return; }
                 response.ContentLength = body.Length;

@@ -16,7 +16,7 @@ internal static class DashboardCommand
             for (var position = 1; position < args.Length; position++)
             {
                 var key = args[position];
-                if (key is not ("--registry" or "--artifact-root" or "--allow-root" or "--port") ||
+                if (key is not ("--registry" or "--artifact-root" or "--allow-root" or "--port" or "--max-file-bytes") ||
                     ++position >= args.Length || args[position].StartsWith("--", StringComparison.Ordinal))
                     throw new ArgumentException("ExplicitDashboardArgumentsRequired");
                 if (!values.TryGetValue(key, out var list)) values[key] = list = [];
@@ -30,7 +30,14 @@ internal static class DashboardCommand
                 ? list.ToArray() : throw new ArgumentException("ExplicitDashboardArgumentsRequired");
             if (!int.TryParse(Required("--port"), NumberStyles.None, CultureInfo.InvariantCulture, out var port) ||
                 port is < 1024 or > 65535) throw new ArgumentException("ExplicitDashboardArgumentsRequired");
-            var index = new DashboardIndex(Required("--registry"), Roots("--artifact-root"), Roots("--allow-root"));
+            var limits = new DashboardLimits();
+            if (values.ContainsKey("--max-file-bytes"))
+            {
+                if (!int.TryParse(Required("--max-file-bytes"), NumberStyles.None, CultureInfo.InvariantCulture, out var maximum))
+                    throw new ArgumentException("ExplicitDashboardArgumentsRequired");
+                limits = limits with { MaxFileBytes = maximum };
+            }
+            var index = new DashboardIndex(Required("--registry"), Roots("--artifact-root"), Roots("--allow-root"), limits);
             await DashboardApplication.RunAsync(index, port, uri => diagnostics.WriteLine(uri.AbsoluteUri), token);
             token.ThrowIfCancellationRequested();
             return await CommandOutput.WriteAsync(output, diagnostics, json, "CommandSucceeded", "DashboardStopped", 0);

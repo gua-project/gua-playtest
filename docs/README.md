@@ -22,6 +22,7 @@
 | Replay と Plan 採用で何を検証したか調べたい | [要件別の試験と証拠の範囲](replay-plan-evidence.md) |
 | Scenario、Environment、Plan、結果の形式を確かめたい | [文書契約](contracts.md)、[スキーマ](schemas/) |
 | 途中目標の公開範囲を決め、実行後に到達順・再達成・観測の欠損を確認したい | [Scenario の表示情報と Checkpoint](scenario-checkpoints.md) |
+| ビルド別に未実行を探し、Run ごとの達成一覧、録画位置や共通 Viewer を開きたい | [ローカルダッシュボード](dashboard.md)、[単体 HTML と QA 向け出力](cli.md#保存済みの-trace-と-run-を読む) |
 | 値の比較、複数対象、時間条件を調べたい | [Assertion](assertions.md)、[Condition](conditions.md) |
 | 起動、接続、開始状態、プロセスの所有権を調べたい | [実行の準備](preparation.md) |
 | 合否の確定、期限、予算、後処理の規則を調べたい | [Run の実行契約](execution.md) |

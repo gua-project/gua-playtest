@@ -8,23 +8,24 @@ internal static class CommandOutput
 {
     // Local CLI projection only. No labels, raw Values, scoring expressions or Planner settings.
     internal static IEnumerable<object> Checkpoints(RunOutcome outcome, PersistenceRedactor redactor)
+        => outcome.Checkpoints.Select(point => Checkpoint(CheckpointArchive.Redact(point, redactor)));
+
+    internal static object Checkpoint(CheckpointResult point)
     {
-        object? Reach(CheckpointReach? item)
+        static object? Reach(CheckpointReach? item)
         {
             if (item is null) return null;
-            var ids = redactor.IsSensitiveField("traceObservationIds") ? [] :
-                item.TraceObservationIds.Where(id => redactor.Redact(id) == id).ToArray();
             return new
             {
                 runMilliseconds = item.RunElapsed.TotalMilliseconds,
                 conditionMilliseconds = item.ConditionElapsed.TotalMilliseconds,
                 item.UsesConfirmationTime, item.ObservationNumber, item.PreviousActionNumber, item.ActionReferenceIncomplete,
-                traceObservationIds = ids, traceReferencesIncomplete = item.TraceReferencesIncomplete || ids.Length != item.TraceObservationIds.Count
+                item.TraceObservationIds, item.TraceReferencesIncomplete
             };
         }
-        return outcome.Checkpoints.Select(point => new
+        return new
         {
-            id = !redactor.IsSensitiveField("id") && redactor.Redact(point.Id) == point.Id ? point.Id : null,
+            id = point.Id.Length == 0 ? null : point.Id,
             status = point.Status.ToString(), point.InitiallyReached, initial = Reach(point.Initial),
             firstConfirmedMilliseconds = point.FirstConfirmedAt?.TotalMilliseconds,
             lastConfirmedMilliseconds = point.LastConfirmedAt?.TotalMilliseconds,
@@ -36,7 +37,7 @@ internal static class CommandOutput
                 runMilliseconds = loss.RunElapsed.TotalMilliseconds, conditionMilliseconds = loss.ConditionElapsed.TotalMilliseconds,
                 loss.UsesConfirmationTime, loss.ObservationNumber, loss.Missing, loss.Gap, unknownCode = loss.UnknownCode?.ToString()
             })
-        });
+        };
     }
 
     internal static string Serialize(string status, string code, object? details = null)

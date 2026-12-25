@@ -24,9 +24,22 @@ internal static class OfflineCommands
                 : static (input, roots, token) => StaticPathAuthority.Validator(roots).ValidateFileAsync(input, token);
             if (args[0] == "plan") return await PlanAsync(args, output, diagnostics, json, token, validateInput, resolvedSecrets);
             var options = Options.Parse(args[1..], args[0] == "report"
-                ? ["--allow-root", "--trace", "--output"]
+                ? ["--allow-root", "--trace", "--run", "--output", "--qa-checkpoint", "--approve-sharing", "--reviewed-for-secrets"]
                 : ["--allow-root", "--scenario", "--plan", "--environment", "--max-actions", "--max-duration-ms", "--deny-action"]);
             var roots = options.All("--allow-root");
+            if (options.Has("--qa-checkpoint") || options.Has("--approve-sharing") || options.Has("--reviewed-for-secrets"))
+            {
+                if (!json || options.Has("--trace") || options.Has("--output") || roots.Length == 0 ||
+                    !options.Has("--qa-checkpoint") || !options.Has("--reviewed-for-secrets"))
+                    throw new InvalidDataException("SharingApprovalRequired");
+                return await CheckpointSharing.ExportAsync(options.Required("--run"), roots, options.All("--qa-checkpoint"),
+                    options.Required("--approve-sharing"), output, diagnostics, token);
+            }
+            if (args[0] == "report" && options.Optional("--run") is { } run)
+            {
+                if (options.Has("--trace") || roots.Length == 0) throw new InvalidDataException("CommandArgumentsRequired");
+                return await LocalReport.ExecuteAsync(run, roots, options.Optional("--output"), output, diagnostics, json, token);
+            }
             _ = new AllowedPaths(roots);
             if (args[0] == "report")
             {
@@ -90,7 +103,9 @@ internal static class OfflineCommands
         "EnvironmentRequired", "ScenarioRequired", "ReplayPlanRequired", "PositiveLimitRequired",
         "RunScenarioMismatch", "SavedRecordingRequired", "ManagedRootInsideRun",
         "ReportTraceDirectoryRequired", "SavedTraceInvalidOrIncomplete", "ReportOutputInsideSource", "ReportOutputExists",
-        "ReportWriteRejected", "SecretBindingInvalid", "SecretBindingNotReferenced", "SecretUnavailable", "PlanSecretCollision"
+        "ReportWriteRejected", "ReportRunDirectoryRequired", "ReportSizeExceeded",
+        "SharingApprovalRequired", "CheckpointSharingRejected",
+        "SecretBindingInvalid", "SecretBindingNotReferenced", "SecretUnavailable", "PlanSecretCollision"
     };
 
     private static T GuaOperation<T>(Func<T> operation, string stage, CancellationToken token, Action<string>? boundary)
@@ -253,11 +268,11 @@ internal static class OfflineCommands
             {
                 var key = args[i];
                 if (!allowed.Contains(key, StringComparer.Ordinal)) throw new InvalidDataException("CommandArgumentsRequired");
-                var flag = key is "--approve" or "--approve-expectations";
+                var flag = key is "--approve" or "--approve-expectations" or "--reviewed-for-secrets";
                 var value = flag ? "true" : ++i < args.Length && !args[i].StartsWith("--", StringComparison.Ordinal)
                     ? args[i] : throw new InvalidDataException("CommandArgumentsRequired");
                 if (!options.values.TryGetValue(key, out var list)) options.values[key] = list = [];
-                if (list.Count != 0 && key is not ("--allow-root" or "--deny-action" or "--secret-env")) throw new InvalidDataException("DuplicateOption");
+                if (list.Count != 0 && key is not ("--allow-root" or "--deny-action" or "--secret-env" or "--qa-checkpoint")) throw new InvalidDataException("DuplicateOption");
                 list.Add(value);
             }
             return options;

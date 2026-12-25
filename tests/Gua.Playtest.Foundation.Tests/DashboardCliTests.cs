@@ -49,11 +49,12 @@ public sealed class DashboardCliTests
             var args = new List<string> { "dashboard", "--registry", Path.Combine(root.FullName, "registry.json"),
                 "--artifact-root", runs.FullName, "--allow-root", root.FullName, "--port", port.ToString(System.Globalization.CultureInfo.InvariantCulture) };
             if (json) args.Add("--json");
+            if (json) args.AddRange(["--max-file-bytes", "16777216"]);
             command = CliApplication.ExecuteAsync(args.ToArray(), output, error, cancellation.Token);
             var ready = await error.Ready.Task.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.Equal(string.Empty, output.ToString());
             using var client = new HttpClient { BaseAddress = ready, Timeout = TimeSpan.FromSeconds(10) };
-            foreach (var path in new[] { "/", "/dashboard.js", "/dashboard.css" })
+            foreach (var path in new[] { "/", "/dashboard.js", "/review.js", "/dashboard.css" })
             {
                 using var response = await client.GetAsync(path);
                 Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -87,6 +88,20 @@ public sealed class DashboardCliTests
             if (command is not null) await command.WaitAsync(TimeSpan.FromSeconds(10));
             root.Delete(true);
         }
+    }
+    [Theory]
+    [InlineData("0")]
+    [InlineData("255")]
+    [InlineData("16777217")]
+    [InlineData("1e5")]
+    public async Task ExcessiveOrMalformedFileBudgetsDoNotStartAServer(string value)
+    {
+        using var output = new StringWriter(); using var error = new StringWriter();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        Assert.Equal(2, await CliApplication.ExecuteAsync(["dashboard", "--json", "--registry", "registry.json",
+            "--artifact-root", ".", "--allow-root", ".", "--port", "9000", "--max-file-bytes", value], output, error, stop.Token));
+        Assert.Contains("ExplicitDashboardArgumentsRequired", output.ToString());
+        Assert.DoesNotContain("http://", error.ToString());
     }
     [Theory]
     [InlineData("--port", "0")]

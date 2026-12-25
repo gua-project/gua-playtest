@@ -17,7 +17,7 @@ public sealed record ScenarioReview(string ScenarioName, string? ScenarioDescrip
     public static string ScenarioNameOrDefault(string? name) => ValidText(name, 4096, false) ? name! : "シナリオ";
     /// <summary>Single-line Goal and Checkpoint titles, including labels after transport redaction.</summary>
     public static bool IsValidLabel(string? value) => ValidText(value, 128, false);
-    internal static bool ValidDescription(string? value) => ValidText(value, 4096, true);
+    public static bool ValidDescription(string? value) => ValidText(value, 4096, true);
 
     private static bool ValidText(string? value, int limit, bool multiline)
     {

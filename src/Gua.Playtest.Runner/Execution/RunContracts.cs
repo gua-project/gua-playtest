@@ -55,6 +55,8 @@ public sealed record ExceptionEvidence(string Type, string? StackTrace);
 public sealed record PostProcessingIssue(PostProcessingReason Reason, ExceptionEvidence? Exception = null);
 public sealed record RunSnapshot(PrimaryResult Primary, IReadOnlyList<RunEvent> Events, IReadOnlyList<ExceptionEvidence> Exceptions)
 {
+    // Optional local review evidence. A later failure can still win arbitration.
+    internal bool? GoalVerified { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyList<CheckpointResult> Checkpoints { get; internal init; } = [];
 }

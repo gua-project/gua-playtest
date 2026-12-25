@@ -27,11 +27,12 @@ internal static class RunReportConsumptionAssertions
         Assert.Equal(details.GetProperty("postProcessingComplete").GetBoolean(), saved.Result.PostProcessing.Complete);
         var before = Directory.GetFiles(directory, "*", SearchOption.AllDirectories)
             .ToDictionary(file => file, file => SHA256.HashData(File.ReadAllBytes(file)));
-        var registryRoot = Path.Combine(allowedRoot, "consumer-" + saved.Result.RunId);
-        Directory.CreateDirectory(registryRoot);
+        // Some integration callers use the same directory for both roots.
+        // A registry file must not introduce another candidate Run directory.
+        var registryRoot = allowedRoot;
         using var scenario = JsonDocument.Parse(await File.ReadAllBytesAsync(scenarioPath));
         var definition = scenario.RootElement;
-        var registry = Path.Combine(registryRoot, "registry.json");
+        var registry = Path.Combine(registryRoot, "consumer-" + saved.Result.RunId + ".json");
         await File.WriteAllTextAsync(registry, ContractJson.Serialize(new ScenarioRegistryDocument("consumer-contract",
             [new(definition.GetProperty("scenarioId").GetString()!, definition.GetProperty("definitionVersion").GetString()!,
                 new(Path.GetRelativePath(registryRoot, scenarioPath).Replace('\\', '/'),
@@ -39,10 +40,15 @@ internal static class RunReportConsumptionAssertions
             [Path.GetRelativePath(registryRoot, outputRoot).Replace('\\', '/')])));
         var index = new DashboardIndex(registry, [outputRoot], [allowedRoot]);
         var indexed = await index.ReadAsync(); Assert.Equal("Ready", indexed.RegistryState);
+        Assert.False(indexed.Truncated);
+        Assert.Empty(indexed.Warnings);
         var run = Assert.Single(indexed.Runs, run => run.RunId == saved.Result.RunId);
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(scenarioPath))), run.ScenarioSha256);
-        Assert.Equal(saved.Result.RunId, Assert.Single(DashboardIndex.Select(indexed, run.BuildId!, run.EnvironmentSha256!),
-            selection => selection.Scenario.ScenarioId == definition.GetProperty("scenarioId").GetString()).Latest!.RunId);
+        var selected = Assert.Single(DashboardIndex.Select(indexed, run.BuildId!, run.EnvironmentSha256!),
+            selection => selection.Scenario.ScenarioId == definition.GetProperty("scenarioId").GetString());
+        Assert.Equal(run.State, selected.State);
+        Assert.NotNull(selected.Latest);
+        Assert.Equal(saved.Result.RunId, selected.Latest.RunId);
         Assert.Equal(saved.Result.Status, run.Result!.Status);
         Assert.Equal(saved.Result.Reason, run.Result.Reason);
         Assert.Equal(saved.Result.PostProcessing.Complete, run.Result.PostProcessing.Complete);
@@ -72,6 +78,22 @@ internal static class RunReportConsumptionAssertions
             Assert.DoesNotContain("REVIEW_CHECKPOINT", viaHttp.GetRawText());
             Assert.False(review.TryGetProperty("objective", out _));
             Assert.False(review.TryGetProperty("success", out _));
+            if (details.TryGetProperty("checkpoints", out var executed) && executed.GetArrayLength() > 0)
+            {
+                using var local = JsonDocument.Parse(await client.GetStringAsync("/api/runs/" + run.Key));
+                Assert.Equal("Saved", local.RootElement.GetProperty("checkpointState").GetString());
+                var savedPoints = local.RootElement.GetProperty("checkpoints");
+                Assert.Equal(executed.GetArrayLength(), savedPoints.GetArrayLength());
+                var definitions = definition.GetProperty("checkpoints");
+                for (int i = 0; i < savedPoints.GetArrayLength(); i++)
+                {
+                    Assert.Equal(i + 1, savedPoints[i].GetProperty("order").GetInt32());
+                    Assert.Equal(definitions[i].GetProperty("name").GetString(), savedPoints[i].GetProperty("name").GetString());
+                    if (definitions[i].TryGetProperty("description", out var explanation))
+                        Assert.Equal(explanation.GetString(), savedPoints[i].GetProperty("description").GetString());
+                    Assert.True(JsonElement.DeepEquals(executed[i], savedPoints[i].GetProperty("evidence")));
+                }
+            }
             var link = Assert.Single(viaHttp.GetProperty("details").EnumerateArray(),
                 item => item.TryGetProperty("report", out var value) && value.ValueKind == JsonValueKind.String)
                 .GetProperty("report").GetString()!;

@@ -1090,6 +1090,7 @@ valueSchemaで入力構造・範囲・各値の意味を機械可読にし、exa
 契約回帰の対応先は `tests/Gua.Playtest.Foundation.Tests/DashboardTests.cs`。
 AT-DASH-001/002 は登録母集団・content/build/Environment照合、AT-DASH-003 は全status・履歴・後処理・receipt状態、AT-DASH-004 は明示path境界・common report再読取・HTTP read-only・embedded assetsを対応させる。
 親#1と#18の統合受け入れでは、実ゲームの複数Scenario・複数buildで保存したRunとの独立比較、正式CLIと配布物のみでのbrowser操作を別に確認する。
+[検証対応表](dashboard-verification.md)に違反例、確認箇所、実ゲームと合成データの区別、実行手順を示す。#115 は DASH-005/006 として追加する。
 
 ### DASH-001 明示Scenario登録母集団
 
@@ -1122,3 +1123,19 @@ stableID、定義版、bytes hash、実buildID、実効Environment識別で照�
 **主担当:** #26 **協力:** #2/#9/#15/#17/#18
 
 **AT-DASH-004（未実行）:** 明示rootとrefreshで読取のみ、Gua Viewer導線、秘密値とpath境界を守り実Runner/browser/配布物で検証する。
+
+### DASH-005 Run に結び付けた達成一覧
+
+#113 の表示情報と #114 の確定記録を同じ Run で保持し、判定と到達順を区別してローカルに表示する。
+
+**主担当** #115　**協力** #9/#26/#113/#114
+
+**AT-DASH-005** 定義が更新されても当時の表示、初期成立、全項目の判定、時刻、回数、観測参照と欠測が一致する。別 Run や別の定義は拒否し、達成数や保存失敗で主結果を変えない。
+
+### DASH-006 映像の照合と共有範囲
+
+#99 の時刻索引に対応する実測フレーム、Action、公開状態を照合し、共有時は許可済みの項目だけを QA 用に出力する。
+
+**主担当** #115　**協力** #26/#92/#99
+
+**AT-DASH-006** 可変 FPS と欠損を含む索引で、別 Run や欠測を根拠に場面を選ばない。HTML の実行、範囲外参照、容量超過、未承認の出力を防ぎ、映像なしでも閲覧できる。
