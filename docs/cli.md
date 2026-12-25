@@ -73,6 +73,12 @@ replay --allow-root <existing-directory> --plan <file> --environment <file>
 録画がある場合は映像を埋め込みます。共通 Trace Viewer は別に開きます。
 `--trace` と `--run` は併用できません。保存済みの判定は読み取りの成功・失敗で変わりません。
 
+### プレイ映像を残す
+
+Windows で直接起動する Player の実行引数に `--record-video C:\tools\ffmpeg\bin\ffmpeg.exe --allow-root C:\tools\ffmpeg\bin` を加えます。同じディレクトリの ffprobe も使用します。実行中の画面共有、操作 Recording、ローカル動画、QA 共有の指定は独立です。
+
+保存後に `report --run <Run のディレクトリ> --allow-root <親> --json --video-frames 0..2` で先頭 3 フレームの PTS、Run 時刻、操作・イベント・公開状態と時差を確認できます。全編は `--video-frames all` です。録画がない場合も通常の `report --run` で結果を読めます。録画の制約、単体 HTML、動画と基本文書の確認・承認手順は [自動録画](run-video.md) を参照してください。
+
 ### QA 用の項目を選ぶ
 
 通常出力や HTML は非公開のローカル資料です。共有の対象と秘密値を確認した上で、同じ Run の ID と共有する各チェックポイントの ID を指定します。

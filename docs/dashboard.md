@@ -152,9 +152,10 @@ Only data fields enter the page via text nodes. Standalone HTML embeds escaped
 JSON, the fixed presentation script pinned by a CSP hash and, when present, video
 bytes. The Gua-generated Trace HTML continues to use its own sandboxed route.
 
-The optional [#99](https://github.com/gua-project/gua-playtest/issues/99)
-reader consumes a local `video/` directory. It does not capture the desktop or
-start a recorder. The compact manifest below is the local binding for the
+The reader consumes a local `video/` directory. Only the explicitly configured
+[Windows Player recording command](run-video.md) starts capture. Neither the
+dashboard nor the offline reader launches a game or media tool.
+The compact manifest below is the local binding for the
 [QA timeline and track formats](https://github.com/gua-project/gua-qa/blob/7c4dd14f6a1fd8f63b08a58369445da7e3763b60/src/Gua.Reporting/PlaytestEvidence.cs).
 The file names are fixed. The producer must supply sanitized public tracks.
 See [the synthetic test producer](../scripts/dashboard-fixtures.mjs) for a complete example.
@@ -182,7 +183,17 @@ interval or a gap. Presentation time uses PTS and its rational unit, independent
 of game ticks and nominal FPS. Related actions use `action-{dispatch ordinal}`
 and states use exact Trace observation IDs. Future or unrelated entries are excluded.
 
-No manifest gives `NotRecorded`. A status-only manifest distinguishes
+The current writer sets `settings.recordVideo` (a named entry in the settings array).
+With recording off the reader reports `NotRequested`. With it on the reader requires
+a matching `completion.video` receipt including the SHA-256 of the manifest, or a
+standalone `SaveFailed` receipt when even that manifest could not be saved.
+An unsealed directory cannot substitute for the recorded outcome. A new saved
+movie also binds `durationUs`, `stoppedRunUs`, a timeline with `hasAudio: false`
+and an Action track. The standalone report and the dashboard seek in presentation
+order, including previous/next frame and recorded actions. Decode errors are
+reported separately from the integrity check.
+
+For legacy Runs, no manifest gives `NotRecorded`. A status-only manifest distinguishes
 `NotRequested`, `Unsupported`, `CaptureFailed` and `SaveFailed`.
 A declared missing file gives `Missing`, a failed check gives `Unreadable`,
 and an unbound Run gives `Unbound`. None changes the saved verdict.

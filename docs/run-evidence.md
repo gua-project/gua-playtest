@@ -1,0 +1,77 @@
+# Run 成果物と自動録画の検証
+
+対象は [#9](https://github.com/gua-project/gua-playtest/issues/9) と [#99](https://github.com/gua-project/gua-playtest/issues/99) です。[仕様台帳](01-spec-ledger.md) の受け入れ例と [OPEN の決定記録](03-open-decisions.md) に対して、どの証拠をどこまで確認したかを記載します。使用方法は [成果物の調べ方](artifacts.md) と [自動録画](run-video.md) を参照してください。
+
+## 実行環境と再現方法
+
+2026-12-25、Windows x64 (10.0.26300)、.NET SDK 10.0.401、Node 26.15.0、Gua.Testing / Gua.Testing.Recording 1.4.1。基点は `c041cfa`。実 AI は `606f0b2`、後述の修正後の実行コードは `b0ae500`、画面中断用サンプル修正と QA 読み取りは `da0a6df`。最終 HEAD の CI と独立監査の対象は PR に記載します。ログは非公開の作業ツリーの `artifacts/verification/`、各 Run は `artifacts/<試験名>/` に保存しています。秘密やローカルパスを含み得る入力、Trace、録画は配布物に含めません。
+
+```powershell
+./scripts/check-boundaries.ps1
+dotnet restore --locked-mode
+dotnet build --no-restore -c Release
+dotnet test tests/Gua.Playtest.Foundation.Tests --no-build -c Release --filter 'FullyQualifiedName~GuaRunArtifactsTests|FullyQualifiedName~CheckpointReportTests|FullyQualifiedName~ArtifactTests|FullyQualifiedName~RunTests'
+node --test tools/fixture-oracle.test.mjs
+./scripts/test-projects.ps1
+./scripts/package-smoke.ps1 -Rid win-x64
+./scripts/contract-smoke.ps1
+git diff --check
+```
+
+テスト名は [Foundation.Tests](../tests/Gua.Playtest.Foundation.Tests) 配下です。実際の Gua SDK を使う試験と、ゲームや Planner の代役を使う試験を分けます。Run のファイルが存在するだけでは保存成功と判定しません。
+
+| 受け入れ例 | 検出する違反と試験箇所 | 接続・証拠 |
+| --- | --- | --- |
+| AT-FILE-007 | `ArtifactTests.AttemptRunIdIsCanonicalAndNeverOverwritesExistingEvidence`、`Missing_or_partial_result_does_not_infer_pass_from_primary_or_last_observation` で再利用と結果の推定を拒否。`GuaRunArtifactsTests.Disposing_before_primary_keeps_interrupted_Gua_evidence_isolated_and_no_result` では interrupted、結果なし、未公開を確認 | 実ファイル、公開 SDK、`trace-extended.trx` |
+| AT-RUN-002 / 005 / 006 | `RunTests` の `CancellationDuringPreparationStillReleasesOwnedResources`、`ArtifactFailureAndCancelDoNotSkipLaterOwnedRelease`、`LateActionReplyCannotChangeUncertainOrBypassExpiredDeadline`。`GuaRunArtifactsTests` の実 flush 失敗・元例外保持、`ObservationRuntimeTests` の capacity で Passed、必須後処理失敗、終了 11 を同時確認 | Runner の競合試験、実プロセスとネイティブ接続、`b0ae500-focused.trx`。実 AI のキャンセルも下記で確認 |
+| AT-START-007 | `Actual_preparation_owner_routes_launch_failure_to_common_gua_trace_before_connect` と `Run_executor_confirms_before_release_and_records_preconnection_failure` で起動失敗の順序・解放・確定前後の分離を確認 | 準備処理と Gua writer。実行開始前に所有者がいない入力エラーは対象外 |
+| AT-TRACE-001 / 006 | `Published_Gua_report_preserves_received_intermediate_changes_and_gaps_after_rotation` で First → Second → Final の前後値、gap、unavailable と HTML の内容を確認。`Assert-Trace.ps1` で Playtest アセンブリを読み込まず lifecycle、観測、判断、実行 ID を照合し HTML 生成 | 変更列はテスト入力、writer・reader・Viewer は公開 SDK。実ゲーム 7 Run の `trace-independent.json`。未通知のゲーム内部の変更は対象外 |
+| AT-TRACE-007 | `Real_writer_reader_bundles_references_and_save_policies` で recent / streaming × always / onFailure × 成功 / 失敗。中断、104 step の保持数 100 / 104、未実行・成功時省略・取得失敗・保存失敗を区別 | 実 SDK、`trace-confirmed.trx`。過去の [flush-timeout 記録](artifacts.md#known-flush-failure-and-investigation-evidence) は別途維持 |
+| AT-REPLAY-001 | `FixtureIntegrationTests.Purchase_replays_the_explored_goal_and_never_retries_a_lost_response` で購入、棄却、応答喪失を比較。`tools/verify-fixture-run.mjs` は購入成立の最初の観測だけに `PrimaryDecision` を要求し、応答不明時は Goal 到達済みでも未確認を維持 | 実ローカルホスト・Recording と Replay、`trace-oracle-confirmed.log`、`trace-confirmed.trx`。Godot の単一クリックでも操作 Recording と映像を別々に確認 |
+| AT-PLANNER-009 / FILE-006 | `CodexProtocolTests.RedactionPrecedesSendingGameTextAndDoesNotBecomeInstructions`、`ReplayPlanRuntimeTests.ManagedReplayUsesWholePlanAndOnlyApprovedObservations` で指示混入、secretKey・供給可否と値の区別を確認。`GuaRunArtifactsTests` は判断 ID、入力、例外、型付き公開文字列、生成 ID、HTML escaping を別々に検査 | Codex は試験用 transport、保存は実 SDK。実 AI では入力した鍵の値が出力に残らないことを確認 |
+| AT-STALL-006 | `ScriptedPlannerRuntimeTests.PlannerScriptRunsOnlyApprovedTurnsOnTheGuardedPlayerHost` の Host / Budget としきい値の出所。`ExploreTests.PrivateMetricValueAndReadNeverReachPlannerEvenDuringRecovery` が非公開値や read の混入を拒否 | 台本、ネイティブ host、Fake。実 AI の全回復パターンは未検証 |
+| AT-CLI-004 | `CliEntryTests.ActualNoisyChildCannotPolluteParentJsonOrStderr` は実子プロセスの大量出力でも JSON が 1 件。`CodexProtocolTests.WarningFloodConsumesMessageLimitBeforeAndAfterResponse` は通信量上限を検証 | 実プロセスと試験用 Planner transport。実 Codex CLI の大量出力は未検証 |
+
+OPEN-01/03/04/05/06 は既存の schema・観測・判定規則を維持します。OPEN-07/08 の Recording / 採用証拠と動画を分離します。OPEN-09 の Codex 隔離を Live の成功で代替しません。OPEN-10 は Environment の上限内で非必須の動画を最後に割り当てます。OPEN-11 の配布検証と実エンジン実行を区別します。Gua への逆依存、形式変更、独自の Trace Viewer はありません。
+
+## 実 AI と Godot
+
+Windows で [live-choice](../fixtures/live-choice) の Player 画面と公開目的のみを指定して、GPT-Live-1.2 と gpt-5.4-mini を使用しました。実行引数は [Live の手順](live-planner.md) の `explore-run --provider gpt-live-1.2 --share-video player --live-key-source stdin` に左右のターゲットと `--record-video` を追加します。外部送信と課金を伴うため CI では実行しません。成功 2 件は [Assert-Run.ps1](../fixtures/live-choice/Assert-Run.ps1) で、3 件とも [Assert-Video.ps1](../fixtures/live-choice/Assert-Video.ps1) で検査しました。手動クリックは 0 件でした。
+
+同一 Scenario `live.star` / `v1` の SHA-256 は `af75a5a748f7c34e6679530b6a4c497fe6eb2d0a39e0460f4fa0f977fa2c3375`。ビルド ID は起動した Godot .NET 実行ファイルの SHA-256 に基づきます。A は 4.7 stable（`baa909d0a905021da80cfc831713e9d3ba4bd0935ac3b93ba4c77dc140cfecc4`）、B は 4.7.2 stable（`45336315eb6f1a52a8923bc4f2ce8079a03dc4939dcb7d531047890f1f7cdfab`）です。プロジェクト一式のダイジェストではありません。
+
+| 試験名 / Run ID | 主結果と操作 | MP4 の長さ、全デコード数、操作に対応するフレーム番号 |
+| --- | --- | --- |
+| `live-video-a` / `e35574eb3cda4260b279826539187462` | A、Passed、左・左・右 | 12.845 秒、98 枚、52 / 74 / 95 |
+| `live-video-cancel` / `46def56b148c476a839e28383ad8baaf` | A、Aborted / Cancelled、左 | 5.462 秒、42 枚、38 |
+| `live-video-b` / `9e59865e5d6744219ef234e2e8ee2346` | B、Passed、右・右・左 | 18.943 秒、142 枚、74 / 102 / 138 |
+
+全件 `Saved`、音声なし、欠損なしです。フレームの PTS 差は順に 56、30、71 種類でした。ゲーム側の `save/game.jsonl`、`command.json`、`checked.json`、`video-<試験名>.json` を照合しました。操作の時刻は送信試行で、画面に効果が現れた時刻とは異なります。キャンセルは検証ホストが最初のクリックを確認して 370 ms 後に `CliApplication.ExecuteAsync` の CancellationToken を取り消しました。終了 4、Live セッション終了と解放を確認しました。既存のキャンセル時の診断省略により後処理は `Cancelled`、`DiagnosticsFailed` を含み未完了でした。強制プロセス終了を再現した試験ではありません。
+
+[Assert-Trace.ps1](../fixtures/live-choice/Assert-Trace.ps1) の Gua 単独の読み取りでは、上の順に 420 / 162 / 597 イベント、107 / 29 / 160 観測、3 / 1 / 3 判断が対応しました。共通 Viewer に渡す HTML を上限内で生成しました。新しい PowerShell 7.6 以降のプロセスで次のように実行できます。
+
+```powershell
+./fixtures/live-choice/Assert-Trace.ps1 -SdkDirectory ./tests/Gua.Trace.Smoke/bin/Release/net10.0 -OutputDirectory ./artifacts/review-long
+```
+
+## 録画の境界と QA 連携
+
+| 検証内容 | 結果と証拠 |
+| --- | --- |
+| 映像・操作 Recording と終了状態の独立 | `click-both` の単一クリックで Failed / WaitExpired、Gua Recording は 1 操作 Saved、Trace は Saved、動画は Partial。公開 Planner 状態なし。`script-unsupported` は指定先のエンコーダーがなく Passed と Unsupported を保持。`ObservationRuntimeTests` で既定は NotRequested、動画ディレクトリなし |
+| 時刻・欠損と保存の安全性 | [RunVideoTests.cs](../tests/Gua.Playtest.Foundation.Tests/RunVideoTests.cs) は VFR・区間・履歴の符号付き時差、対応不明、容量超過、別ビルド、すり替え、未確定ディレクトリ、CaptureFailed / SaveFailed、秘密を含む補助チャンクを検証。コンテナヘッダーだけの保存用入力と実デコードを区別。`CliEntryTests.Video_tool_timeout_interrupts_a_silent_pipe_and_releases_the_owned_process` は無出力の実子プロセスの終了を確認 |
+| 録画停止後の監視 | `gap-current` / `56e3ad7df46e41368bfde15474a266a9`。1 回目の操作後にゲームが RenderingDisabled を返し、残り 2 回の操作を完遂。Passed、Partial、10 枚、末尾 2,480,922 µs の欠損。2 回目の到達を保存し、同期キーや後続操作のフレームを推定しないことを `Assert-Video.ps1 -InterruptVideo` で確認 |
+| 全編と無入力時間 | `extended-emote` / `9a8f70ff83784d3daff24cf82ce3d32f`。台本で 3 回クリック後に 22.004 秒の演出。29.653 秒、229 枚、欠損なし。FFmpeg / ffprobe 8.1.1 で全デコード、音声なし、VFR、77 種類の PTS 差、操作 8 / 18 / 27、公開状態 138、`count-1.1` と `count-2.1` を確認。`video-extended-emote.json` |
+| 閲覧と再生不能 | Chrome 159.0.8154.113 のローカル dashboard と単体 HTML で再生、一時停止、フレーム移動、操作 8 と到達 9、幅 390 px の表示を確認。再生元を壊した場合にも判定が維持された。`browser-b0ae500.log` |
+| 共有同意 | `HandoffRequiresSeparateReviewOfTheSameRunContentAndCheckpointSelection` で承認なし、別 Run、承認後のバイトや項目の変更、上書きを拒否。動画収録だけでは送信なし。`qa-extended-emote/prepared.json` は PreparedForQA / NotSent |
+| 実 QA reader | [Gua QA の検証版](https://github.com/gua-project/gua-qa/tree/911d5774179bc9692cbf9c9e9a5d2b557e298423) を作業用にビルド。[Assert-QA.ps1](../fixtures/live-choice/Assert-QA.ps1) で `LocalReport.SavePlaytestAsync`、`ReadPlaytestSnapshotAsync`、`ReadPlaytestEvidenceAsync`、`AtFrame` を照合。8 ファイル、音声なし、最後の操作後 26,032,854 µs、`count-1.1` を確認。`qa-smoke-emote.json` |
+| 転送失敗 | 同じ QA ソースの検証用コピーで `ReadsFullGodotVideoAndKeepsFailedTransferSeparate` を実行。模擬 HTTP でサマリー受付後の予約を失敗させ、承認前は送信対象なし、失敗後はキュー保留、元の結果バイト不変を確認。既存の `CancelledVideoPut`、`OversizedRecordingStaysLocal`、`PlaytestAdapterResultSurvivesCli` も含め 6 件成功。`qa-consumer-b0ae500.trx` |
+
+## 検出した違反と再検証
+
+- 修正前の `negative-unsafe-reference.trx` では秘密値を含む判断 ID の受理と、取得失敗した Trace の公開を拒否する 2 件が `Assert.False` で失敗しました。参照を Gua に渡す前に拒否し、取得失敗を writer の公開前に反映しました。`artifact-gua-video.trx` は 400 件成功です。
+- `606f0b2-tests.log` で 2 件失敗しました。512 項目の環境で設定の二重保存により開始時に終了 2 になるため、実効値を参照する形にしました。購入検証器は全観測を Before と仮定していたので最初の購入根拠を特定するよう修正しました。`trace-replay.trx` でさらに応答喪失時の誤判定を検出し、主結果の理由も照合しました。`trace-confirmed.trx` は 280 件、Node の検証器は 56 件成功です。
+- `negative-batch-witness.trx` は同一周期の失敗根拠が first から last に変わり失敗しました。最初の観測単位を保持し、`b0ae500-focused.trx` は 32 件成功です。
+- 初期版の断片化 MP4 は QA の検証を通りませんでした（`qa-consumer-run.trx`）。非断片化 MP4 と全フレーム照合に変更し、上記の実読取に成功しました。最初の中断用サンプルは接続中のポリシー変更を拒否され、欠損を再現できませんでした。ゲームが画面要求に非対応を返す試験に変更し、`gap-current` で再確認しました。
+
+実 AI の 3 件は後続の保存・表示修正前の試行です。実エンジンでの追加検証には台本を使いました。Windows 以外の収録、他エンジン、実 Codex、実 Cloud への転送、録画後の外部 AI 解析は未検証です。[#92](https://github.com/gua-project/gua-playtest/issues/92) の公開版への移行、同意撤回・既存キューの移行、[QA #65](https://github.com/gua-project/gua-qa/issues/65) の解析は別の範囲です。

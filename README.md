@@ -13,6 +13,7 @@ C#/.NET 10 のゲーム外 Playtest 基盤。七つの製品プロジェクト�
 
 [Scenario の表示情報と Checkpoint](docs/scenario-checkpoints.md) では、宝箱を任意の順に回収する例で、レビュー用の説明、Planner に渡す目的、合否条件の書き分けを紹介する。
 Explore と Replay では、開始時の所持、実行中の取得・再取得、観測の欠損を録画なしで確認できる。実行コマンドに `--json` を付けると、各項目の結果が `details.checkpoints` に残る。
+Windows で起動する Player の演出を後から確認するには、実行時に [自動録画](docs/run-video.md) を指定する。ゲームの公開画面だけを音声なしで保存し、オフラインで操作や到達時刻から映像を探せる。既定は録画なし。録画だけで外部 AI や Cloud への送信は始まらない。
 
 Windowsの明示的な固定1クリックと公式Recording保存は [click-run](docs/single-ui-runtime.md)、読取専用実行は [observe-run](docs/observation-runtime.md) を参照する。
 ゲームが公開したボタンや物理キーの入力には [input-run](docs/gua-bridge.md#input-run) を使う。[開始条件とロードの承認](docs/preparation.md#fixture-load) は起動時と既存ゲームへの接続時で分ける。
@@ -127,7 +128,7 @@ dotnet run --project src/Gua.Playtest.Cli -- explain InvalidChoice
 
 Codex の [protocol converter](docs/codex-protocol.md) と CLI adapter は、相関済み完了応答・異常処理・送信前 redaction を扱う。実 provider の起動・認証・OS 隔離は OPEN-09 の確認まで利用不可で、Replay に Codex を要求しない。
 
-Trace writer/reader/詳細 Viewer は Gua の `GuaTraceSession` / `GuaTraceReader` / `GuaTraceReport` をそのまま使い、Playtest 独自形式へ複製しない。実製品の Run への接続は #9。境界テストは public package だけで round-trip、Player profile、秘密値 redaction、HTML の非上書きを確認する。
+Trace writer/reader/詳細 Viewer は Gua の `GuaTraceSession` / `GuaTraceReader` / `GuaTraceReport` をそのまま使う。[Run 成果物](docs/artifacts.md) には Preparing からの記録、実効設定、判定の根拠と後処理、Trace・操作 Recording・任意の動画の保存状態が残る。検証範囲は [実行記録](docs/run-evidence.md) を参照する。
 
 [Replay composition](docs/replay.md) は保持した Plan/Recording bytes、既存 Run owner、初期・中間条件、全操作完了を接続する。GuaIntegration の公開 `Gua.Testing.Recording` 1.4.1 adapter が Gua の UI/Timed Segment scheduler を消費する。CLI の UI 再生は各操作の受付時にリモート側で対象と状態を一括照合する。従来のローカル UI adapter には host 全体の lifecycle lease が必要。記録時刻を使う再生は必要な時計・順序保証を持つ Timed Segment host に限る。native/transport fixture は実 engine/Planner の受け入れと区別する。
 
