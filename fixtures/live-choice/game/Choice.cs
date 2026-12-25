@@ -20,6 +20,7 @@ public partial class Choice : Node
     private bool dispatched;
     private bool longEnding;
     private bool interruptVideo;
+    private bool captureDisabled;
     private ulong? finaleStart;
     private readonly ColorRect progress = new() { Position = new(48, 400), Color = new(1, .82f, .38f) };
     private int Star => correct < 2 ? first : 1 - first;
@@ -128,6 +129,11 @@ public partial class Choice : Node
         Publish();
         if (host.TryConsumeScreenshotRequest(out var request))
         {
+            if (captureDisabled)
+            {
+                host.TryCompleteScreenshot(request, GuaScreenshotAvailability.RenderingDisabled);
+                return;
+            }
             // Wait until the current board is drawn, including after a click.
             RenderingServer.FramePostDraw += Capture;
             void Capture()
@@ -147,7 +153,7 @@ public partial class Choice : Node
                     // Lose access to the Player viewport only. Input, ordinary
                     // observations and Checkpoints must remain operational.
                     interruptVideo = false;
-                    host.SetPlayerScreenshotEnabled(false);
+                    captureDisabled = true;
                     Log(new { kind = "capture-disabled", correct });
                 }
             }
