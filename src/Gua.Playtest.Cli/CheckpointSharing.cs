@@ -12,17 +12,26 @@ internal static class CheckpointSharing
     internal static async Task<int> ExportAsync(string directory, string[] roots, string[] ids, string approval,
         TextWriter output, TextWriter diagnostics, CancellationToken token)
     {
+        var review = await DashboardIndex.ReadStoredReviewAsync(directory, roots, false, token, readVideo: false);
+        var progress = Prepare(review, ids, approval);
+        token.ThrowIfCancellationRequested();
+        return await CommandOutput.WriteAsync(output, diagnostics, true, "CommandSucceeded", "PlaytestProgressPrepared",
+            0, new { playtestProgress = progress });
+    }
+
+    internal static object Prepare(RunReview review, string[] ids, string approval)
+    {
         var requested = ids.ToHashSet(StringComparer.Ordinal);
         if (ids.Length is < 1 or > 100 || requested.Count != ids.Length || !ids.All(CheckpointLabel.ValidId))
             throw Rejected();
-        var review = await DashboardIndex.ReadStoredReviewAsync(directory, roots, false, token, readVideo: false);
         var run = review.Run;
         if (run.RunId != approval || run.Result is null || review.CheckpointState != "Saved") throw Rejected();
+        var scenes = review.Video.Scenes?.ToDictionary(scene => (scene.CheckpointId, scene.Occurrence));
         var checkpoints = new List<object>();
         for (int i = 0; i < review.Checkpoints.Length; i++)
         {
             var point = review.Checkpoints[i].Evidence;
-            if (requested.Remove(point.Id)) checkpoints.Add(Share(point, i + 1));
+            if (requested.Remove(point.Id)) checkpoints.Add(Share(point, i + 1, scenes));
         }
         if (requested.Count != 0) throw Rejected();
         var progress = new
@@ -32,12 +41,10 @@ internal static class CheckpointSharing
         };
         if (JsonSerializer.SerializeToUtf8Bytes(progress, JsonSerializerOptions.Web).Length > 128 * 1024)
             throw Rejected();
-        token.ThrowIfCancellationRequested();
-        return await CommandOutput.WriteAsync(output, diagnostics, true, "CommandSucceeded", "PlaytestProgressPrepared",
-            0, new { playtestProgress = progress });
+        return progress;
     }
 
-    private static object Share(CheckpointResult point, int order)
+    private static object Share(CheckpointResult point, int order, Dictionary<(string, int), ReviewScene>? scenes)
     {
         // QA counts the initial occurrence and requires strictly increasing integer
         // microseconds. Do not imply that a confirmation time is a capture time or
@@ -72,7 +79,13 @@ internal static class CheckpointSharing
                 break;
             }
             previous = us;
-            if (reaches.Count < 128) reaches.Add(new { runUs = us });
+            if (reaches.Count < 128)
+            {
+                var occurrence = reaches.Count + (point.Initial is null ? 1 : 0);
+                var key = scenes?.GetValueOrDefault((point.Id, occurrence))?.SyncKey;
+                if (key is null) reaches.Add(new { runUs = us });
+                else reaches.Add(new { runUs = us, syncKey = key });
+            }
         }
         if (!complete)
         {

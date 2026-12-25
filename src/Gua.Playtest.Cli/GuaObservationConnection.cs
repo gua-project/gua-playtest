@@ -338,6 +338,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         ConditionObservationUnit Unit(PreparedCondition? condition)
         {
             if (condition is null) return new([]);
+            int firstSlot = index;
             var leaves = new List<KeyValuePair<string, ConditionLeafObservation>>();
             foreach (var leaf in condition.Leaves)
             {
@@ -358,7 +359,11 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
                 projected?.Add((slot, leaf.DefinitionJson), sample);
                 leaves.Add(new(leaf.ConditionPath, sample));
             }
-            return new(leaves);
+            return new(leaves)
+            {
+                TraceObservationIds = Array.AsReadOnly(slots.Skip(firstSlot).Take(index - firstSlot)
+                    .Select(slot => traceIds[slot]).OfType<string>().Distinct(StringComparer.Ordinal).ToArray())
+            };
         }
         var s = Unit(success); var f = Unit(failure); var initial = Unit(setup);
         if (setup is not null)

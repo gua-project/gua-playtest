@@ -129,11 +129,95 @@ function renderReview(container, detail, embeddedVideo) {
       player.pause();
       player.currentTime = scene.mediaUs / 1e6;
       message.textContent = '表示フレーム ' + scene.frame + ' · 映像位置 ' + time(scene.mediaUs / 1000) +
-        ' · 到達との時差 ' + time(scene.offsetUs / 1000);
+        (scene.offsetUs === undefined ? '' : ' · 到達との時差 ' + time(scene.offsetUs / 1000));
       player.scrollIntoView({block:'nearest'});
     };
     if (player.readyState >= 1) go();
     else player.addEventListener('loadedmetadata', go, {once:true});
+  }
+  function addTimeline(screen, media, interval) {
+    const {frames, actions, states} = interval;
+    const summary = el('div', undefined, 'facts');
+    summary.append(el('span', media.width + ' × ' + media.height),
+      el('span', (media.durationUs / 1e6).toFixed(3) + ' 秒'), el('span', frames.length + ' フレーム'),
+      el('span', media.hasAudio ? '音声あり' : '音声なし'));
+    screen.insertBefore(summary, player);
+    if (video.reason || media.gapCount || media.unmappedFrames) {
+      screen.insertBefore(el('p', '一部欠損　' + (video.reason || '') + ' · 区間の途切れ ' +
+        media.gapCount + ' 回 · 時刻不明 ' + media.unmappedFrames + ' 枚。欠損区間は補間しません。', 'warning'), player);
+    }
+    const tools = el('div', undefined, 'timeline');
+    const info = el('p', '', 'sub');
+    const context = el('div', undefined, 'frame-events');
+    const position = el('input');
+    position.type = 'number';
+    position.min = '0';
+    position.max = String(frames.length - 1);
+    position.setAttribute('aria-label', '表示フレーム番号');
+    let current = -1;
+    function jump(i) {
+      if (Number.isInteger(i) && frames[i]) {
+        seek({frame:i, mediaUs:frames[i].mediaUs});
+      } else position.value = String(current);
+    }
+    position.addEventListener('change', () => jump(position.valueAsNumber));
+    const back = button('前のコマ', () => jump(current - 1));
+    const next = button('次のコマ', () => jump(current + 1));
+    tools.append(back, position, el('span','/ ' + position.max), next);
+    const events = el('select');
+    events.setAttribute('aria-label', '操作とイベントに移動');
+    events.append(el('option', '操作とイベントに移動'));
+    const byFrame = new Map();
+    function add(item, text) {
+      if (item.frame === null) return;
+      if (!byFrame.has(item.frame)) byFrame.set(item.frame, []);
+      byFrame.get(item.frame).push(text + ' · 撮影から +' + time(item.offsetUs / 1000));
+    }
+    for (const item of actions) {
+      const a = item.entry;
+      const title = a.name + ' · ' + time(a.runUs / 1000);
+      const option = el('option', title + (item.frame === null ? '（対応フレームなし）' : ''));
+      option.disabled = item.frame === null;
+      events.append(option);
+      add(item, title);
+    }
+    for (const item of states) add(item, item.entry.id + '　' + JSON.stringify(item.entry.values));
+    events.addEventListener('change', () => {
+      if (events.selectedIndex > 0) jump(actions[events.selectedIndex - 1].frame);
+      events.selectedIndex = 0;
+    });
+    if (actions.length) tools.append(events);
+    function update() {
+      const at = Math.round(player.currentTime * 1e6);
+      let i = 0, end = frames.length;
+      while (i + 1 < end) {
+        const mid = (i + end) >>> 1;
+        if (frames[mid].mediaUs <= at) i = mid;
+        else end = mid;
+      }
+      if (i === current) return;
+      current = i;
+      const frame = frames[i];
+      if (document.activeElement !== position) position.value = String(i);
+      back.disabled = i === 0;
+      next.disabled = i === frames.length - 1;
+      info.textContent = '表示順 #' + i + ' · PTS ' + frame.pts + ' × ' + media.timeBaseNumerator + '/' +
+        media.timeBaseDenominator + ' 秒 · Run 時計 ' + (frame.runUs === null ? '不明' : time(frame.runUs / 1000)) +
+        (frame.gapBefore ? ' · 直前に欠損あり' : '');
+      context.replaceChildren(...(byFrame.get(i) || []).map(text => el('code', text)));
+    }
+    player.addEventListener('timeupdate', update);
+    player.addEventListener('seeked', update);
+    update();
+    const metadata = el('details', undefined, 'meta');
+    metadata.append(el('summary', '録画の識別情報と観測範囲'), fields([
+      ['動画 ID', media.video.artifactId], ['動画 SHA-256',media.video.sha256],
+      ['ビルド SHA-256',media.identity.buildSha256],
+      ['最初の撮影',time(media.firstRunUs / 1000)], ['最後の撮影',time(media.lastRunUs / 1000)],
+      ['録画停止',time(media.stoppedRunUs / 1000)], ['対応不明の操作・イベント',actions.filter(a => a.frame === null).length],
+      ['対応不明の公開状態',states.filter(s => s.frame === null).length]
+    ]));
+    screen.append(tools, info, context, metadata);
   }
   if (video.mime) {
     const screen = panel();
@@ -142,8 +226,11 @@ function renderReview(container, detail, embeddedVideo) {
     player.playsInline = true;
     player.preload = 'metadata';
     player.addEventListener('error', videoError);
+    if (video.interval) addTimeline(screen, video.media, video.interval);
     container.append(screen);
     prepareVideo().catch(videoError);
+  } else if (video.reason) {
+    section.append(el('p','録画 · ' + label(video.state) + '（' + video.reason + '）','warning'));
   }
 
   const points = panel();

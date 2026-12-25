@@ -17,6 +17,8 @@ public sealed class GuaRunTrace
     private string? publishedPath;
     internal GuaTraceSession Session => session;
     internal bool CaptureFailed => Volatile.Read(ref failed) != 0;
+    /// <summary>Reject publication if the owner lost evidence outside the native session.</summary>
+    public void MarkCaptureFailure() => Interlocked.Exchange(ref failed, 1);
     public GuaTraceStatus Status => session.Status;
     public string ArtifactPath => publishedPath ?? session.ArtifactPath;
     internal void Published(string path) => publishedPath = path;
@@ -76,7 +78,7 @@ public sealed class GuaRunTrace
             var bytes = System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(data);
             if (bytes.Length > maxFileBytes) throw new InvalidDataException("TracePayloadLimit");
             GuaJsonAdmission.Validate(bytes, maxNodes, maxStringChars);
-            if (type == "planner.reference")
+            if (type is "planner.reference" or "planner.feedback")
                 foreach (var name in new[] { "decisionId", "actionId" })
                     if (data.TryGetProperty(name, out var identity) && identity.ValueKind == JsonValueKind.String) Identity(name, identity.GetString()!);
             return session.Record(step, Bound(type), data);
@@ -84,7 +86,11 @@ public sealed class GuaRunTrace
     public bool RecordRequest(GuaTraceRequest request, string phase, JsonElement data)
         => Capture(() => session.RecordRequest(Request(request), Text("phase", phase),
             sensitiveField("result") ? JsonSerializer.SerializeToElement<object?>(null) : redact(data)));
-    public void EndStep(string step, GuaTraceOutcome outcome) => session.EndStep(step, outcome);
+    public void EndStep(string step, GuaTraceOutcome outcome)
+    {
+        try { session.EndStep(step, outcome); }
+        catch (Exception) { MarkCaptureFailure(); }
+    }
     public bool Correlate(string step, GuaTraceRequest request) => Capture(() => session.Correlate(step, Request(request)));
     public bool Attach(string step, string schema, JsonElement content, bool sensitive = false)
         => Capture(() => session.Attach(step, Bound(schema),

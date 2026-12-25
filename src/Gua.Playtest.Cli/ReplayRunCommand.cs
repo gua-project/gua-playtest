@@ -116,11 +116,8 @@ internal static class ReplayRunCommand
             var identity = new RunIdentity(scenario.ScenarioId, scenario.DefinitionVersion, scenarioFile.Sha256, environment.BuildId, runtimeHash);
             RunAdmission.Require(admission, store.RunId, identity, environmentFile.Sha256, token);
             var metadata = new RunArtifactMetadata(environment.Profile.ToLowerInvariant(),
-                [new("driver", driverName, "explicit-command"), new("clock", "real", "explicit-command"),
-                    target.BuildSetting,
-                    new("effectiveEnvironmentSha256", runtimeHash, "explicit-runtime-configuration"),
-                    new("maxDurationMilliseconds", limits.MaxDurationMilliseconds.ToString(CultureInfo.InvariantCulture), "scenario-environment-minimum")],
-                new Dictionary<string, string> { ["Gua.Testing"] = PackageCompatibility.PackageVersion },
+                GuaRunArtifacts.Settings(driverName, target.BuildSetting, runtimeHash, limits, environment),
+                GuaRunArtifacts.UsedVersions(),
                 [new("scenario", JsonSerializer.SerializeToElement(scenarioFile.CopyJson()), scenarioFile.CopyBytes(), Path.GetExtension(scenarioFile.Path)),
                     new("environment", JsonSerializer.SerializeToElement(environmentFile.CopyJson()), environmentFile.CopyBytes(), Path.GetExtension(environmentPath)),
                     new("plan", JsonSerializer.SerializeToElement(planFile.CopyJson()), planFile.CopyBytes(), Path.GetExtension(planPath)),

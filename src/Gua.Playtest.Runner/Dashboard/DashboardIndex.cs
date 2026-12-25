@@ -424,7 +424,10 @@ public sealed partial class DashboardIndex
                     details.Add(new(receipt.Kind.ToString(), e is FileNotFoundException or DirectoryNotFoundException ? "Missing" : "Unreadable"));
                 }
             }
-            reviewReceipt = ReviewReceipt.Read(completion, result, goalWithoutSuccessCondition);
+            reviewReceipt = ReviewReceipt.Read(completion, result, goalWithoutSuccessCondition) with
+            {
+                Video = completion.TryGetProperty("video", out var video) ? video.Clone() : null
+            };
             return details;
         }
         catch (Exception e) when (ReadFailure(e))

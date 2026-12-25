@@ -49,6 +49,28 @@ public sealed partial class RunTests
     }
     private static RunEvent Event(RunReason reason) => new(reason, RunPhase.Execution, RunOrigin.Host);
 
+    [Theory]
+    [InlineData(false, false, RunReason.GoalSatisfied, "first-success")]
+    [InlineData(true, false, RunReason.FailureCondition, "failure")]
+    [InlineData(false, true, RunReason.Cancelled, null)]
+    public void PrimaryReferencesOnlyTheWinningConditionAndKeepsTheOriginalWitness(
+        bool failed, bool cancelled, RunReason reason, string? id)
+    {
+        static ConditionObservationUnit WithId(string key) => new(Unit().Leaves) { TraceObservationIds = [key] };
+        var clock = new Clock();
+        var run = Running(clock, failure: true, policy: CompletionPolicy.AfterPlan);
+        Assert.Null(run.Evaluate(WithId("first-success"), clock.Elapsed, failureUnit: Unit("false")));
+        clock.At(10);
+        var result = run.Evaluate(WithId("later-success"), clock.Elapsed, cancelled: cancelled, executionComplete: true,
+            failureUnit: failed ? WithId("failure") : Unit("false"));
+        Assert.Equal(reason, result!.Cause.Reason);
+        run.Evaluate(WithId("too-late"), clock.Elapsed);
+        var snapshot = run.CapturePrimary();
+        Assert.True(snapshot.GoalVerified);
+        if (id is null) Assert.Empty(snapshot.DecisionObservationIds);
+        else Assert.Equal(id, Assert.Single(snapshot.DecisionObservationIds));
+    }
+
     // Independent complete 32-row candidate presence table (contract/failure/cancel/deadline/success).
     public static IEnumerable<object[]> Priorities()
     {

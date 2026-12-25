@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "decisions": [
+    { "kind": "execute", "mode": "single", "action": { "kind": "ui", "selector": { "id": { "value": "left" } }, "operation": "click" } },
+    { "kind": "execute", "mode": "single", "action": { "kind": "ui", "selector": { "id": { "value": "left" } }, "operation": "click" } },
+    { "kind": "execute", "mode": "single", "action": { "kind": "ui", "selector": { "id": { "value": "right" } }, "operation": "click" } }
+  ]
+}

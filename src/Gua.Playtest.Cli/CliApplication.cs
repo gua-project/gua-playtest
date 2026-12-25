@@ -90,6 +90,8 @@ public static class CliApplication
         {
             var help = "gua-playtest validate [--diagnostics] --allow-root <existing-directory> <json-or-yaml-file>\ngua-playtest validate --gua-schema <packaged-schema-name> <json-file>\ngua-playtest doctor --native\ngua-playtest plan create|review|accept (see docs/cli.md)\ngua-playtest report --allow-root <root> (--trace <saved-trace-directory> | --run <saved-run-directory>) [--output <new-html>]\ngua-playtest explore --allow-root <root> --scenario <file> --environment <file>\ngua-playtest replay --allow-root <root> --plan <file> --environment <file>\ngua-playtest dashboard --registry <file> --artifact-root <root> --allow-root <root> --port <1024..65535> [--max-file-bytes <256..16777216>]\nUse --json for one final JSON document. Execution requires an approved runtime composition.";
             help += "\ngua-playtest report --run <saved-run-directory> --allow-root <root> --json --qa-checkpoint <id> --approve-sharing <run-id> --reviewed-for-secrets";
+            help += "\ngua-playtest report --run <saved-run-directory> --allow-root <root> --json --video-frames <first..last|all>";
+            help += "\ngua-playtest report --run <saved-run-directory> --allow-root <root> --json --qa-video preview|<approved-sha256> [--qa-output-root <private-dir> --approve-sharing <run-id> --reviewed-for-secrets]";
             help += "\ngua-playtest explain <diagnostic-code>";
             help += "\ngua-playtest schema export --output <local-directory>";
             help += "\ngua-playtest init [--output <local-directory>] [--editor] [--ai]";
@@ -115,6 +117,7 @@ public static class CliApplication
             help += "\nApproved fixture load on action commands requires --setup-click <fixture-id>=<ui-id> for launch or --attach-setup-click <fixture-id>=<ui-id> for authenticated attach.";
             help += "\ngua-playtest fixed-click-run (Windows Player launch options) --target-id <id> ... (ordered guarded clicks; see docs/guild-herb.md)";
             help += "\ngua-playtest scripted-explore-run (explicit Windows launch options) --target-id <ui-id> (Player-only scripted Planner/Explore; see docs/scripted-explore-runtime.md)";
+            help += "\nOptional local Player capture on Windows launch: --record-video <absolute-ffmpeg.exe> --allow-root <ffmpeg-directory> (requires adjacent ffprobe.exe; no upload)";
             help += "\ngua-playtest explore --planner-script <json> [--explore-policy <json>] [--target-id <id>] [--allow-button <id>] [--allow-key <key>] (explicit Windows launch options, see docs/planner-exploration.md)";
             help += "\ngua-playtest explore-run --provider scripted|gpt-live-1.2 (explicit Windows launch options) --target-id <ui-id> (Live requires --share-video player --live-key-source stdin; see docs/live-planner.md)";
             help += "\ngua-playtest plan create --managed-root <private-root> --allow-root <root> --scenario <file> (--from-run <directory> | --recording <file>) --timing <conditionSynchronized|recorded>";

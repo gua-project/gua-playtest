@@ -624,6 +624,45 @@ public sealed partial class GuaRunArtifactsTests : IDisposable
         Assert.DoesNotContain(GuaTraceReader.Read(capture.Trace.ArtifactPath).Events, x => x.Type == "attachment");
     }
 
+    [Fact]
+    public async Task Feedback_must_refuse_sensitive_decision_ids_before_native_admission()
+    {
+        var store = Store();
+        await using var capture = new GuaRunArtifacts(store, Metadata, Limits, Options(), Redactor);
+        var step = capture.Trace.Mark("feedback");
+        Assert.False(capture.Trace.RecordStructural(step, "planner.feedback", JsonSerializer.SerializeToElement(new
+            { decisionId = Secret, codes = new[] { "Approved" }, omittedFeedback = 0 })));
+        var original = Outcome(Primary(false));
+        await Confirm(capture, original.Primary);
+        var completion = await capture.CompleteAsync(original, DateTimeOffset.UtcNow);
+        Assert.Equal(ArtifactState.CaptureFailed, completion.Receipts[0].State);
+        Assert.DoesNotContain(GuaTraceReader.Read(capture.Trace.ArtifactPath).Events, e => e.Type == "planner.feedback");
+    }
+
+    [Fact]
+    public async Task Failed_owner_capture_cannot_publish_unaccounted_trace_bytes_or_replace_original_exception()
+    {
+        var store = Store();
+        await using var capture = new GuaRunArtifacts(store, Metadata, Limits, Options(), Redactor);
+        capture.Trace.Mark("partial");
+        capture.MarkCaptureFailure();
+        var original = Outcome(Primary(false));
+        await Confirm(capture, original.Primary);
+        var completed = await capture.CompleteAsync(original, DateTimeOffset.UtcNow, Recording());
+        Assert.True(completed.Persistence.Saved);
+        Assert.Equal(ArtifactState.CaptureFailed, completed.Receipts[0].State);
+        Assert.Equal(ArtifactState.Saved, completed.Receipts[1].State);
+        Assert.Equal(1, completed.ExitCode(original));
+        Assert.False(Directory.Exists(Path.Combine(store.DirectoryPath, "trace")));
+        using var primary = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(store.DirectoryPath, "primary.json")));
+        var exception = Assert.Single(primary.RootElement.GetProperty("exceptions").EnumerateArray());
+        Assert.Contains("OriginalProvider", exception.GetRawText());
+        Assert.DoesNotContain(Secret, exception.GetRawText());
+        var result = await RunArtifactReader.ReadResultAsync(store.DirectoryPath, Limits);
+        Assert.Equal(ResultReadState.Verified, result.State);
+        Assert.Equal("ActionFailed", result.Result!.Reason);
+    }
+
     [Theory]
     [InlineData("coordinateFallback")] [InlineData("x")] [InlineData("y")]
     [InlineData("deltaX")] [InlineData("deltaY")] [InlineData("scrollUnit")] [InlineData("modifiers")]

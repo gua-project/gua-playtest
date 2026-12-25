@@ -167,6 +167,19 @@ public sealed class BridgeObservations : IDisposable
     /// the same connection with the approved public UI state. Never use diagnostics,
     /// a cached screenshot, a Debug profile or an OS capture as a fallback.</summary>
     public PlayerFrame CapturePlayerFrame(UiSnapshotIdentity basis, TimeSpan timeout, CancellationToken token)
+        => CaptureViewport(basis, timeout, token, requireRevision: true);
+
+    // The local recorder follows a changing scene, not a proposal's UI basis.
+    // It still requires the same Player source, epoch and a strictly newer frame.
+    public PlayerFrame? CaptureVideoFrame(string sourceId, ulong sessionEpoch, ulong previousFrame,
+        TimeSpan timeout, CancellationToken token)
+    {
+        try { return CaptureViewport(new(sourceId, sessionEpoch, "Player", 0, previousFrame), timeout, token, requireRevision: false); }
+        catch (GuaRemoteScreenshotException error) when (error.Error is GuaRemoteScreenshotError.Unsupported or
+            GuaRemoteScreenshotError.Headless or GuaRemoteScreenshotError.RenderingDisabled) { return null; }
+    }
+
+    private PlayerFrame CaptureViewport(UiSnapshotIdentity basis, TimeSpan timeout, CancellationToken token, bool requireRevision)
     {
         lock (gate)
         {
@@ -177,7 +190,7 @@ public sealed class BridgeObservations : IDisposable
                 token.ThrowIfCancellationRequested();
                 var actual = Identify();
                 if (actual.SourceId != basis.SourceId || actual.SessionEpoch != basis.SessionEpoch ||
-                    actual.UiRevision != basis.Revision) throw new InvalidOperationException("PlayerViewportChanged");
+                    requireRevision && actual.UiRevision != basis.Revision) throw new InvalidOperationException("PlayerViewportChanged");
             }
             CheckSource();
             var boundary = context.GetContextStatus();

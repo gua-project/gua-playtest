@@ -23,13 +23,23 @@ public sealed class RunBudget
     private readonly RunLimits limits;
     private long actions, reserved, decisions, actionDecisions, recovery;
     private readonly List<ActionReservation> reservations = [];
-    private readonly TimeSpan?[]? dispatchTimes;
+    private TimeSpan?[]? dispatchTimes;
     internal RunBudget(RunLimits limits, bool trackDispatchTimes)
     {
         this.limits = limits;
-        if (trackDispatchTimes && limits.MaxActions > 0)
+        if (trackDispatchTimes) TrackDispatchTimes();
+    }
+    // The execution owner opts into the same bounded clock history used by
+    // Checkpoints. Missing or overwritten dispatch times are never estimated.
+    internal void TrackDispatchTimes()
+    {
+        if (actions != 0 || Closed) throw new InvalidOperationException("DispatchHistoryAlreadyStarted");
+        if (dispatchTimes is null && limits.MaxActions > 0)
             dispatchTimes = new TimeSpan?[(int)Math.Min(limits.MaxActions, Math.Min(limits.MaxEvidenceItems, 1024))];
     }
+    internal TimeSpan? FrozenDispatchTime(long number) =>
+        Closed && dispatchTimes is not null && number > 0 && number <= actions && number > actions - dispatchTimes.Length
+            ? dispatchTimes[(number - 1) % dispatchTimes.Length] : null;
     public BudgetSnapshot Snapshot => new(actions, reserved, decisions, actionDecisions, recovery);
     internal bool Closed { get; private set; }
     internal IReadOnlyList<RunReason> Exhaustions => new[] {

@@ -61,6 +61,9 @@ internal static class ObservationRunCommand
             bool input = args[0] == "input-run";
             var scriptedTurns = scriptedExplore && args[0] == "explore";
             var options = selection ?? Parse(args, singleClick, sequence, input, scriptedTurns: scriptedTurns);
+            if (options.ContainsKey(PlayerVideoRecorder.Option) &&
+                (admission is not null || attemptRunId is not null || deployment is not null))
+                throw new InvalidDataException("RuntimeArgumentsInvalid");
             if (named is null) RuntimeRunTarget.RequireSupportedPlatform(options);
             if (options.ContainsKey("--network-profile") && (scriptedExplore || sequence))
                 throw new InvalidDataException("RuntimeArgumentsInvalid");
@@ -117,6 +120,11 @@ internal static class ObservationRunCommand
             int fileBytes = checked((int)Math.Min(16 * 1024 * 1024, (limits.TraceMaxBytes - 65536) / 2));
             var artifactLimits = new ArtifactLimits(fileBytes, limits.TraceMaxBytes, checked((int)Math.Min(100000, limits.TraceMaxEvents)), Math.Min(65536, fileBytes));
             var redactor = liveKey is null ? target.CreateRedactor() : RuntimeRunTarget.CreateRedactor(liveKey);
+            using var video = options.TryGetValue(PlayerVideoRecorder.Option, out var encoder)
+                ? new PlayerVideoRecorder(encoder.Single(), roots, OperatingSystem.IsWindows() &&
+                    target.Mode == HostMode.Launch && environment.Profile == "Player", clock, artifactLimits, redactor)
+                : null;
+            if (video is not null) run.Budget.TrackDispatchTimes();
             var store = attemptRunId is null ? RunArtifactStore.Create(destination, artifactLimits, redactor)
                 : RunArtifactStore.CreateForAttempt(destination, artifactLimits, redactor, attemptRunId);
             var scenarioFile = scenarioReport.Files.Values.Single(); var environmentFile = environmentReport.Files.Values.Single();
@@ -147,15 +155,18 @@ internal static class ObservationRunCommand
                 configured["targets"] = presses is null ? JsonSerializer.SerializeToNode(targets) : JsonSerializer.SerializeToNode(presses.Targets);
                 runtimeConfiguration = redactor.RedactDocument(JsonSerializer.SerializeToElement(configured), artifactLimits);
             }
+            if (video is not null)
+            {
+                var configured = JsonNode.Parse(runtimeConfiguration.GetRawText())!.AsObject();
+                configured["localVideo"] = video.Configuration();
+                runtimeConfiguration = redactor.RedactDocument(JsonSerializer.SerializeToElement(configured), artifactLimits);
+            }
             var runtimeHash = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(runtimeConfiguration)));
             var identity = new RunIdentity(scenario.ScenarioId, scenario.DefinitionVersion, scenarioFile.Sha256, environment.BuildId, runtimeHash);
             RunAdmission.Require(admission, store.RunId, identity, environmentFile.Sha256, token);
             var metadata = new RunArtifactMetadata(environment.Profile.ToLowerInvariant(),
-                [new("driver", driverName, "explicit-command"), new("clock", "real", "explicit-command"),
-                    target.BuildSetting,
-                    new("effectiveEnvironmentSha256", runtimeHash, "explicit-runtime-configuration"),
-                    new("maxDurationMilliseconds", limits.MaxDurationMilliseconds.ToString(CultureInfo.InvariantCulture), "scenario-environment-minimum")],
-                new Dictionary<string, string> { ["Gua.Testing"] = PackageCompatibility.PackageVersion },
+                GuaRunArtifacts.Settings(driverName, target.BuildSetting, runtimeHash, limits, environment, useLive),
+                GuaRunArtifacts.UsedVersions(),
                 [new("scenario", JsonSerializer.SerializeToElement(scenarioFile.CopyJson()), scenarioFile.CopyBytes(), Path.GetExtension(scenarioPath)),
                     new("environment", JsonSerializer.SerializeToElement(environmentFile.CopyJson()), environmentFile.CopyBytes(), Path.GetExtension(environmentPath)),
                     new("effective-runtime", runtimeConfiguration)], identity, DateTimeOffset.UtcNow);
@@ -185,7 +196,7 @@ internal static class ObservationRunCommand
                 lock (captureGate)
                 {
                     if (capturesClosed || inputReceipts.GetValueOrDefault(receipt.ActionExecutionId) == receipt) return;
-                    artifacts.Dispatch.Input.Take();
+                    artifacts.TakeInputAttempt();
                     inputReceipts[receipt.ActionExecutionId] = receipt;
                     if (capturesDisabled ||
                         receipt.State is GuaRemoteDispatchState.Completed or GuaRemoteDispatchState.Rejected &&
@@ -292,7 +303,11 @@ internal static class ObservationRunCommand
                                 artifacts.Trace.EndStep(step, GuaTraceOutcome.Passed);
                             }, artifacts.MarkCaptureFailure);
                         }
-                    }, live, program, RecordInput);
+                    }, live, program, RecordInput)
+                {
+                    PublicObserver = video is null ? null :
+                        (id, at, projection) => video.PublicState(artifacts.ObservationId(id), at, projection)
+                };
                 cleanup.Register(CleanupStage.ResourceRelease, explore.ReleaseAsync);
             }
             var preparation = target.DeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Explore, endpoint, environment.BuildId, "2", environment.Profile,
@@ -334,20 +349,29 @@ internal static class ObservationRunCommand
                     return false;
                 }, token, (snapshot, cancel) =>
                 {
+                    video?.Stop();
                     _ = live?.BeginClose();
                     observationTiming.ObservePrimary();
                     lock (captureGate)
                     {
                         capturesClosed = true;
                         artifacts.CloseActionWaits(snapshot, ref lastClick, inputReceipts, preparation.AcceptedSetup);
-                        if (scriptedTurns && explore is not null && !capturesDisabled)
+                        if ((scriptedTurns || useLive) && explore is not null && !capturesDisabled)
                             CaptureWithoutPrimaryAuthority(() => artifacts.RecordExploreFeedback(explore.Feedback, explore.OmittedFeedback),
                                 artifacts.MarkCaptureFailure);
                         return artifacts.ConfirmPrimaryAsync(snapshot, cancel);
                     }
-                });
+                }, video is null ? null : session =>
+                    video.Start(session.RunningOrigin!.Value, connector.Connection?.LastIdentity, endpoint,
+                        () => target.Verify(launcher.Process), limits));
             lock (captureGate) capturesClosed = true;
             var capturedRecording = recording?.Freeze();
+            if (video is not null)
+            {
+                var videoIdentity = VideoIdentity.From(store.RunId, identity, target.BuildSetting.Value);
+                store.OfferVideo(await video.FinishAsync(destination, videoIdentity, run.Budget,
+                    artifacts.Dispatches, run.Limits.CleanupTimeout));
+            }
             var completion = await CompletePreservingOutcomeAsync(artifacts, outcome, capturedRecording);
             return await CommandOutput.WriteAsync(output, diagnostics, json, outcome.Primary.Status.ToString(), outcome.Primary.Cause.Reason.ToString(),
                 completion.ExitCode(outcome), new { runId = store.RunId, artifactDirectory = store.DirectoryPath, connection = connector.Status(outcome.Primary.Cause.Reason),
@@ -361,6 +385,8 @@ internal static class ObservationRunCommand
                     decisions = run.Budget.Snapshot.Decisions, plannerRequests = explore?.Requests ?? 0,
                     plannerDecision = explore?.DecisionReference,
                     live = explore?.Live?.Report(),
+                    video = new { state = store.Video?.State ?? "NotRequested", manifestSha256 = store.Video?.Sha256,
+                        sharing = "NotApproved", transfer = "NotSent" },
                     pollsStarted = explore?.PollsStarted ?? 0, pollsCompleted = explore?.PollsCompleted ?? 0,
                     observationTiming = includeTimingDiagnostics ? observationTiming.Snapshot() : null,
                     lifecycleTiming = includeTimingDiagnostics ? lifecycleTiming.Snapshot() : null,
@@ -468,6 +494,7 @@ internal static class ObservationRunCommand
     {
         var allowed = new List<string> { "--network-profile", "--allow-root", "--scenario", "--environment", "--executable", "--executable-sha256", "--working-directory", "--output-root", "--argument", "--child-env" };
         if (singleClick) allowed.Add("--target-id");
+        allowed.Add(PlayerVideoRecorder.Option);
         if (selectProvider) allowed.AddRange(["--provider", "--share-video", "--live-key-source"]);
         if (input) allowed.AddRange([GameInputSequence.Semantic, GameInputSequence.Keyboard]);
         if (scriptedTurns) allowed.AddRange([ScriptedExploreOptions.ScriptOption, ScriptedExploreOptions.PolicyOption,

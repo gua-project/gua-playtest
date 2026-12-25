@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$Godot,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateRange(1024,65535)][int]$Port = 18547
+    [ValidateRange(1024,65535)][int]$Port = 18547,
+    [switch]$LongEnding
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Use Windows x64 and Godot 4.7 .NET.' }
@@ -28,6 +29,12 @@ foreach ($package in 'gua.core','gua.runtime') {
 $environment = Get-Content -LiteralPath "$PSScriptRoot/environment.json" -Raw | ConvertFrom-Json
 $environment.buildId = "sha256-$hash"
 $environment.connection.endpoint = "ws://127.0.0.1:$Port"
+$scripted = Get-Content -LiteralPath "$PSScriptRoot/recording-script.json" -Raw | ConvertFrom-Json
+if ($LongEnding) {
+    $environment.limits.waitTimeoutMilliseconds = 30000
+    $scripted.decisions += [pscustomobject]@{kind='wait'; durationMilliseconds=25000}
+}
+$scripted | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath "$stage/recording-script.json" -Encoding utf8NoBOM
 $environment | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath "$stage/environment.json" -Encoding utf8NoBOM
 Copy-Item -LiteralPath "$PSScriptRoot/scenario.json" -Destination $stage
 Write-Host "Staged $stage"

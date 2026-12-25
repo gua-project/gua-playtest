@@ -25,9 +25,26 @@ internal static class OfflineCommands
                 : static (input, roots, token) => StaticPathAuthority.Validator(roots).ValidateFileAsync(input, token);
             if (args[0] == "plan") return await PlanAsync(args, output, diagnostics, json, token, validateInput, resolvedSecrets);
             var options = Options.Parse(args[1..], args[0] == "report"
-                ? ["--allow-root", "--trace", "--run", "--output", "--qa-checkpoint", "--approve-sharing", "--reviewed-for-secrets"]
+                ? ["--allow-root", "--trace", "--run", "--output", "--qa-checkpoint", "--approve-sharing", "--reviewed-for-secrets",
+                    "--video-frames", "--qa-video", "--qa-output-root"]
                 : ["--allow-root", "--scenario", "--plan", "--environment", "--max-actions", "--max-duration-ms", "--deny-action"]);
             var roots = options.All("--allow-root");
+            if (options.Has("--qa-video") || options.Has("--qa-output-root"))
+            {
+                if (!json || !options.Has("--run") || roots.Length == 0 || options.Has("--trace") ||
+                    options.Has("--output") || options.Has("--video-frames") || !options.Has("--qa-video"))
+                    throw new InvalidDataException("CommandArgumentsRequired");
+                return await VideoSharing.ExecuteAsync(options.Required("--run"), roots, options.Required("--qa-video"),
+                    options.Optional("--qa-output-root"), options.Optional("--approve-sharing"), options.Has("--reviewed-for-secrets"),
+                    options.All("--qa-checkpoint"), output, diagnostics, token);
+            }
+            if (options.Optional("--video-frames") is { } range)
+            {
+                if (!json || !options.Has("--run") || roots.Length == 0 || options.Has("--trace") || options.Has("--output") ||
+                    options.Has("--qa-checkpoint") || options.Has("--approve-sharing") || options.Has("--reviewed-for-secrets"))
+                    throw new InvalidDataException("CommandArgumentsRequired");
+                return await LocalReport.IntervalAsync(options.Required("--run"), roots, range, output, diagnostics, token);
+            }
             if (options.Has("--qa-checkpoint") || options.Has("--approve-sharing") || options.Has("--reviewed-for-secrets"))
             {
                 if (!json || options.Has("--trace") || options.Has("--output") || roots.Length == 0 ||
@@ -105,7 +122,7 @@ internal static class OfflineCommands
         "RunScenarioMismatch", "SavedRecordingRequired", "ManagedRootInsideRun",
         "ReportTraceDirectoryRequired", "SavedTraceInvalidOrIncomplete", "ReportOutputInsideSource", "ReportOutputExists",
         "ReportWriteRejected", "ReportRunDirectoryRequired", "ReportSizeExceeded",
-        "SharingApprovalRequired", "CheckpointSharingRejected",
+        "SharingApprovalRequired", "CheckpointSharingRejected", "VideoUnavailable", "VideoRangeInvalid", "VideoSharingRejected",
         "SecretBindingInvalid", "SecretBindingNotReferenced", "SecretUnavailable", "PlanSecretCollision"
     };
 

@@ -17,6 +17,7 @@ public sealed partial class DashboardIndex
         CheckpointLabel[]? Labels, ReviewReceipt Receipt, string? BuildSha256);
     private readonly record struct ReviewReceipt(JsonElement? Checkpoints, bool? GoalVerified, bool GoalUnreadable)
     {
+        internal JsonElement? Video { get; init; }
         internal static ReviewReceipt Read(JsonElement completion, ResultDocument? result, bool goalWithoutSuccessCondition)
         {
             JsonElement? points = completion.TryGetProperty("checkpoints", out var saved) ? saved.Clone() : null;

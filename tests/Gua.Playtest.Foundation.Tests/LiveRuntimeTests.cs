@@ -207,6 +207,10 @@ public sealed partial class LivePlannerTests
             Assert.Throws<InvalidOperationException>(() => source.CapturePlayerFrame(other, Bound, default));
         using var debug = new BridgeObservations(endpoint, GuaObservationProfile.Debug, Bound, 100, 65536);
         Assert.Throws<InvalidOperationException>(() => debug.CapturePlayerFrame(basis, Bound, default));
+        Assert.Throws<InvalidOperationException>(() => debug.CaptureVideoFrame(basis.SourceId, basis.SessionEpoch, 0, Bound, default));
+        Assert.Throws<InvalidOperationException>(() => source.CaptureVideoFrame("another", basis.SessionEpoch, 0, Bound, default));
+        Assert.Throws<InvalidOperationException>(() => source.CaptureVideoFrame(basis.SourceId, basis.SessionEpoch + 1, 0, Bound, default));
+        Assert.Throws<InvalidOperationException>(() => source.CaptureVideoFrame(basis.SourceId, basis.SessionEpoch, ulong.MaxValue, Bound, default));
         Assert.False(host.TryConsumeScreenshotRequest(out _));
     }
 }
