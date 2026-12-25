@@ -87,4 +87,10 @@ Windows で [live-choice](../fixtures/live-choice) の Player 画面と公開目
 - `handoff-short-tail` / `01dca4b94b6a44aaad78f55d9f4adc1a` は Aborted、Partial、末尾 254,891 µs の欠損。`handoff-gap` / `b9b39c419099404299965b6ef4c15941` は Passed、Partial、末尾 3,377,417 µs の欠損。QA の 8 ファイルからも欠損期間と `count-2` の同期なしを照合しました（`qa-gap-renewed.json`）。直近の台本 3 Run は Gua 単独のプロセスでも確認しました（`renewed-trace.json`）。
 - Chrome ではフレーム 8 の指定が 1.035 秒から 1.034999 秒に丸められ、実際にフレーム 7 が描画されました。1 µs 未満の補正でも同じ絵が表示されました（`browser-ui-precise/measured.json`、`negative-seek.log`、`negative-double-seek.log`）。[回帰試験](../tools/review.test.mjs) を加え、指定時だけフレームの内側へ最大 4 µs 移動します。`browser-ui-frame.log` で両方の閲覧画面を再確認し、単体 HTML で 1 から 311 までの各フレームの表示番号と `requestVideoFrameCallback` の描画時刻が PTS と一致しました（`browser-ui-frame-frames.log`）。`audit2-frame-focused.trx` は 375 件成功です。
 
+### `93a0927` の配布試験とパイプラインの回帰
+
+- Windows の全テストは 4,058 件成功、macOS 専用の codesign 1 件をスキップしました（`93a0927-tests.log`）。新規 .NET ツールと展開した ZIP の 114 項目、オフライン契約試験、Node の 61 件も成功しました。配布した両形式の CLI で上記の実 AI 3 Run と台本などの 5 Run を読み、主結果、動画ハッシュ、表示順、時刻、欠損と操作の対応が一致しました（`93a0927-package-read.json`）。最初の比較処理が上限到達用の試験ログを通常の試験ログとして読み込んで失敗し、それぞれの形式から時間と枚数を取得して再照合しました。
+- ZIP 版でプレビューし、ツール版で承認不足、別の Run、別のハッシュ、進捗選択の変更を拒否しました。選択と承認が一致する場合だけ QA が中断例を読み、転送状態は NotSent でした（`93a0927-approvals.json`）。HTML の出力先を許可しなかった検証では書き込みが拒否され、出力先を許可した試行で到達履歴、再生できない項目の無効化、欠損表示を確認しました（`93a0927-partial-approved.log`）。
+- 手動パイプラインから録画を指定でき、アップロード処理の経路にも進めました。実転送はしていません。`pipeline-before/outcomes.json` で実行引数やビルド段階まで進んだことを、`negative-pipeline-video.trx` で拒否を期待する 6 件の失敗を確認しました。[PipelineTests](../tests/Gua.Playtest.Foundation.Tests/PipelineTests.cs) の `PipelineRejectsVideoBeforeBuildingLaunchingOrHandingOffTheRun` などで、登録・起動・外部プロバイダーへの引き渡し前に拒否し、同名の子プロセス引数は残すことを検証します。手動・自動ともプロファイル読み取り時に共通の引数解析を使います。修正後に 3 種類のモードが PipelineProfileInvalid で終了し（`pipeline-after/outcomes.json`）、再生、プロファイル、キューを含む関連試験は 154 件成功しました（`audit3-profiles.trx`）。
+
 実 AI の表の 3 件は後続の保存・表示修正前の試行です。最終版の追加試験は PR に記載します。Windows 以外の収録、他エンジン、実 Codex、実 Cloud への転送、録画後の外部 AI 解析は未検証です。[#92](https://github.com/gua-project/gua-playtest/issues/92) の公開版への移行、同意撤回・既存キューの移行、[QA #65](https://github.com/gua-project/gua-qa/issues/65) の解析は別の範囲です。

@@ -368,6 +368,8 @@ Scenario・Plan・入力権限の制限、Run 結果と Trace の保存規則は
 
 `gua-playtest pipeline --config <絶対パス> --json` は、承認済みのローカル JSON から1回の実行を開始する。Cloud 登録や資格情報は不要。Windows のヘッドレス Runner では同じ引数配列を profiles.json のプロファイル ID に登録する。Cloud が選ぶのは ID だけで、ビルドコマンド・接続先・成果物の場所は手元で決める。
 
+パイプラインの `run` では `--record-video` を指定できない。ローカルで収録するときは [録画対応の実行コマンド](run-video.md) を直接使う。
+
 | mode | 起動までの工程 |
 | --- | --- |
 | test-only | `run` に既存の製品 CLI 引数をそのまま記述。Windows の既存 EXE の起動、または Windows/macOS から起動済みゲームへの認証付き LAN Attach。 |

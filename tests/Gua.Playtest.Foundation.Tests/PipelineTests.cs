@@ -10,6 +10,53 @@ public sealed class PipelineTests : IDisposable
     public void Dispose() => Directory.Delete(root, true);
 
     [Theory]
+    [InlineData("test-only", "observe-run", false)]
+    [InlineData("test-only", "click-run", true)]
+    [InlineData("test-only", "scripted-explore-run", true)]
+    [InlineData("build-test", "observe-run", false)]
+    [InlineData("build-deploy-test", "fixed-click-run", true)]
+    public async Task PipelineRejectsVideoBeforeBuildingLaunchingOrHandingOffTheRun(string mode, string command, bool upload)
+    {
+        var file = Path.Combine(root, "pipeline.json");
+        File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            mode,
+            run = new[] { command, "--argument", "--record-video", "--record-video", Path.Combine(root, "ffmpeg.exe") },
+            buildConfig = mode == "test-only" ? null : Path.Combine(root, "missing.json"),
+            product = mode == "test-only" ? null : "game.exe",
+            uploadProvider = upload ? Path.Combine(root, "missing-uploader") : null
+        }));
+        using var output = new StringWriter();
+        string[] flags = upload ? ["--upload"] : [];
+        Assert.Equal(2, await CliApplication.ExecuteAsync(["pipeline", "--config", file, .. flags, "--json"], output));
+        using var response = JsonDocument.Parse(output.ToString());
+        Assert.False(response.RootElement.TryGetProperty("run", out _), "Entered the upload path");
+        Assert.Equal("PipelineProfileInvalid", response.RootElement.GetProperty("code").GetString());
+        await Assert.ThrowsAsync<InvalidDataException>(() => PipelineCommand.ReadAsync(file, default));
+        if (!OperatingSystem.IsWindows()) return;
+        using var registration = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync(["profile", "add", "sample", "--pipeline", file,
+            "--origin", "https://cloud.test", "--project", "project", "--device", "lab", "--json"], registration));
+        using var result = JsonDocument.Parse(registration.ToString());
+        Assert.Equal("ProfilePipelineInvalid", result.RootElement.GetProperty("code").GetString());
+    }
+
+    [Theory]
+    [InlineData("observe-run")]
+    [InlineData("fixed-click-run")]
+    [InlineData("replay-run")]
+    public async Task ChildVideoArgumentIsNotARecordingRequest(string command)
+    {
+        var file = Path.Combine(root, "pipeline.json");
+        string[] flags = command == "replay-run" ? ["--allow-candidate"] : [];
+        string[] run = [command, .. flags, "--argument", "--record-video"];
+        File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(new { mode = "test-only", run }));
+        Assert.Equal(run, (await PipelineCommand.ReadAsync(file, default)).Profile.Run);
+    }
+
+    [Theory]
+    [InlineData("observe-run", "--record-video", false)]
+    [InlineData("observe-run", "--record-video", true)]
     [InlineData("observe-run", "--working-directory", false)]
     [InlineData("click-run", "--executable", false)]
     [InlineData("replay-run", "--network-profile", false)]

@@ -37,8 +37,7 @@ internal static class ProfileCommand
 
             problem = "ProfileRunArgumentsInvalid";
             var command = profile.Run[0];
-            var options = command == "replay-run" ? ReplayRunCommand.Parse(profile.Run)
-                : ObservationRunCommand.Parse(profile.Run, command != "observe-run", command == "fixed-click-run");
+            var options = PipelineCommand.ParseRun(profile.Run);
             foreach (var key in new[] { "--allow-root", "--output-root", "--scenario", "--environment", "--plan", "--managed-root" })
                 if (options.TryGetValue(key, out var paths) && paths.Any(path => !Path.IsPathFullyQualified(path)))
                     return await Fail("ProfileAbsolutePathRequired " + key);

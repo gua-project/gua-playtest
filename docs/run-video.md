@@ -5,7 +5,7 @@ Scenario を実行した後で、ゲームを立ち上げ直さずに演出、�
 - 既定で録画は無効です。Windows x64 でローカル起動する Player の実行引数に `--record-video <ffmpeg.exe の絶対パス> --allow-root <そのディレクトリ>` を追加します。対象は `observe-run`、`click-run`、`fixed-click-run`、`input-run`、`scripted-explore-run`、`explore-run`、`explore --planner-script` です。各コマンドの起動条件と権限はそのまま適用します。
 - 信頼できるローカルの FFmpeg（libx264 対応）と同じ場所の `ffprobe.exe` を用意します。CLI はツールをダウンロードせず、PATH から別の実行ファイルを探すこともありません。検証した組み合わせは FFmpeg / ffprobe 8.1.1 と Godot 4.7 .NET です。
 - [Live Planner](live-planner.md) の `--share-video player` は外部 AI にゲーム画面を渡す個別の指定です。録画・録画後の AI 解析・Cloud 共有の許可はそれぞれ独立です。`--record-video` はローカルに保存するだけです。
-- Replay は Gua の操作 Recording を使います。動画から操作を生成しません。Replay、パイプライン実行、リモート接続、Debug、モバイルは今回の録画対象外です。対象外のコマンドは指定を拒否することがあります。
+- Replay は Gua の操作 Recording を使います。動画から操作を生成しません。Replay、パイプライン実行、リモート接続、Debug、モバイルは今回の録画対象外です。`pipeline` の `run` に `--record-video` を指定すると、プロファイルの登録やビルド・起動の前に拒否します。これはアップロード指定の有無にかかわらず適用されます。
 
 ## 例を試す
 
