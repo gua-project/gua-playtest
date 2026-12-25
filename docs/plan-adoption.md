@@ -43,7 +43,7 @@ issue a trial. ReplayDriver has no Planner port, certifying an AI-free trial.
 Trial publication copies immutable `run.json`, `result.json` and `completion.json` into the candidate,
 checks their hashes against the bytes originally published by the same live store,
 rechecks raw and decoded summary content with the host Plan secret policy,
-then signs their hashes, Run identity and progress in `proof.json`. Temporary Run
+then signs their hashes, the trial ID, Run identity and progress in `proof.json`. Temporary Run
 storage can be removed afterwards. Plan never contains its own hash or adoption
 state. `AcceptAsync` verifies the current graph, signed proof and summaries,
 requires explicit adoption and approval of expectations, and creates `accepted.json`
@@ -53,6 +53,19 @@ identities and reapplies the current host secret policy to retained summaries,
 signed payloads and envelopes. A strengthened policy can invalidate older trial
 or adoption evidence; verification preserves those files and refuses authority.
 Publication never overwrites an existing file or adoption.
+
+The packaged `plan review --managed-root <root> --plan <path> [--trial <id>]`
+calls `ReviewAsync` on the existing private root. It verifies current hashes
+and any adoption marker. A selected trial must match its signed directory ID,
+including when another trial used identical inputs. Without an explicit trial,
+review reports the adopted Run if present. It never chooses the latest trial,
+recreates a missing key or publishes approval. Its summary omits condition
+operands, observations and paths. Review the actual managed inputs separately.
+
+Pending proofs issued before the trial ID was signed require a new full trial.
+For an existing adoption only, the original signed marker can supply that
+binding if its selected trial, Run and all evidence still match. Review and
+execution preserve the original signed files without migration.
 
 Summary copies retain the Run store's explicit per-file limit (up to 16 MiB) in
 the signed proof; candidate inputs retain the 4 MiB contract limit. A cancellation

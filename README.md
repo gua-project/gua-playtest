@@ -17,6 +17,7 @@ Explore と Replay では、開始時の所持、実行中の取得・再取得�
 Windowsの明示的な固定1クリックと公式Recording保存は [click-run](docs/single-ui-runtime.md)、読取専用実行は [observe-run](docs/observation-runtime.md) を参照する。
 ゲームが公開したボタンや物理キーの入力には [input-run](docs/gua-bridge.md#input-run) を使う。[開始条件とロードの承認](docs/preparation.md#fixture-load) は起動時と既存ゲームへの接続時で分ける。
 保存済みの UI 操作列を再生し、初期条件・途中の検証点・Goal を確認するには [replay / replay-run](docs/replay-runtime.md) を参照する。
+採用前は [plan review](docs/cli.md#plan-候補の作成と採用) で、候補のハッシュ・検証点と完走した試行の Run ID を照合できる。
 [GPT-Live-1.2 による選択式プレイ](docs/live-planner.md) は、Windows で公開用の Player 画面を共有し、Runner が許可した UI のクリックを提案する。映像の外部送信と API 課金には実行ごとの明示指定が必要。マイクもデスクトップ全体の共有も使わない。通常の Replay・report・検証は Live に接続しない。
 
 Windows の Player で複数の操作を提案し、観測・待機・停滞からの回復を試すには [explore --planner-script](docs/planner-exploration.md) を使う。台本と操作権限・公開範囲は別々に指定する。外部 LLM は呼ばない。

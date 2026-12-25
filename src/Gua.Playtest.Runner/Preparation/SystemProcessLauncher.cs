@@ -16,6 +16,7 @@ public sealed class SystemProcessLauncher : IProcessLauncher
         "CODEX_API_KEY", "CODEX_AUTH_TOKEN", "CHATGPT_AUTH_TOKEN"
     };
 
+    internal static bool IsPlannerCredential(string name) => PlannerCredentialNames.Contains(name);
     internal static void RemovePlannerCredentials(ProcessStartInfo start)
     {
         foreach (var name in start.Environment.Keys.Where(PlannerCredentialNames.Contains).ToArray())
@@ -24,14 +25,16 @@ public sealed class SystemProcessLauncher : IProcessLauncher
 
     private readonly Guid deviceId;
     private readonly string? expectedHash;
+    private readonly string[] privateVariables = [];
     internal IOwnedProcessIdentity? Process { get; private set; }
 
     public SystemProcessLauncher() => deviceId = Guid.NewGuid();
 
-    internal SystemProcessLauncher(Uri endpoint, string expectedHash)
+    internal SystemProcessLauncher(Uri endpoint, string expectedHash, IEnumerable<string>? privateVariables = null)
     {
         deviceId = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(endpoint.AbsoluteUri)).AsSpan(0, 16));
         this.expectedHash = expectedHash;
+        this.privateVariables = privateVariables?.ToArray() ?? [];
     }
 
     public ValueTask<IOwnedProcess> LaunchAsync(LaunchCommand command, CancellationToken cancellationToken)
@@ -53,7 +56,7 @@ public sealed class SystemProcessLauncher : IProcessLauncher
         var host = new ExecutionHost(Path.Combine(DeviceReservation.DirectoryPath, "desktop"), Path.GetDirectoryName(command.Executable)!);
         var ready = new TaskCompletionSource<Session>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var lifetime = host.RunAsync(new ExistingProduct(new Product(name, name, hash)), new Device(deviceId, command),
+        var lifetime = host.RunAsync(new ExistingProduct(new Product(name, name, hash)), new Device(deviceId, command, privateVariables),
             new StartMode.Launch(), (context, _) =>
             {
                 ready.SetResult((Session)context.Session);
@@ -65,15 +68,15 @@ public sealed class SystemProcessLauncher : IProcessLauncher
         return Process = new Owned(session, release, lifetime, token);
     }
 
-    private sealed class Device(Guid id, LaunchCommand command) : IDeviceProvider
+    private sealed class Device(Guid id, LaunchCommand command, string[] privateVariables) : IDeviceProvider
     {
         public Guid DeviceId => id;
-        public IDeviceSession Open() => new Session(command);
+        public IDeviceSession Open() => new Session(command, privateVariables);
     }
 
     // QA 1.0 LocalProcessDevice assumes the executable directory, inherits the console and
     // kills a process tree. Playtest requires per-game settings and ownership of one handle.
-    private sealed class Session(LaunchCommand command) : ILaunchedProcessSession
+    private sealed class Session(LaunchCommand command, string[] privateVariables) : ILaunchedProcessSession
     {
         private Process? child;
         public int ProcessId { get; private set; }
@@ -89,6 +92,8 @@ public sealed class SystemProcessLauncher : IProcessLauncher
                 RedirectStandardOutput = true, RedirectStandardError = true
             };
             foreach (var argument in command.Arguments) start.ArgumentList.Add(argument);
+            // A bound Replay value may only travel as a sensitive Gua action.
+            foreach (var variable in privateVariables) start.Environment.Remove(variable);
             if (command.EnvironmentVariables is { } environment)
             {
                 if (environment.Count > 32 || environment.Any(pair => string.IsNullOrWhiteSpace(pair.Key) ||

@@ -49,6 +49,14 @@ internal sealed class RuntimeRunTarget : IDisposable
         BuildSetting = new("gameBuildId", profile.Build, "authenticated-game-ui-marker");
     }
 
+    // A child argument can itself spell "--network-profile". Only a parsed
+    // attachment option permits macOS here. Named iOS devices use their own path.
+    internal static void RequireSupportedPlatform(IReadOnlyDictionary<string, List<string>> options)
+    {
+        if (!OperatingSystem.IsWindows() && !(OperatingSystem.IsMacOS() && options.ContainsKey("--network-profile")))
+            throw new InvalidDataException("WindowsRuntimeRequired");
+    }
+
     internal static async Task<RuntimeRunTarget> OpenAsync(Dictionary<string, List<string>> options,
         List<string> roots, EnvironmentDocument environment, bool playerChild, CancellationToken token, PipelineIosTarget? deployment = null,
         (IosDeviceSettings Settings, string Key)? named = null)

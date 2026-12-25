@@ -117,7 +117,7 @@ public sealed class GuardedUiClick : IDisposable
     // A replay attempt must resolve the same unique selector again, on the
     // revision submitted to the host. Never dispatch to a prior query result.
     internal GuardedUiReceipt Dispatch(JsonObject selector, GuaActionRequest request, Action beforeDispatch,
-        CancellationToken token, TaskCompletionSource? published = null, int? replayStep = null)
+        CancellationToken token, TaskCompletionSource? published = null, int? replayStep = null, UiReplayWait? replayWait = null)
     {
         lock (gate)
         {
@@ -127,7 +127,8 @@ public sealed class GuardedUiClick : IDisposable
             {
                 ReplayStep = replayStep,
                 ActionExecutionId = Guid.NewGuid().ToString("N"),
-                ActionId = JsonNamingPolicy.CamelCase.ConvertName(request.Action.ToString()),
+                // Replay permissions and v1 Recording actions share the Gua wire ID.
+                ActionId = JsonNamingPolicy.SnakeCaseLower.ConvertName(request.Action.ToString()),
                 Selector = JsonSerializer.SerializeToElement(selector)
             };
             token.ThrowIfCancellationRequested();
@@ -139,6 +140,7 @@ public sealed class GuardedUiClick : IDisposable
                 !string.Equals(document.GetProperty("profile").GetString(), profile.ToString(), StringComparison.OrdinalIgnoreCase))
                 return receipt = receipt with { Reason = "identity-mismatch" };
             var matches = observation.Query(BridgeSelectors.Ui(selector));
+            replayWait?.CheckQuery(matches);
             if (!matches.Valid || matches.Matches.Count != 1 || matches.Matches[0].Id != request.NodeId)
                 return receipt = receipt with { Reason = "target-unavailable" };
             using var tree = JsonDocument.Parse(observation.GetUiTreeJson());

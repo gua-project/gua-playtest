@@ -39,15 +39,16 @@ internal static class ReplayRunCommand
     }
 
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken token,
-        Func<RunStartIdentity, CancellationToken, bool>? admission = null, bool includeTimingDiagnostics = true, PipelineIosTarget? deployment = null, string? attemptRunId = null)
+        Func<RunStartIdentity, CancellationToken, bool>? admission = null, bool includeTimingDiagnostics = true, PipelineIosTarget? deployment = null,
+        string? attemptRunId = null, bool allowSecretBindings = false)
     {
+        var resolvedSecrets = new List<string>();
         try
         {
             token.ThrowIfCancellationRequested();
 
-            if (!OperatingSystem.IsWindows() && !(OperatingSystem.IsMacOS() && args.Contains("--network-profile", StringComparer.Ordinal)))
-                throw new InvalidDataException("WindowsRuntimeRequired");
-            var options = Parse(args);
+            var options = Parse(args, allowSecretBindings);
+            RuntimeRunTarget.RequireSupportedPlatform(options);
             string One(string name) => options.TryGetValue(name, out var values) && values.Count == 1 ? values[0] : throw new InvalidDataException("RuntimeArgumentsRequired");
             var roots = options.GetValueOrDefault("--allow-root") ?? throw new InvalidDataException("RuntimeArgumentsRequired");
             _ = new AllowedPaths(roots);
@@ -60,7 +61,11 @@ internal static class ReplayRunCommand
             token.ThrowIfCancellationRequested();
             if (!planReport.IsValid || !environmentReport.IsValid || planReport.Document is not ReplayPlanDocument plan ||
                 environmentReport.Document is not EnvironmentDocument environment) throw new InvalidDataException("RuntimeInputInvalid");
-            var (planFile, scenarioFile, recordingFile, replay, policy, limits, precondition, setup) = Resolve(planReport, plan, environment, options);
+            var supplies = options.TryGetValue("--secret-env", out var bindings)
+                ? PlanSecretBindings.Resolve([planReport.Files.Values.Single(f => f.Sha256 == plan.Recording.Sha256).CopyJson()],
+                    bindings, resolvedSecrets, forReplay: true) : new PlanSecretBindings();
+            var (planFile, scenarioFile, recordingFile, replay, policy, limits, precondition, setup) =
+                Resolve(planReport, plan, environment, options, supplies.Values);
             var scenario = replay.CopyScenario();
             // Windows share locks bind acceptance checks, retained playback and trial publication
             // to the same three original inputs. No path is reopened for playback.
@@ -70,7 +75,13 @@ internal static class ReplayRunCommand
             PackageCompatibility.CheckNative();
             var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
             using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, environment.Profile == "Player", token, deployment);
-            var redactor = target.CreateRedactor();
+            var redactor = resolvedSecrets.Count == 0 ? target.CreateRedactor()
+                : new PersistenceRedactor(resolvedSecrets, ["password", "token", "authorization", "secretValue"]);
+            if (resolvedSecrets.Count != 0 && (target.Launch is null ||
+                args.Any(arg => redactor.Redact(arg) != arg) ||
+                !redactor.IsSafeUtf8(environmentReport.Files.Values.Single().CopyBytes()) ||
+                !CommandOutput.SafeJson(environmentReport.Files.Values.Single().CopyJson().ToJsonString(), redactor)))
+                throw new InvalidDataException("PlanSecretCollision");
             var (manager, accepted) = await CheckAdoptionAsync(managedRoot, planPath, replay, redactor, options.ContainsKey("--allow-candidate"), token);
             var driverName = "guarded-ui-replay";
             var endpoint = target.Endpoint;
@@ -93,7 +104,14 @@ internal static class ReplayRunCommand
             var runtimeConfiguration = target.Configuration(environmentCopyHash, limits, redactor, artifactLimits, setup: setup);
             var configuration = JsonNode.Parse(runtimeConfiguration.GetRawText())!.AsObject();
             configuration["driver"] = driverName; configuration["planSha256"] = replay.PlanSha256; configuration["recordingSha256"] = replay.RecordingSha256;
+            // Availability is a preparation fact, including for a suffix later
+            // omitted by onGoal. Only confirmed receipts establish actual use.
+            if (supplies.Values.Count != 0)
+                configuration["secretInputs"] = JsonSerializer.SerializeToNode(supplies.Values.Keys.Order(StringComparer.Ordinal)
+                    .Select(key => new { secretKey = key, available = true }));
             runtimeConfiguration = JsonSerializer.SerializeToElement(configuration);
+            if (supplies.Values.Count != 0 && !CommandOutput.SafeJson(runtimeConfiguration.GetRawText(), redactor))
+                throw new InvalidDataException("PlanSecretCollision");
             var runtimeHash = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(runtimeConfiguration)));
             var identity = new RunIdentity(scenario.ScenarioId, scenario.DefinitionVersion, scenarioFile.Sha256, environment.BuildId, runtimeHash);
             RunAdmission.Require(admission, store.RunId, identity, environmentFile.Sha256, token);
@@ -135,7 +153,7 @@ internal static class ReplayRunCommand
                     capturesDisabled = !replayTrace.Record(artifacts, beforeStep, receipt);
                 }
             }
-            var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value);
+            var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value, supplies.Variables);
             var connector = new RuntimeRunConnector(address =>
             {
                 target.Verify(launcher.Process);
@@ -228,17 +246,21 @@ internal static class ReplayRunCommand
                     persistence = completion.Persistence.Failure.ToString() }, redactor);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
-        { return await CommandOutput.WriteAsync(output, diagnostics, json, "Interrupted", "CommandInterrupted", 4); }
+        { return await Failure("Interrupted", "CommandInterrupted", 4); }
         catch (InvalidDataException error) when (Refusals.Contains(error.Message))
-        { return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", error.Message, 2); }
+        { return await Failure("Invalid", error.Message, 2); }
         catch (Exception)
-        { return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "ReplayRuntimeRejected", 2); }
+        { return await Failure("Invalid", "ReplayRuntimeRejected", 2); }
+
+        Task<int> Failure(string status, string code, int exit) => resolvedSecrets.Count == 0
+            ? CommandOutput.WriteAsync(output, diagnostics, json, status, code, exit)
+            : CommandOutput.WriteKnownFailureAsync(output, diagnostics, json, status, code, exit, resolvedSecrets);
     }
     internal sealed record ResolvedInputs(ValidatedFile Plan, ValidatedFile Scenario, ValidatedFile Recording,
         ResolvedReplay Replay, GuardedUiReplayPolicy Policy, ResourceLimits Limits, PreparedCondition? Setup, ApprovedUiSetup? Fixture);
 
     internal static ResolvedInputs Resolve(StaticValidationReport report, ReplayPlanDocument plan, EnvironmentDocument environment,
-        Dictionary<string, List<string>> options)
+        Dictionary<string, List<string>> options, IReadOnlyDictionary<string, string>? supplies = null)
     {
         var planFile = report.Files.Values.Single(f => f.CopyJson()["kind"]?.GetValue<string>() == "replayPlan");
         var scenarioFile = report.Files.Values.Single(f => f.Sha256 == plan.Scenario.Sha256);
@@ -255,7 +277,7 @@ internal static class ReplayRunCommand
         var limits = effective.Limits;
         var setup = ApprovedUiSetup.Resolve(scenario, environment, options);
         var policy = new GuardedUiReplayPolicy(effective.ActionIds, environment.Permissions.Reads,
-            checked((int)limits.MaxObservationNodes), checked((int)limits.MaxObservationBytes))
+            checked((int)limits.MaxObservationNodes), checked((int)limits.MaxObservationBytes), supplies ?? new Dictionary<string, string>())
             { SetupTargetId = setup?.TargetId };
         var window = TimeSpan.FromMilliseconds(Math.Min(limits.MaxDurationMilliseconds,
             Math.Min(limits.MaxSegmentMilliseconds, limits.WaitTimeoutMilliseconds)));
@@ -291,13 +313,15 @@ internal static class ReplayRunCommand
         "RuntimeExecutableOutsideRoots", "RuntimeWorkingDirectoryOutsideRoots", "RuntimeOutputOutsideRoots", "RuntimeBuildIdentityInvalid",
         "RuntimeBuildHashMismatch", "WindowsLoopbackRequired", "RuntimeChildEnvironmentInvalid", "RuntimeSaveOutsideRoots",
         "RuntimeStorageUnavailable", "ObservationOnlyCapabilityUnavailable", "RuntimeArgumentsInvalid", "RunAdmissionRejected", "RunAdmissionFailed",
-        "ReplayLaneUnsupported", "ReplayInputChanged", "ManagedPlanRequired", "ReplayCandidateNotAccepted", ApprovedUiSetup.Refusal
+        "ReplayLaneUnsupported", "ReplayInputChanged", "ManagedPlanRequired", "ReplayCandidateNotAccepted", ApprovedUiSetup.Refusal,
+        "SecretBindingInvalid", "SecretBindingNotReferenced", "SecretUnavailable", "PlanSecretCollision", "CommandInputRejected"
     };
-    internal static Dictionary<string, List<string>> Parse(string[] args)
+    internal static Dictionary<string, List<string>> Parse(string[] args, bool allowSecretBindings = false)
     {
         // A launch mapping is never implicit consent to alter an attached game.
         var allowed = new List<string> { "--network-profile", "--allow-root", "--plan", "--managed-root", "--allow-candidate", "--environment", "--executable", "--executable-sha256", "--working-directory", "--output-root", "--argument", "--child-env" };
         allowed.AddRange([ApprovedUiSetup.LaunchOption, ApprovedUiSetup.AttachOption]);
+        if (allowSecretBindings) allowed.Add("--secret-env");
         if (args.Length > 256) throw new InvalidDataException("RuntimeArgumentsRequired");
         var result = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         for (int i = 1; i < args.Length; i++)
@@ -308,9 +332,11 @@ internal static class ReplayRunCommand
             if (value.Length > 4096 || value.Contains('\0'))
                 throw new InvalidDataException("RuntimeArgumentsInvalid");
             if (!result.TryGetValue(name, out var values)) result.Add(name, values = []);
-            if (values.Count != 0 && name is not ("--allow-root" or "--argument" or "--child-env")) throw new InvalidDataException("RuntimeArgumentsInvalid");
+            if (values.Count != 0 && name is not ("--allow-root" or "--argument" or "--child-env" or "--secret-env")) throw new InvalidDataException("RuntimeArgumentsInvalid");
             values.Add(value);
         }
+        if (result.ContainsKey("--secret-env") && (result.ContainsKey("--network-profile") || !result.ContainsKey("--executable")))
+            throw new InvalidDataException("RuntimeArgumentsInvalid");
         return result;
     }
 }

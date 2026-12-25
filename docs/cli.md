@@ -19,7 +19,7 @@
 | `source-prepare` / `build` / [`pipeline`](#プレイテストパイプライン) | パイプラインでは指定されたゲームを実行 | ソース・ビルド失敗時には実行を開始しません。 |
 | `device add` / `device update` / `deploy-ios` / `runtime-network` | [端末登録と LAN 接続](#開発用-runtime-の-lan-観測) | 登録には認証済みゲームのビルド照合が必要です。 |
 | `dashboard` | なし | 保存済み Run の一覧をローカルで表示します。 |
-| `plan create` / `plan accept` | なし | Plan 候補を作り、保存された試行の証拠に基づいて明示採用します。 |
+| `plan create` / `plan review` / `plan accept` | なし | Plan 候補を作り、保存された試行を照合して明示採用します。 |
 | 台本指定のない `explore` / 接続先指定のない `replay` | なし。入力の検証と上限の解決まで | 有効な入力でも終了 2 の `ProductionRuntimeUnavailable` を返します。 |
 | [`explore --planner-script`](planner-exploration.md) | Windows の Player を起動し、JSON の提案を1件ずつ検証して実行 | 観測・待機・UI クリック・ボタンと物理キーの単発入力・有限回復。操作許可と公開範囲は実行者が指定します。 |
 | [`observe-run`](observation-runtime.md) | Windows でゲームを起動・接続し、観測のみ | 実行ファイルと接続先の所有権を確かめ、Scenario を評価します。 |
@@ -48,6 +48,7 @@ schema export --output <local-directory>
 doctor --native
 dashboard --registry <file> --artifact-root <existing-directory> --allow-root <existing-directory> --port <1024..65535> [--max-file-bytes <256..16777216>]
 plan create --managed-root <private-root> --allow-root <input-root> --scenario <file> (--recording <file> | --from-run <run-directory>) --timing <recorded|conditionSynchronized>
+plan review --managed-root <private-root> --plan <managed-plan.json> [--trial <trial-id>]
 plan accept --managed-root <private-root> --plan <managed-plan.json> --trial <trial-id> --approve --approve-expectations
 report --allow-root <existing-directory> --trace <saved-trace-directory> [--output <new-html>]
 report --allow-root <existing-directory> --run <saved-run-directory> [--output <new.html>]
@@ -105,11 +106,19 @@ QA の回数は初期成立を含み、時刻はマイクロ秒です。確認�
 
 候補には検証済みの Scenario と Recording の元バイト列をハッシュとともに保持します。採用には２つの承認フラグと、`ReplayDriver` と保存処理を通じて AI なしで最後まで実行した試行が必要です。偽造・古い証拠、未完了や `onGoal` の試行は拒否します。証拠 JSON だけでは採用できません。詳しくは [Plan の採用契約](plan-adoption.md) を参照してください。
 
-秘密情報を参照する場合は、どちらの Plan コマンドでも `--secret-env <secretKey>=<environment-variable-name>` を必要な数だけ指定できます。
+`plan review` は読み取り専用です。試行前は Plan・Scenario・Recording の SHA-256、再生方針、操作数、初期条件と Goal の有無、検証点の位置と期限を確認できます。期待値そのものは管理先の Scenario と Plan を開いて確認してください。秘密値、観測値、条件の中身は表示しません。
+
+1. 候補試行の `details.trialId` を `--trial` に渡します。署名、保存した Run の要約、現在のファイルとの一致を調べます。
+2. `--json` の `details.readyForApproval` が `true` で、`details.trial.runId` と `details.trial.environmentSha256` が意図した試行と一致することを確認します。候補の確認だけでは採用されません。
+3. 採用後は `--trial` を省くと、採用時の試行と Run を再検証します。後の試行を指定しても `acceptedTrialId` と `acceptedRunId` は元の採用を示します。
+
+試行 ID を署名に含まない旧形式の未採用候補は、現在のバージョンで再試行してください。旧形式で採用済みの Plan は、採用時の署名が試行 ID と Run の両方に一致する場合に限り引き続き使えます。
+
+秘密情報を参照する場合は、各 Plan コマンドと [Windows で直接起動する Replay](replay-runtime.md#sensitive-ui-input) に `--secret-env <secretKey>=<environment-variable-name>` を必要な数だけ指定します。
 
 - ホストプロセスは参照されたキーだけを解決し、環境変数を列挙しません。指定漏れ、重複、未参照の指定は拒否します。上限は 1024 キー、65536 文字です。
 - `PlanManager` と共通の `PersistenceRedactor` が、解決済みの値と `password`、`token`、`authorization`、`secretValue` のフィールド名を検査します。既知の秘密と衝突する入力はバイト列を固定して公開する前に拒否します。Goal や Recording の意味を書き換えたり、秘密の参照キーを値に置き換えたりしません。
-- CLI は秘密参照の確認に使った入力のハッシュを `PlanCommand` 経由で `PlanManager` に渡します。Scenario、Recording、Plan が途中で差し替わった場合は候補や採用結果の公開前に拒否します。管理用の保存ルートと採用の権限を証明するキーは、ホストで非公開にします。
+- CLI は秘密参照の確認に使った入力のハッシュを `PlanManager` に渡します。Scenario、Recording、Plan が途中で差し替わった場合は確認・候補作成・採用時の再検証で拒否します。管理用の保存ルートと採用の権限を証明するキーは、ホストで非公開にします。
 - テキストでも JSON でも、診断コードや候補のパスを含む応答全体を公開前に検査します。別の指定が欠けている場合や中断・ポリシー構築の失敗時にも、解決済みの値を保護します。秘密と衝突する診断は出しません。通常のフィールド名から漏れる場合は内容を含まない JSON を返します。どの JSON 値でも漏れる場合は出力せず、候補や採用結果も公開しません。
 
 ## `explore` と `replay` が決める上限

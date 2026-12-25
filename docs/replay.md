@@ -108,6 +108,16 @@ Plan to condition-synchronized timing.
 Only the seven public UI actions are admitted; game-input-only and mixed batches are
 Unsupported before operation approval.
 
+Both UI adapters validate the v1 wait shape and each tree read by Gua.
+Status reads around the sample must agree on the session and revision.
+The tree must match that revision and any supplied epoch, with unique node
+IDs. A numeric or boolean value cannot satisfy a string wait. A later
+selector query cannot validate a discarded sample. Guarded reads must also
+belong to the prepared session, and each new dispatch guard must retain
+its source and epoch. The leased adapter resolves all sensitive
+supplies in the batch before its first action. The [guarded CLI](replay-runtime.md#sensitive-ui-input)
+checks them across all batches before launching the game.
+
 The legacy `GuaUiReplay` UI wire v1 path lacks atomic remote epoch guarding. A trusted host lifecycle lease, shared
 with **every** frame writer, reset and replacement, is mandatory. A local connection lock
 alone cannot provide that guarantee. Completion must match actual request ID, session
@@ -121,6 +131,24 @@ rejected by this path. Holds must have normal releases in that complete segment;
 that cannot satisfy this contract is rejected. Owner-scoped safety release is separate
 from Plan play authority and uses Gua's bounded fresh cleanup budget after cancellation.
 The caller also registers its independent fallback cleanup during preparation.
+The scheduler declares its real cleanup allowance through
+`IReplayPlayback.CleanupTimeout`. The Runner reserves that allowance in the
+result window at approval and rechecks it at first enqueue. For real-time
+offsets the remaining scheduled duration must fit as well. Simulation offsets
+do not measure real time. A shorter remaining Run window bounds both Gua
+execution and cleanup and must still pass Gua's duration and lateness checks.
+The initial lease check uses this shorter window. A known shortfall stops
+dispatch before Gua stamps a send time. A slow final timing check can still
+close dispatch before the host receives an action.
+Gua's timed importer requires execution time strictly above the segment
+duration plus allowed lateness. When the window is too short, the adapter
+reports `ReplayCheck.InsufficientTime` and the Runner records `ActionFailed`
+with origin `Budget`. An unsupported capability has origin `Host`, including
+when the Runner rechecks a shorter window.
+The same distinction holds at final host admission. If the Run itself
+expires during approval, the owner arbitrates `MaxDuration` and any
+cancellation. Reaching the operation deadline before enqueue gives
+`WaitExpired` without a sent or unconfirmed delivery for that input.
 Public timed playback starts a new origin per segment. A `recorded` or game-input Plan
 requiring an automatic chunk (more than 1000 steps between synchronization boundaries)
 is rejected as `ReplayAutomaticTimingUnsupported` during resolution, before dispatch.

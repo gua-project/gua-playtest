@@ -35,6 +35,7 @@ Target と read の `source`、`region`、`selector`、キャッシュの同一�
 ## OPEN-07 元Recordingの時刻・host順序保証・simulation能力
 
 実時間の区間の開始可否は、承認時と最初の送信時に [Run の予算](execution.md#budgets-and-approved-work) で検査します。
+Gua Timed Segment の入力解除・中立確認に必要な実時間も、この両方で確保します。シミュレーション時計を使う場合も解除の期限は実時間です。
 応答のない購入では、操作の待機期限と Run 全体の期限を [故障ケース](fixture-evidence.md) で分けて照合します。
 
 [Replay 契約](replay.md#published-gua-adapters-and-timing) で、UI の記録時刻、古い記録の時刻が不明な場合の変換、同一オフセットでの順序、必要な時計とホスト能力、実時間のリースと後処理を扱います。厳密な時間規則を満たせない場合は実行前に拒否します。実エンジンが操作を適用した時刻や、シミュレーション時計とリースの挙動には実測の証拠が必要です。
@@ -46,6 +47,7 @@ Target と read の `source`、`region`、`selector`、キャッシュの同一�
 [文書契約](contracts.md) は、元バイト列の SHA-256、Plan の外に置く採用証拠、Recording 全体を扱う境界を定めます。[Replay 契約](replay.md) は保持したバイト列と順序付きチェックポイントを使い、既存の待機を残します。試行が最後まで実行されたことと、Plan が明示採用されたことは [採用契約](plan-adoption.md) の証拠で確認します。
 
 [保存済み Run からの作成手順](scripted-explore-replay.md) では、元 Scenario と保存済み Recording を照合して管理先に固定します。採用できるのは `afterPlan` の完走、全検証点、Goal、保存と必須後処理が確認された試行です。`onGoal` は省略がゼロでも採用できません。
+試行証拠の署名には試行 ID と Run ID を含めます。別の完走試行への差し替えは同じ Plan でも拒否します。[plan review](cli.md#plan-候補の作成と採用) で照合でき、採用には別途明示承認が必要です。
 
 ## OPEN-09 Planner実行隔離と接続契約
 

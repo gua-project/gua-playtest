@@ -1148,6 +1148,8 @@ public sealed partial class RunTests
             decisions: expected == RunReason.DecisionsExhausted ? 1 : 3,
             recovery: expected == RunReason.RecoveryExhausted ? 1 : 2);
         var run = new RunSession(limits, clock, new Clock(), expected == RunReason.GoalSatisfied ? Condition() : null);
+        using var timing = new ExecutorTimingCapture(run);
+        Exception? bodyFailure = null;
         using var caller = new CancellationTokenSource(); using var resume = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1170,20 +1172,27 @@ public sealed partial class RunTests
             }
             finally { clock.Driver.Value = false; ended.TrySetResult(); }
         })), caller.Token).AsTask();
+        string Diagnostic() => $"state={run.State}; entered={entered.Task.Status}; ended={ended.Task.Status}; timing={timing.FailureSnapshot()}";
+        RunOutcome outcome;
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            await AwaitFixturePhaseAsync(entered.Task, "evaluation-entered", Diagnostic);
             if (deadline) clock.At(limits.MaxDuration); else caller.Cancel();
-            var outcome = await executing.WaitAsync(TimeSpan.FromSeconds(1));
+            outcome = await AwaitFixturePhaseAsync(executing, "executor-finalized", Diagnostic);
             Assert.Contains(outcome.Events, item => item.Reason == (deadline ? RunReason.MaxDuration : RunReason.Cancelled));
             Assert.Contains(outcome.Events, item => item.Reason == expected);
             Assert.Equal(expected is RunReason.ActionsExhausted or RunReason.GoalSatisfied ? RunReason.ActionUnconfirmed : deadline ? RunReason.MaxDuration : RunReason.Cancelled,
                 outcome.Primary.Cause.Reason);
             Assert.False(ended.Task.IsCompleted);
-            resume.Set(); await ended.Task.WaitAsync(TimeSpan.FromSeconds(1));
-            Assert.Same(outcome.Primary, run.Primary); Assert.Equal(outcome.Events, run.Events);
         }
-        finally { resume.Set(); await ended.Task.WaitAsync(TimeSpan.FromSeconds(1)); }
+        catch (Exception error) { bodyFailure = error; throw; }
+        finally
+        {
+            resume.Set();
+            await JoinFixtureWithoutMaskingAsync(() => AwaitFixturePhaseAsync(ended.Task,
+                "evaluation-ended", Diagnostic), bodyFailure, raceOutput.WriteLine);
+        }
+        Assert.Same(outcome.Primary, run.Primary); Assert.Equal(outcome.Events, run.Events);
     }
 
     private sealed class OverlappingReadClock : IClock

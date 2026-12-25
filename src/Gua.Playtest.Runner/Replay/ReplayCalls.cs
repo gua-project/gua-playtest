@@ -22,7 +22,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
         => InvokeAsync(() =>
         {
             try { return callback(); }
-            catch (ReplayObservationTypeMismatchException error)
+            catch (Exception error) when (error is ReplayObservationTypeMismatchException or ReplayPrivateObservationException)
             {
                 throw new RunFailureException(new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract), error);
             }
@@ -81,20 +81,30 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
             if (operation.DispatchClosedByGoal) throw new ReplayDispatchClosedException();
             if (index != next || index < 0 || index >= operation.Actions!.Deliveries.Count)
                 throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
-            if (check() != ReplayCheck.Approved) throw Failure(RunReason.ActionFailed, RunOrigin.Host);
+            ReplayDriver.RequireApproval(check());
             token.ThrowIfCancellationRequested();
-            return callback(verify =>
+            try { return callback(Begin); }
+            catch (ReplayPrivateObservationException error) when (!began)
+            {
+                // The final selector is resolved inside the dispatch guard.
+                throw new RunFailureException(new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract), error);
+            }
+            catch (ReplayAdmissionException error) when (!began && error.Check != ReplayCheck.Approved)
+            { throw ReplayDriver.Refusal(error.Check, error); }
+
+            void Begin(Action? verify)
             {
                 if (began || published?.IsCompleted == true) throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
                 token.ThrowIfCancellationRequested();
-                if (check() != ReplayCheck.Approved) throw Failure(RunReason.ActionFailed, RunOrigin.Host);
+                ReplayDriver.RequireApproval(check());
+                token.ThrowIfCancellationRequested();
                 operation.BeginDispatch(index, verify is null ? null : () =>
                 {
                     try { verify(); }
                     catch (Exception exception) { stopped = exception; throw; }
-                });
+                }, replay: true);
                 began = true; next++; dispatched();
-            });
+            }
         }
         T Account(ReplaySend<T> receipt)
         {
@@ -152,7 +162,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
             {
                 RuntimeTiming.Mark(run, "replay.queue.invoke", timing);
                 effectiveToken.ThrowIfCancellationRequested();
-                if (run.State != Core.Contracts.ExecutionState.Running || !operation.IsOpen || run.HasPendingTerminalEvidence)
+                if (run.State != Core.Contracts.ExecutionState.Running || !operation.IsOpen || run.CheckReplayClosure())
                     throw Failure(RunReason.ActionFailed, RunOrigin.Host);
                 var value = callback();
                 RuntimeTiming.Mark(run, "replay.queue.return", timing);

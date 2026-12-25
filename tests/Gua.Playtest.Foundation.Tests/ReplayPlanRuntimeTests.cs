@@ -18,7 +18,71 @@ public sealed class ReplayPlanRuntimeTests
     private static string Repository => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
 
     [Theory]
+    [InlineData("replay-run")]
+    [InlineData("observe-run")]
+    [InlineData("scripted-explore-run")]
+    public async Task ChildArgumentCannotAuthorizeMacAttach(string command)
+    {
+        string[] bindings = command == "replay-run" ? ["--secret-env", "player=TEST_VALUE"] : [];
+        string[] args = [command, "--executable", "game.exe", "--argument", "--network-profile", .. bindings];
+        var options = command == "replay-run" ? ReplayRunCommand.Parse(args, true)
+            : ObservationRunCommand.Parse(args, command != "observe-run", false);
+        Assert.False(options.ContainsKey("--network-profile"));
+        Assert.Equal("--network-profile", Assert.Single(options["--argument"]));
+        using var output = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync([.. args, "--json"], output));
+        using var result = JsonDocument.Parse(output.ToString());
+        Assert.Equal(OperatingSystem.IsWindows() ? "RuntimeArgumentsRequired" : "WindowsRuntimeRequired",
+            result.RootElement.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task ReplaySuppliesCannotBeAuthorizedByProfileAdmissionOrLanAttach()
+    {
+        string[] args = ["replay-run", "--executable", "game.exe", "--secret-env", "input=TEST_VALUE"];
+        Assert.Throws<InvalidDataException>(() => ReplayRunCommand.Parse(args));
+        Assert.Throws<InvalidDataException>(() => ReplayRunCommand.Parse([.. args, "--network-profile", "lan.json"], true));
+        Assert.Throws<InvalidDataException>(() => ReplayRunCommand.Parse(["replay-run", "--network-profile", "lan.json",
+            "--secret-env", "input=TEST_VALUE"], true));
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, JsonSerializer.Serialize(new { mode = "test-only", run = args }));
+            await Assert.ThrowsAsync<InvalidDataException>(() => PipelineCommand.ReadAsync(path, default));
+        }
+        finally { File.Delete(path); }
+        if (!OperatingSystem.IsWindows()) return;
+        using var output = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteWithRunAdmissionAsync(args, output, TextWriter.Null,
+            (_, _) => throw new InvalidOperationException("AdmissionMustNotRun")));
+        Assert.Contains("RuntimeArgumentsInvalid", output.ToString());
+    }
+
+    [Theory]
+    [InlineData("入力-\\-\"-値", true)]
+    [InlineData("ActionFailed", true)]
+    [InlineData("ActionFailed", false)]
+    public async Task SensitiveReplayDiagnosticsSuppressRawAndEncodedEchoes(string marker, bool json)
+    {
+        using var output = new StringWriter();
+        using var diagnostics = new StringWriter();
+        var policy = new PersistenceRedactor([marker], []);
+        Assert.Equal(1, await CommandOutput.WriteAsync(output, diagnostics, json, "Failed", "ActionFailed", 1,
+            new { click = new { reason = marker } }, policy));
+        Assert.DoesNotContain(marker, diagnostics.ToString());
+        Assert.DoesNotContain(marker, output.ToString());
+        if (json)
+        {
+            using var result = JsonDocument.Parse(output.ToString());
+            Assert.DoesNotContain(JsonSerializer.Serialize(marker), output.ToString());
+            Assert.DoesNotContain("reason", result.RootElement.GetRawText());
+        }
+    }
+
+    [Theory]
     [InlineData("full", 0, 2, 4)]
+    [InlineData("sensitive", 0, 2, 4)]
+    [InlineData("sensitive-omitted", 0, 1, 3)]
     [InlineData("role-focus", 0, 2, 2)]
     [InlineData("batch", 0, 2, 2)]
     [InlineData("batch-goal", 0, 1, 1)]
@@ -70,9 +134,14 @@ public sealed class ReplayPlanRuntimeTests
             ["beforeStep"] = index, ["timeoutMilliseconds"] = 5000, ["condition"] = condition
         };
         var empty = mode == "no-step";
+        var sensitive = mode is "sensitive" or "sensitive-omitted";
+        const string variable = "GUA_PLAYTEST_TEST_REPLAY_SUPPLY";
+        const string marker = "Replay-test-非公開-\"42";
+        string[] bindings = sensitive ? ["--secret-env", "player=" + variable] : [];
         var constraints = scenario["constraints"]!;
         constraints["maxActions"] = empty ? 0 : mode == "batch-wait-expired" ? 3 : 2;
         constraints["allowedActionIds"] = mode == "role-focus" ? new JsonArray("click", "focus") : new JsonArray("click");
+        if (sensitive) constraints["allowedActionIds"]!.AsArray().Add("set_value");
         scenario["setup"] = Condition("finish", false);
         scenario["goal"]!["success"] = Condition("start", true);
         if (mode is "full" or "no-step" or "initially-owned" or "unapproved-scenario-point")
@@ -86,6 +155,7 @@ public sealed class ReplayPlanRuntimeTests
         if (mode == "later-failure") scenario["goal"]!["failure"] = Condition("finish", true);
         environment["profile"] = "Player";
         environment["permissions"]!["actionIds"] = empty ? new JsonArray() : new JsonArray("click", "focus");
+        if (sensitive) environment["permissions"]!["actionIds"]!.AsArray().Add("set_value");
         environment["permissions"]!["reads"] = new JsonArray(Read("start"), Read("finish"));
         environment["trace"]!["savePolicy"] = "always";
         var limits = environment["limits"]!;
@@ -108,6 +178,12 @@ public sealed class ReplayPlanRuntimeTests
             ]}
             """)!;
         var steps = recording["steps"]!.AsArray();
+        if (sensitive)
+        {
+            steps[1]!["action"] = "set_value";
+            steps[1]!["sensitive"] = true;
+            steps[1]!["secretKey"] = "player";
+        }
         if (empty) steps.Clear();
         if (mode == "unapproved-wait") steps[1]!["waitCondition"] = "visible:start";
         if (mode is "unapproved-suffix" or "role-focus") steps[1]!["action"] = "focus";
@@ -121,7 +197,7 @@ public sealed class ReplayPlanRuntimeTests
         File.WriteAllText(FileAt("environment.json"), environment.ToJsonString());
         File.WriteAllText(FileAt("recording.json"), recording.ToJsonString());
         var managed = FileAt("plans");
-        var manager = new PlanManager(managed, new PersistenceRedactor([], ["password", "token", "authorization", "secretValue"]));
+        var manager = new PlanManager(managed, new PersistenceRedactor(sensitive ? [marker] : [], ["password", "token", "authorization", "secretValue"]));
         var plan = await manager.CreateAsync(FileAt("scenario.json"), FileAt("recording.json"), [root], "conditionSynchronized");
         var model = JsonNode.Parse(File.ReadAllText(plan))!;
         model["initial"] = Condition(mode == "unapproved-initial" ? "other" : "start", empty);
@@ -137,19 +213,40 @@ public sealed class ReplayPlanRuntimeTests
         }
         if (!empty) checkpoints.Add(Point(2, Condition("finish", true)));
         model["checkpoints"] = checkpoints;
-        if (mode is "goal-first" or "batch-goal" or "batch-goal-error") model["completion"] = "onGoal";
+        if (mode is "goal-first" or "batch-goal" or "batch-goal-error" or "sensitive-omitted") model["completion"] = "onGoal";
         File.WriteAllText(plan, model.ToJsonString());
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
         var probe = Path.Combine(Repository, "tests/Gua.Playtest.ProcessProbe/bin", configuration, "net10.0/Gua.Playtest.ProcessProbe.dll");
         string[] Args(string pid) => ["replay-run", "--json", "--allow-root", root, "--allow-root", Path.GetDirectoryName(executable)!,
             "--plan", plan, "--managed-root", managed, "--environment", FileAt("environment.json"),
             "--executable", executable, "--executable-sha256", hash, "--working-directory", root, "--output-root", root,
-            "--argument", probe, "--argument", "replay-plan-host", "--argument", mode, "--argument", pid];
+            "--argument", probe, "--argument", "replay-plan-host", "--argument", sensitive ? "sensitive" : mode, "--argument", pid, .. bindings];
+        async Task<int> Invoke(string[] args, StringWriter output, CancellationToken token = default)
+        {
+            if (!sensitive) return await CliApplication.ExecuteAsync(args, output, token);
+            var previous = Environment.GetEnvironmentVariable(variable);
+            using var errors = new StringWriter();
+            try
+            {
+                Environment.SetEnvironmentVariable(variable, marker);
+                return await CliApplication.ExecuteAsync(args, output, errors, token);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(variable, previous);
+                foreach (var text in new[] { output.ToString(), errors.ToString() })
+                {
+                    Assert.DoesNotContain(marker, text);
+                    Assert.DoesNotContain(JsonSerializer.Serialize(marker), text);
+                    Assert.DoesNotContain(variable, text);
+                }
+            }
+        }
         async Task<JsonElement> Execute(string pid, bool candidate)
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
             using var output = new StringWriter();
-            var actual = await CliApplication.ExecuteAsync(candidate ? [.. Args(pid), "--allow-candidate"] : Args(pid), output, timeout.Token);
+            var actual = await Invoke(candidate ? [.. Args(pid), "--allow-candidate"] : Args(pid), output, timeout.Token);
             File.WriteAllText(FileAt(candidate ? "command.json" : "accepted-command.json"), output.ToString());
             using var document = JsonDocument.Parse(output.ToString());
             var result = document.RootElement;
@@ -199,6 +296,21 @@ public sealed class ReplayPlanRuntimeTests
             Assert.Equal(actions switch { 0 => "", 1 => "start", _ => "start,finish" }, File.ReadAllText(pid));
             Assert.True(details.GetProperty("postProcessingComplete").GetBoolean());
             var directory = details.GetProperty("artifactDirectory").GetString()!;
+            using var metadata = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "run.json")));
+            var inputs = metadata.RootElement.GetProperty("inputs").EnumerateArray().ToDictionary(
+                item => item.GetProperty("name").GetString()!, item => item.GetProperty("document"));
+            var hasSupplies = inputs["effective-runtime"].TryGetProperty("secretInputs", out var supplies);
+            Assert.Equal(sensitive, hasSupplies);
+            if (sensitive)
+            {
+                var supply = Assert.Single(supplies.EnumerateArray());
+                Assert.Equal(["secretKey", "available"], supply.EnumerateObject().Select(p => p.Name));
+                Assert.Equal("player", supply.GetProperty("secretKey").GetString());
+                Assert.True(supply.GetProperty("available").GetBoolean());
+                var step = inputs["recording-input"].GetProperty("steps")[1];
+                Assert.Equal("player", step.GetProperty("secretKey").GetString());
+                Assert.False(step.TryGetProperty("value", out _));
+            }
             var saved = await RunArtifactReader.ReadResultAsync(directory, new(8388608, 8388608, 10000, 65536));
             Assert.Equal(ResultReadState.Verified, saved.State);
             Assert.Equal(result.GetProperty("code").GetString(), saved.Result!.Reason);
@@ -220,9 +332,9 @@ public sealed class ReplayPlanRuntimeTests
             if (mode == "later-failure") Assert.Equal("FailureCondition", saved.Result.Reason);
             if (mode is "failed-suffix" or "batch-goal-error") Assert.Equal("ActionFailed", saved.Result.Reason);
             if (mode != "initially-owned") Assert.True(progress.GetProperty("goalVerified").GetBoolean());
-            var complete = mode is "full" or "no-step" or "batch" or "role-focus";
+            var complete = mode is "sensitive" or "full" or "no-step" or "batch" or "role-focus";
             Assert.Equal(complete, progress.GetProperty("planCompleted").GetBoolean());
-            if (mode is "goal-first" or "batch-goal") Assert.Equal(1, progress.GetProperty("omittedFromStep").GetInt32());
+            if (mode is "goal-first" or "batch-goal" or "sensitive-omitted") Assert.Equal(1, progress.GetProperty("omittedFromStep").GetInt32());
             if (mode is "batch-no-result" or "batch-ambiguous" or "batch-wait-expired" or "batch-wait-budget")
                 Assert.Equal(1, progress.GetProperty("completedSteps").GetInt32());
             if (exit == 0) Assert.Equal(actions, progress.GetProperty("completedSteps").GetInt32());
@@ -241,14 +353,36 @@ public sealed class ReplayPlanRuntimeTests
                 });
                 var completed = events.Where(e => e.GetProperty("receipt").GetProperty("Succeeded").ValueKind == JsonValueKind.True).ToArray();
                 Assert.Equal([0, 1], completed.Select(e => e.GetProperty("beforeStep").GetInt32()));
+                Assert.Equal(steps.Select(s => s!["action"]!.GetValue<string>()),
+                    completed.Select(e => e.GetProperty("receipt").GetProperty("ActionId").GetString()));
+                Assert.Equal(steps[^1]!["action"]!.GetValue<string>(), details.GetProperty("click").GetProperty("actionId").GetString());
                 Assert.Equal(["start", "finish"], completed.Select(e => e.GetProperty("receipt").GetProperty("NodeId").GetString()));
                 Assert.Equal(2, completed.Select(e => e.GetProperty("receipt").GetProperty("RequestId").GetUInt64()).Distinct().Count());
             }
             return details.Clone();
         }
+        async Task RefuseSupplies(string code, params string[] extra)
+        {
+            var log = FileAt("denied");
+            var command = Args(log)[..^bindings.Length];
+            using var output = new StringWriter();
+            Assert.Equal(2, await Invoke([.. command, "--allow-candidate", .. extra], output));
+            using var json = JsonDocument.Parse(output.ToString());
+            Assert.Equal(code, json.RootElement.GetProperty("code").GetString());
+            Assert.False(File.Exists(log));
+        }
+        if (sensitive)
+        {
+            await RefuseSupplies("ReplayLaneUnsupported");
+            await RefuseSupplies("SecretUnavailable", "--secret-env", "player=GUA_TEST_UNSET_" + Guid.NewGuid().ToString("N"));
+            await RefuseSupplies("SecretBindingInvalid", [.. bindings, .. bindings]);
+            await RefuseSupplies("SecretBindingInvalid", "--secret-env", "player=openai_api_key");
+            await RefuseSupplies("SecretBindingNotReferenced", "--secret-env", "other=" + variable);
+            Assert.Empty(Directory.EnumerateDirectories(Path.GetDirectoryName(plan)!, "trial-*"));
+        }
         var trial = await Execute(FileAt("dispatches"), true);
         Assert.False(await manager.IsAcceptedAsync(plan));
-        if (mode is not ("full" or "no-step" or "batch" or "role-focus"))
+        if (mode is not ("sensitive" or "full" or "no-step" or "batch" or "role-focus"))
         {
             Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(plan)!, "trial-*"));
             return;
@@ -258,9 +392,21 @@ public sealed class ReplayPlanRuntimeTests
         File.WriteAllText(plan, model.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         await Assert.ThrowsAsync<InvalidDataException>(() => manager.AcceptAsync(plan, trialId, true, true).AsTask());
         File.WriteAllBytes(plan, original);
-        await manager.AcceptAsync(plan, trialId, true, true);
+        if (sensitive)
+        {
+            using var review = new StringWriter();
+            Assert.Equal(0, await Invoke(["plan", "review", "--managed-root", managed, "--plan", plan, "--trial", trialId, "--json", .. bindings], review));
+            using var summary = JsonDocument.Parse(review.ToString());
+            Assert.Equal(trial.GetProperty("runId").GetString(),
+                summary.RootElement.GetProperty("details").GetProperty("trial").GetProperty("runId").GetString());
+            using var accept = new StringWriter();
+            Assert.Equal(0, await Invoke(["plan", "accept", "--managed-root", managed, "--plan", plan,
+                "--trial", trialId, "--approve", "--approve-expectations", "--json", .. bindings], accept));
+        }
+        else await manager.AcceptAsync(plan, trialId, true, true);
         Assert.True(await manager.IsAcceptedAsync(plan));
-        if (mode != "full") return;
+        if (!sensitive && mode != "full") return;
+        if (sensitive) await RefuseSupplies("ReplayLaneUnsupported");
         // Environment is an explicit Run input. A different authorized limit
         // changes its identity but cannot change the approved Scenario or steps.
         limits["maxSegmentMilliseconds"] = 4000;
@@ -273,10 +419,20 @@ public sealed class ReplayPlanRuntimeTests
         environment["permissions"]!["actionIds"] = new JsonArray("focus");
         File.WriteAllText(FileAt("environment.json"), environment.ToJsonString());
         using var refused = new StringWriter();
-        Assert.Equal(2, await CliApplication.ExecuteAsync([.. Args(FileAt("revoked")), "--allow-candidate"], refused));
+        Assert.Equal(2, await Invoke([.. Args(FileAt("revoked")), "--allow-candidate"], refused));
         Assert.Contains("ReplayLaneUnsupported", refused.ToString());
         Assert.False(File.Exists(FileAt("revoked")));
         Assert.True(await manager.IsAcceptedAsync(plan));
+        if (sensitive)
+        {
+            foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+            {
+                var text = File.ReadAllText(file);
+                Assert.DoesNotContain(marker, text);
+                Assert.DoesNotContain(JsonSerializer.Serialize(marker), text);
+                Assert.DoesNotContain(variable, text);
+            }
+        }
         model["checkpoints"]![1]!["timeoutMilliseconds"] = 4999;
         File.WriteAllText(plan, model.ToJsonString());
         await Assert.ThrowsAsync<InvalidDataException>(() => manager.IsAcceptedAsync(plan).AsTask());

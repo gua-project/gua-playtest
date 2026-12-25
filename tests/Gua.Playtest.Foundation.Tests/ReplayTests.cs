@@ -287,6 +287,7 @@ public sealed class ReplayTests
         public ReplayReceiptStatus Status = ReplayReceiptStatus.Succeeded;
         public ReplayReceipt? ReceiptOverride;
         public bool WrongWaitType;
+        public bool PrivateRecheck;
         public bool Neutral = true, SkipSend, Duplicate, GuardTwice, OmitGuard;
         public Action? AfterPlayback;
         public Func<ReplayCheck>? PreflightOverride;
@@ -310,6 +311,7 @@ public sealed class ReplayTests
                 var index = Duplicate ? 0 : i;
                 await calls.SendAsync(index, beforeSend =>
                 {
+                    if (PrivateRecheck) throw new ReplayPrivateObservationException();
                     if (!OmitGuard) beforeSend(); if (GuardTwice) beforeSend();
                     Sends++; Order.Add(batch.BeforeStep + i); OnSend?.Invoke(); return new ReplaySend<bool>(true, true);
                 }, token);
@@ -323,12 +325,12 @@ public sealed class ReplayTests
             return ReceiptOverride ?? new(Status, batch.Count, Neutral);
         }
     }
-    private static RunLimits Limits(long actions = 10) => new(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1),
+    private static RunLimits Limits(long actions = 10, int duration = 10000) => new(TimeSpan.FromMilliseconds(duration), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1),
         TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1), actions, 2, 1, 1024);
     private static async Task<ReplayOutcome> Run(ResolvedReplay replay, Feed feed, IReplayPlayback playback, IClock clock,
         OwnedCleanup? cleanup = null, long actions = 10, bool initial = true, CancellationToken token = default, IClock? conditionClock = null, Action<RunSession>? inspect = null,
-        Func<RunSnapshot, CancellationToken, ValueTask<bool>>? confirmPrimary = null, RunArtifactStore? trialStore = null)
-        => await new ReplayDriver().ExecuteAsync(replay, Limits(actions), clock, conditionClock ?? clock, cleanup ?? new(), playback,
+        Func<RunSnapshot, CancellationToken, ValueTask<bool>>? confirmPrimary = null, RunArtifactStore? trialStore = null, int duration = 10000)
+        => await new ReplayDriver().ExecuteAsync(replay, Limits(actions, duration), clock, conditionClock ?? clock, cleanup ?? new(), playback,
             async (run, _, cancellation) =>
             {
                 inspect?.Invoke(run);
@@ -443,7 +445,8 @@ public sealed class ReplayTests
         Assert.False(await manager.IsAcceptedAsync(path));
     }
     private static async Task<string> Trial(Fixture files, PlanManager manager, string path, bool cleanupFailure = false,
-        string? wrongIdentity = null, string? changedSummary = null, bool cancelAfterPrimary = false, string? metadata = null)
+        string? wrongIdentity = null, string? changedSummary = null, bool cancelAfterPrimary = false, string? metadata = null,
+        IReplayPlayback? playback = null)
     {
         // This managed trial authorizes its candidate directory. Use the same path
         // spelling for the static validator's lexical allowed-root contract.
@@ -458,7 +461,7 @@ public sealed class ReplayTests
             [new("scenario", fixedScenario.RootElement, sourceBytes)]), identity).Saved);
         var clock = new MonotonicClock();
         using var cancellation = new CancellationTokenSource();
-        var outcome = await Run(replay, new(clock), new Playback(), clock,
+        var outcome = await Run(replay, new(clock), playback ?? new Playback(), clock,
             token: cancellation.Token, confirmPrimary: (snapshot, token) =>
             {
                 var saved = store.ConfirmPrimary(snapshot, [], [], token).Saved;
@@ -706,6 +709,11 @@ public sealed class ReplayTests
         var replay = await ResolvedReplay.LoadAsync(path, [managed], new(10, 1000));
         var key = Path.Combine(managed, ".plan-authority");
         File.Delete(key);
+        using var review = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync(["plan", "review", "--json", "--managed-root", managed,
+            "--plan", path, "--trial", id], review));
+        Assert.DoesNotContain(id, review.ToString());
+        Assert.False(File.Exists(key));
         using var output = new StringWriter();
         Assert.Equal(2, await CliApplication.ExecuteAsync(["plan", "accept", "--json", "--managed-root", managed,
             "--plan", path, "--trial", id, "--approve", "--approve-expectations"], output));
@@ -749,6 +757,133 @@ public sealed class ReplayTests
         Assert.Equal(evidence, File.ReadAllBytes(marker));
         File.WriteAllBytes(path, original);
         Assert.True(await manager.IsAcceptedAsync(path));
+    }
+
+    [Fact]
+    public async Task ReviewShowsVerifiedTrialAndAdoptionWithoutChangingOrPublishingInputs()
+    {
+        using var files = new Fixture(); var manager = Plans(files); var path = await Candidate(files, manager);
+        var managed = Path.Combine(files.Root, "managed");
+        var model = JsonNode.Parse(File.ReadAllText(path))!;
+        model["initial"] = JsonNode.Parse(Assertion);
+        model["checkpoints"]!.AsArray().Add(new JsonObject
+        { ["beforeStep"] = 1, ["condition"] = JsonNode.Parse(Assertion), ["timeoutMilliseconds"] = 700 });
+        File.WriteAllText(path, model.ToJsonString());
+        var replay = await ResolvedReplay.LoadAsync(path, [managed], new(10, 1000));
+        string[] command = ["plan", "review", "--managed-root", managed, "--plan", path];
+        async Task<JsonElement> Review(params string[] extra)
+        {
+            using var output = new StringWriter();
+            Assert.Equal(0, await CliApplication.ExecuteAsync([.. command, "--json", .. extra], output));
+            Assert.DoesNotContain(files.Root, output.ToString());
+            Assert.DoesNotContain("buy", output.ToString());
+            Assert.DoesNotContain("expected", output.ToString());
+            using var json = JsonDocument.Parse(output.ToString());
+            Assert.Equal("PlanReviewed", json.RootElement.GetProperty("code").GetString());
+            var details = json.RootElement.GetProperty("details");
+            Assert.Equal(replay.PlanSha256, details.GetProperty("planSha256").GetString());
+            Assert.Equal(replay.ScenarioSha256, details.GetProperty("scenarioSha256").GetString());
+            Assert.Equal(replay.RecordingSha256, details.GetProperty("recordingSha256").GetString());
+            Assert.True(details.GetProperty("hasInitial").GetBoolean());
+            Assert.True(details.GetProperty("hasSuccess").GetBoolean());
+            Assert.Equal(2, details.GetProperty("stepCount").GetInt32());
+            var point = Assert.Single(details.GetProperty("checkpoints").EnumerateArray());
+            Assert.Equal(1, point.GetProperty("beforeStep").GetInt32());
+            Assert.Equal(700, point.GetProperty("timeoutMilliseconds").GetInt32());
+            return details.Clone();
+        }
+        var pending = await Review();
+        Assert.Equal(JsonValueKind.Null, pending.GetProperty("trial").ValueKind);
+        Assert.False(pending.GetProperty("readyForApproval").GetBoolean());
+        var id = await Trial(files, manager, path);
+        var candidate = await Review("--trial", id);
+        Assert.False(candidate.GetProperty("accepted").GetBoolean());
+        Assert.True(candidate.GetProperty("readyForApproval").GetBoolean());
+        var trial = candidate.GetProperty("trial");
+        Assert.Equal(id, trial.GetProperty("trialId").GetString());
+        Assert.Equal(1, trial.GetProperty("progress").GetProperty("completedCheckpoints").GetInt32());
+        var marker = Path.Combine(Path.GetDirectoryName(path)!, "accepted.json");
+        Assert.False(File.Exists(marker));
+        using var rejected = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync([.. command, "--trial", id, "--approve"], rejected));
+        Assert.False(File.Exists(marker));
+        await manager.AcceptAsync(path, id, true, true);
+        var bytes = File.ReadAllBytes(marker);
+        var adopted = await Review();
+        Assert.True(adopted.GetProperty("accepted").GetBoolean());
+        Assert.False(adopted.GetProperty("readyForApproval").GetBoolean());
+        Assert.Equal(id, adopted.GetProperty("acceptedTrialId").GetString());
+        Assert.Equal(trial.GetProperty("runId").GetString(), adopted.GetProperty("acceptedRunId").GetString());
+        using var text = new StringWriter();
+        Assert.Equal(0, await CliApplication.ExecuteAsync(command, text));
+        Assert.Contains(replay.PlanSha256, text.ToString());
+        Assert.Contains(id, text.ToString());
+        File.AppendAllText(path, " ");
+        using var stale = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync([.. command, "--json", "--trial", id], stale));
+        Assert.DoesNotContain(id, stale.ToString());
+        Assert.Equal(bytes, File.ReadAllBytes(marker));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PreIdTrialRequiresExistingSignedAdoption(bool accepted)
+    {
+        using var files = new Fixture(); var manager = Plans(files); var path = await Candidate(files, manager);
+        var id = await Trial(files, manager, path);
+        if (accepted) await manager.AcceptAsync(path, id, true, true);
+        // Generate the previous local format with the fixture's own private authority.
+        var folder = Path.GetDirectoryName(path)!;
+        var proofPath = Path.Combine(folder, "trial-" + id, "proof.json");
+        var envelope = JsonNode.Parse(File.ReadAllBytes(proofPath))!;
+        var payload = JsonNode.Parse(Convert.FromBase64String(envelope["payload"]!.GetValue<string>()))!.AsObject();
+        Assert.True(payload.Remove("trialId"));
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+        var key = File.ReadAllBytes(Path.Combine(files.Root, "managed", ".plan-authority"));
+        envelope["payload"] = Convert.ToBase64String(bytes);
+        envelope["signature"] = Convert.ToHexStringLower(HMACSHA256.HashData(key, bytes));
+        File.WriteAllText(proofPath, envelope.ToJsonString());
+        if (accepted)
+        {
+            Assert.True(await manager.IsAcceptedAsync(path));
+            Assert.Equal(id, (await manager.ReviewAsync(path)).AcceptedTrialId);
+            return;
+        }
+        await Assert.ThrowsAsync<InvalidDataException>(() => manager.AcceptAsync(path, id, true, true).AsTask());
+        await Assert.ThrowsAsync<InvalidDataException>(() => manager.ReviewAsync(path, id).AsTask());
+        Assert.False(File.Exists(Path.Combine(folder, "accepted.json")));
+    }
+
+    [Fact]
+    public async Task SelectedTrialCannotBeReplacedByAnotherSuccessfulRunOfTheSamePlan()
+    {
+        using var files = new Fixture(); var manager = Plans(files); var path = await Candidate(files, manager);
+        var selected = await Trial(files, manager, path);
+        var other = await Trial(files, manager, path);
+        var directory = Path.GetDirectoryName(path)!;
+        var trial = Path.Combine(directory, "trial-" + selected);
+        var replacement = Path.Combine(directory, "trial-" + other);
+        string RunId(string folder) => JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "run.json")))!["runId"]!.GetValue<string>();
+        var originalRun = RunId(trial);
+        Assert.NotEqual(originalRun, RunId(replacement));
+        Directory.Move(trial, trial + ".held");
+        Directory.Move(replacement, trial);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => manager.ReviewAsync(path, selected).AsTask());
+        Assert.Equal("TrialIdentityMismatch", error.Message);
+        using var output = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync(["plan", "accept", "--json", "--managed-root", Path.Combine(files.Root, "managed"),
+            "--plan", path, "--trial", selected, "--approve", "--approve-expectations"], output));
+        Assert.Contains("PlanRejected", output.ToString());
+        var marker = Path.Combine(directory, "accepted.json");
+        Assert.False(File.Exists(marker));
+        Directory.Move(trial, replacement);
+        Directory.Move(trial + ".held", trial);
+        await manager.AcceptAsync(path, selected, true, true);
+        Assert.True(await manager.IsAcceptedAsync(path));
+        var envelope = JsonNode.Parse(File.ReadAllBytes(marker))!;
+        var acceptance = JsonNode.Parse(Convert.FromBase64String(envelope["payload"]!.GetValue<string>()))!;
+        Assert.Equal(originalRun, acceptance["evidence"]!["testRunId"]!.GetValue<string>());
     }
 
     [Fact]
@@ -1184,6 +1319,284 @@ public sealed class ReplayTests
         Assert.DoesNotContain(result.Run.Events, e => e.Reason == RunReason.ActionUnconfirmed);
     }
 
+    [Theory]
+    [InlineData(false, ResultStatus.TimedOut, RunReason.MaxDuration)]
+    [InlineData(true, ResultStatus.Aborted, RunReason.Cancelled)]
+    public async Task ClosingDuringInitialReplayCheckKeepsTheTerminalReason(bool cancel, ResultStatus status, RunReason reason)
+    {
+        using var files = new Fixture(gameInput: true);
+        var clock = new CheckpointBoundaryClock();
+        using var caller = new CancellationTokenSource();
+        var playback = new Playback
+        {
+            PreflightOverride = () =>
+            {
+                if (cancel) caller.Cancel();
+                else clock.MoveTo(TimeSpan.FromSeconds(10));
+                return ReplayCheck.Approved;
+            }
+        };
+        var outcome = await Run(await files.Load(), new(clock), playback, clock, token: caller.Token);
+        Assert.Equal(1, playback.Checks);
+        Assert.Equal(0, playback.Plays);
+        Assert.Equal(0, outcome.Progress.DispatchedSteps);
+        Assert.False(outcome.Progress.PlanCompleted);
+        Assert.Equal(status, outcome.Run.Primary.Status);
+        Assert.Equal(reason, outcome.Run.Primary.Cause.Reason);
+        Assert.DoesNotContain(outcome.Run.Events, e => e.Reason is RunReason.ExecutionError or RunReason.ActionUnconfirmed);
+    }
+
+    [Fact]
+    public async Task ClosingAtUiEnqueuePreservesTheUnsentWaitExpiry()
+    {
+        using var files = new Fixture();
+        var clock = new CheckpointBoundaryClock();
+        var playback = new Playback();
+        playback.PreflightOverride = () =>
+        {
+            if (playback.Checks == 3) clock.MoveTo(TimeSpan.FromSeconds(1));
+            return ReplayCheck.Approved;
+        };
+        var outcome = await Run(await files.Load(), new(clock), playback, clock);
+        Assert.Equal(0, playback.Sends);
+        Assert.Equal(RunReason.WaitExpired, outcome.Run.Primary.Cause.Reason);
+        Assert.DoesNotContain(outcome.Run.Events, e => e.Reason is RunReason.ActionUnconfirmed or RunReason.ExecutionError);
+    }
+
+    [Fact]
+    public async Task CancellationDuringFinalReplayCheckAbortsWithoutHostFailure()
+    {
+        using var files = new Fixture();
+        var clock = new CheckpointBoundaryClock();
+        using var caller = new CancellationTokenSource();
+        var playback = new Playback();
+        playback.PreflightOverride = () =>
+        {
+            if (playback.Checks == 3) caller.Cancel();
+            return ReplayCheck.Approved;
+        };
+        var outcome = await Run(await files.Load(), new(clock), playback, clock, token: caller.Token);
+        Assert.Equal(3, playback.Checks);
+        Assert.Equal(0, playback.Sends);
+        Assert.Equal(0, outcome.Progress.DispatchedSteps);
+        Assert.Equal(ResultStatus.Aborted, outcome.Run.Primary.Status);
+        Assert.Equal(RunReason.Cancelled, outcome.Run.Primary.Cause.Reason);
+        Assert.DoesNotContain(outcome.Run.Events, e => e.Reason is RunReason.ExecutionError or RunReason.ActionUnconfirmed);
+    }
+
+    [Theory]
+    [InlineData("queue")]
+    [InlineData("approval")]
+    [InlineData("probe")]
+    [InlineData("schedule")]
+    public async Task UnsentReplayCancellationSurvivesEveryDispatchProbe(string stage)
+    {
+        var clock = new CheckpointBoundaryClock();
+        var run = new RunSession(Limits(), clock, clock);
+        using var caller = new CancellationTokenSource();
+        run.BindCancellation(caller.Token);
+        run.BeginPreparation();
+        var capture = run.ArmRunningBoundary();
+        var boundary = capture.Certify(capture.RequestId, clock.Elapsed, new(clock.Elapsed, Unit(false), Unit(false)),
+            "replay-cancel-probe", true);
+        var armed = false;
+        var checks = 0;
+        boundary.InitialLifecycleFailure = () =>
+        {
+            if (armed && (stage == "queue" || stage == "probe" && checks == 2)) caller.Cancel();
+            return null;
+        };
+        run.BeginRunning(boundary);
+        var operation = run.ApproveReplay(1, TimeSpan.FromSeconds(1), default)!;
+        using var calls = new ReplayCalls(run, operation, () =>
+        {
+            if (++checks == 2 && stage == "approval") caller.Cancel();
+            return ReplayCheck.Approved;
+        }, () => Assert.Fail("Unexpected dispatch"));
+        // The owner may see the caller's cancellation before the scheduler token is cancelled.
+        var send = calls.SendTimedAsync(0, begin =>
+        {
+            begin(() => { if (stage == "schedule") caller.Cancel(); });
+            return new ReplaySend<bool>(true, true);
+        }, default);
+        armed = true;
+        calls.Pump(default);
+        var error = await Record.ExceptionAsync(() => send.AsTask());
+        Assert.True(caller.IsCancellationRequested);
+        Assert.Equal(RunReason.Cancelled, run.Evaluate(cancelled: true)!.Cause.Reason);
+        Assert.Equal(caller.Token, Assert.IsAssignableFrom<OperationCanceledException>(error).CancellationToken);
+        Assert.Equal(0, run.Budget.Snapshot.Actions);
+        Assert.DoesNotContain(run.Events, e => e.Reason is RunReason.ExecutionError or RunReason.ActionFailed or RunReason.ActionUnconfirmed);
+    }
+
+    [Theory]
+    [InlineData(ReplayCheck.Approved, RunReason.WaitExpired, RunOrigin.Host)]
+    [InlineData(ReplayCheck.PermissionDenied, RunReason.ActionFailed, RunOrigin.Host)]
+    [InlineData(ReplayCheck.InsufficientTime, RunReason.ActionFailed, RunOrigin.Budget)]
+    public async Task ClosingAtTimedEnqueuePreservesDeadlineOrAdmissionRefusal(ReplayCheck finalCheck, RunReason reason, RunOrigin origin)
+    {
+        using var files = new Fixture(gameInput: true);
+        files.SetOffsets(0, 0);
+        var clock = new CheckpointBoundaryClock();
+        var atBoundary = false;
+        var host = new SimulationHost { BeforeSend = () =>
+        {
+            atBoundary = true;
+            if (finalCheck == ReplayCheck.Approved) clock.MoveTo(TimeSpan.FromMilliseconds(1000));
+        } };
+        var playback = new GuaTimedReplay(host, (_, _) => atBoundary ? finalCheck : ReplayCheck.Approved,
+            new(1000, 100, 100, GuaSegmentClock.Simulation, false, false));
+        var outcome = await Run(await files.Load(), new(clock), playback, clock);
+        Assert.True(atBoundary);
+        Assert.Equal(1, host.Begins);
+        Assert.Equal(0, host.Sends);
+        Assert.Equal(0, outcome.Progress.DispatchedSteps);
+        Assert.Equal(reason, outcome.Run.Primary.Cause.Reason);
+        Assert.Equal(origin, outcome.Run.Primary.Cause.Origin);
+        Assert.DoesNotContain(outcome.Run.Events, e => e.Reason is RunReason.ExecutionError or RunReason.ActionUnconfirmed);
+    }
+
+    [Theory]
+    [InlineData(GuaSegmentClock.Realtime, true)]
+    [InlineData(GuaSegmentClock.Realtime, false)]
+    [InlineData(GuaSegmentClock.Simulation, true)]
+    [InlineData(GuaSegmentClock.Simulation, false)]
+    public async Task TimedReplayReservesGuaCleanupBeforeStartingAHold(GuaSegmentClock mode, bool atApproval)
+    {
+        using var files = new Fixture(gameInput: true);
+        files.SetOffsets(0, 0);
+        var clock = new CheckpointBoundaryClock();
+        var host = new SimulationHost();
+        if (!atApproval) host.BeforeSend = () => clock.MoveTo(TimeSpan.FromMilliseconds(950));
+        var playback = new GuaTimedReplay(host, (_, starting) =>
+        {
+            if (atApproval && starting) clock.MoveTo(TimeSpan.FromMilliseconds(9950));
+            return ReplayCheck.Approved;
+        }, new(1000, 100, 100, mode, false, false));
+        var outcome = await Run(await files.Load(), new(clock), playback, clock);
+        Assert.Equal(0, host.Sends);
+        Assert.Equal(atApproval ? 0 : 1, host.Begins);
+        Assert.Equal(0, outcome.Progress.DispatchedSteps);
+        Assert.Equal(RunOrigin.Budget, outcome.Run.Primary.Cause.Origin);
+        Assert.DoesNotContain(outcome.Run.Events, e => e.Reason == RunReason.ActionUnconfirmed);
+    }
+
+    [Fact]
+    public async Task InsufficientCleanupAtEnqueueCannotCreatePhantomTimedSend()
+    {
+        using var files = new Fixture(gameInput: true);
+        var batch = (await files.Load()).Batch(0, 2, TimeSpan.FromSeconds(1));
+        var clock = new CheckpointBoundaryClock();
+        var host = new SimulationHost { BeforeSend = () => clock.MoveTo(TimeSpan.FromMilliseconds(950)) };
+        var playback = new GuaTimedReplay(host, (_, _) => ReplayCheck.Approved,
+            new(1000, 100, 100, GuaSegmentClock.Simulation, false, false));
+        var run = new RunSession(Limits(), clock, clock);
+        run.BeginPreparation(); run.BeginRunning();
+        var operation = run.ApproveReplay(2, batch.Timeout, new(playback.CleanupTimeout, playback.CleanupTimeout))!;
+        using var calls = new ReplayCalls(run, operation, () => ReplayCheck.Approved, () => Assert.Fail("Unexpected send"));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var work = playback.PlayAsync(batch, calls, timeout.Token).AsTask();
+        while (!work.IsCompleted)
+        {
+            calls.Pump(timeout.Token);
+            await Task.Delay(1, timeout.Token);
+        }
+        var receipt = await work;
+        Assert.Equal(0, host.Sends);
+        Assert.All(operation.Actions!.Deliveries, d => Assert.Equal(DeliveryState.Reserved, d));
+        Assert.Equal(RunOrigin.Budget, Assert.IsType<RunFailureException>(receipt.OriginalException).Cause.Origin);
+        Assert.All(playback.LastResult!.Inputs, input => Assert.Null(input.SentMilliseconds));
+        Assert.Equal(ReplayReceiptStatus.Failed, receipt.Status);
+        Assert.True(receipt.NeutralConfirmed);
+        Assert.True(playback.LastResult.CleanupSucceeded);
+        operation.Complete();
+        Assert.Equal(0, run.Budget.Snapshot.Actions);
+    }
+
+    [Theory]
+    [InlineData(750, true)]
+    [InlineData(500, false)]
+    public async Task InitialLeaseCheckUsesTheActualRunWindow(int lease, bool valid)
+    {
+        using var files = new Fixture(gameInput: true);
+        var recording = Path.Combine(files.Root, "recording.json");
+        var json = JsonNode.Parse(File.ReadAllText(recording))!;
+        json["steps"]![0]!["arguments"]!["leaseMs"] = lease;
+        File.WriteAllText(recording, json.ToJsonString());
+        files.SetOffsets(0, 0);
+        var clock = new CheckpointBoundaryClock();
+        var host = new SimulationHost();
+        var playback = new GuaTimedReplay(host, (_, _) => ReplayCheck.Approved,
+            new(1000, 100, 100, GuaSegmentClock.Simulation, false, false));
+        var outcome = await Run(await files.Load(), new(clock), playback, clock, duration: 500);
+        Assert.Equal(valid ? 2 : 0, host.Sends);
+        Assert.Equal(valid, outcome.Progress.PlanCompleted);
+        if (valid)
+        {
+            Assert.Equal(ResultStatus.Passed, outcome.Run.Primary.Status);
+            Assert.Equal(400, playback.LastResult!.ExecutionTimeoutMilliseconds);
+        }
+        else
+        {
+            Assert.Equal(0, host.Begins);
+            Assert.Equal(RunReason.ActionFailed, outcome.Run.Primary.Cause.Reason);
+        }
+    }
+
+    [Theory]
+    [InlineData(501, false, RunOrigin.Budget)]
+    [InlineData(300, false, RunOrigin.Budget)]
+    [InlineData(0, false, RunOrigin.Host)]
+    [InlineData(0, true, RunOrigin.Host)]
+    public async Task TimedReplayDistinguishesInsufficientWindowFromHostRefusal(int duration, bool shrink, RunOrigin origin)
+    {
+        using var files = new Fixture(gameInput: true);
+        files.SetOffsets(0, duration);
+        var clock = new CheckpointBoundaryClock();
+        var host = new SimulationHost();
+        var playback = new GuaTimedReplay(host, (_, starting) =>
+        {
+            if (!starting) return ReplayCheck.Unsupported;
+            if (shrink) clock.MoveTo(TimeSpan.FromMilliseconds(9500));
+            return ReplayCheck.Approved;
+        }, new(1000, 100, 100, GuaSegmentClock.Realtime, duration == 0 && !shrink, false));
+        var outcome = await Run(await files.Load(), new(clock), playback, clock, duration: shrink ? 10000 : 500);
+        Assert.Equal(0, host.Begins);
+        Assert.Equal(0, host.Sends);
+        Assert.Equal(RunReason.ActionFailed, outcome.Run.Primary.Cause.Reason);
+        Assert.Equal(origin, outcome.Run.Primary.Cause.Origin);
+    }
+
+    [Theory]
+    [InlineData(500, true)]
+    [InlineData(200, false)]
+    public async Task TimedReplayHonorsTheShorterRunWindowIncludingGuaLateness(int remaining, bool fits)
+    {
+        using var files = new Fixture(gameInput: true);
+        files.SetOffsets(0, 0);
+        var clock = new CheckpointBoundaryClock();
+        var host = new SimulationHost();
+        var playback = new GuaTimedReplay(host, (_, starting) =>
+        {
+            if (starting) clock.MoveTo(TimeSpan.FromMilliseconds(10000 - remaining));
+            return ReplayCheck.Approved;
+        }, new(1000, 100, 100, GuaSegmentClock.Simulation, false, false));
+        var outcome = await Run(await files.Load(), new(clock), playback, clock);
+        Assert.Equal(fits ? 2 : 0, host.Sends);
+        Assert.Equal(fits, outcome.Progress.PlanCompleted);
+        if (fits)
+        {
+            Assert.Equal(ResultStatus.Passed, outcome.Run.Primary.Status);
+            Assert.Equal(remaining - 100, playback.LastResult!.ExecutionTimeoutMilliseconds);
+            Assert.Equal(100, playback.LastResult.CleanupTimeoutMilliseconds);
+        }
+        else
+        {
+            Assert.Equal(0, host.Begins);
+            Assert.Equal(RunOrigin.Budget, outcome.Run.Primary.Cause.Origin);
+        }
+    }
+
     [Fact]
     public async Task WholeBatchBudgetRejectionNeverPartiallyStarts()
     {
@@ -1499,12 +1912,14 @@ public sealed class ReplayTests
         Assert.Equal(sendSecond ? 2 : 1, run.Budget.Snapshot.Actions);
         Assert.Equal(0, run.Budget.Snapshot.ReservedActions);
     }
-    [Fact]
-    public async Task WaitTypeMismatchStopsBeforeDispatchWithContractViolation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WaitTypeMismatchOrPrivateRecheckStopsBeforeDispatchWithContractViolation(bool recheck)
     {
         using var files = new Fixture(1);
         var clock = new MonotonicClock();
-        var playback = new Playback { WrongWaitType = true };
+        var playback = new Playback { WrongWaitType = !recheck, PrivateRecheck = recheck };
         var outcome = await Run(await files.Load(), new(clock), playback, clock);
         Assert.Equal(ResultStatus.Invalid, outcome.Run.Primary.Status);
         Assert.Equal(new RunEvent(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract),
@@ -1665,6 +2080,66 @@ public sealed class ReplayTests
         Assert.InRange(condition.Delays, 1, 2); Assert.InRange(feed.CheckpointCaptures, 1, 3);
         Assert.Equal(0, playback.Sends);
     }
+    [Fact]
+    public async Task RecordedNativeTrialRequiresReleaseAndBindsTheReviewedRunAfterSourceRemoval()
+    {
+        using var files = new Fixture(gameInput: true);
+        files.SetOffsets(0, 50);
+        var manager = Plans(files);
+        var source = Path.Combine(files.Root, "recording.json");
+        var path = await manager.CreateAsync(Path.Combine(files.Root, "scenario.json"), source, [files.Root], "recorded");
+        File.Delete(source);
+        var candidate = await manager.ReviewAsync(path);
+        Assert.Equal("recorded", candidate.Timing);
+        Assert.False(candidate.ReadyForApproval);
+        async Task<string> Play(bool failRelease)
+        {
+            using var runtime = new GuaRuntime();
+            runtime.EnableGameInput(GuaGameInputCapabilities.Keyboard, () => { });
+            var playback = new GuaTimedReplay(new GuaRuntimeSegmentHost(runtime, adapterAppliesInOrder: true),
+                (batch, _) => batch.Timing == "recorded" && batch.Count == 2 ? ReplayCheck.Approved : ReplayCheck.PermissionDenied,
+                new(1000, 300, 300, GuaSegmentClock.Realtime, false, false));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var trial = Trial(files, manager, path, playback: playback);
+            var requests = await PumpNative(runtime, trial, failRelease, deadline.Token);
+            Assert.Equal([GuaGameInputOperation.Down, GuaGameInputOperation.Up, GuaGameInputOperation.ReleaseAll], requests);
+            Assert.True(playback.LastResult!.NeutralConfirmed);
+            Assert.Equal([0L, 50L], playback.LastResult.Inputs.Select(i => i.ScheduledMilliseconds));
+            return await trial;
+        }
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => Play(true));
+        Assert.Equal("FullReplayRequired", error.Message);
+        Assert.Empty(Directory.EnumerateDirectories(Path.GetDirectoryName(path)!, "trial-*"));
+        var id = await Play(false);
+        var reviewed = await manager.ReviewAsync(path, id);
+        Assert.True(reviewed.ReadyForApproval);
+        Assert.Equal(2, reviewed.Trial!.Progress.CompletedSteps);
+        await manager.AcceptAsync(path, id, true, true);
+        var next = await Play(false);
+        var adopted = await manager.ReviewAsync(path, next);
+        Assert.Equal(candidate.RecordingSha256, adopted.RecordingSha256);
+        Assert.Equal(id, adopted.AcceptedTrialId);
+        Assert.Equal(reviewed.Trial.RunId, adopted.AcceptedRunId);
+        Assert.NotEqual(adopted.AcceptedRunId, adopted.Trial!.RunId);
+        Assert.False(adopted.ReadyForApproval);
+    }
+
+    private static async Task<List<GuaGameInputOperation>> PumpNative(GuaRuntime runtime, Task run, bool failRelease, CancellationToken token)
+    {
+        var requests = new List<GuaGameInputOperation>();
+        while (!run.IsCompleted)
+        {
+            while (runtime.TryConsumeGameInput(out var request))
+            {
+                requests.Add(request.Operation);
+                var failed = failRelease && request.Operation == GuaGameInputOperation.Up;
+                runtime.CompleteGameInput(request, !failed, failed ? 1 : 0);
+            }
+            await Task.Delay(1, token);
+        }
+        return requests;
+    }
+
     [Theory]
     [InlineData("recorded", false, 0)]
     [InlineData("recorded", true, 50)]
@@ -1687,17 +2162,7 @@ public sealed class ReplayTests
         var clock = new MonotonicClock();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var run = Run(replay, new(clock), playback, clock, token: deadline.Token);
-        var requests = new List<GuaGameInputOperation>();
-        while (!run.IsCompleted)
-        {
-            while (runtime.TryConsumeGameInput(out var request))
-            {
-                requests.Add(request.Operation);
-                var failed = failRelease && request.Operation == GuaGameInputOperation.Up;
-                runtime.CompleteGameInput(request, !failed, failed ? 1 : 0);
-            }
-            await Task.Delay(1, deadline.Token);
-        }
+        var requests = await PumpNative(runtime, run, failRelease, deadline.Token);
         var outcome = await run;
         Assert.Equal([GuaGameInputOperation.Down, GuaGameInputOperation.Up], requests.Where(r => r != GuaGameInputOperation.ReleaseAll));
         Assert.Equal(GuaGameInputOperation.ReleaseAll, requests[^1]);

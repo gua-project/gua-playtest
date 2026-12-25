@@ -22,7 +22,7 @@ public sealed class ReplayAdapterTests
         private static object Enter(object gate) { Monitor.Enter(gate); return gate; }
         public void Dispose() => Monitor.Exit(gate);
     }
-    private sealed class Calls(Action? afterSend = null, int? goalStopAt = null) : IReplayCalls
+    private sealed class Calls(Action? afterSend = null, int? goalStopAt = null, Action? beforeSend = null) : IReplayCalls
     {
         public int Sends;
         public CancellationToken DispatchClosed { get; init; }
@@ -32,6 +32,7 @@ public sealed class ReplayAdapterTests
         {
             token.ThrowIfCancellationRequested(); Assert.Equal(Sends, index);
             if (index == goalStopAt) throw new ReplayDispatchClosedException();
+            beforeSend?.Invoke();
             var result = callback(() => { token.ThrowIfCancellationRequested(); Sends++; });
             afterSend?.Invoke(); return ValueTask.FromResult(result.Value);
         }
@@ -125,6 +126,262 @@ public sealed class ReplayAdapterTests
             Assert.Equal(1, calls.Sends);
         }
         Assert.True(reads > 0);
+        Assert.False(host.TryConsumeAction(GuaActionType.Click, "buy", out _));
+    }
+
+    [Theory]
+    [InlineData("42", "42", false)]
+    [InlineData("true", "True", false)]
+    [InlineData("\"42\"", "42", true)]
+    public async Task LeasedUiWaitDoesNotCoerceAValueOfAnotherType(string value, string expected, bool matches)
+    {
+        using var host = new GuaRuntime(); Ui(host, "buy");
+        var samples = 0;
+        await using var proxy = new GuardedReplyProxy(Start(host), _ => false, (type, reply) =>
+        {
+            if (type != "get_ui_tree") return reply;
+            var root = JsonNode.Parse(reply)!;
+            var tree = root["result"]!;
+            tree["nodes"]![0]!["value"] = JsonNode.Parse(value);
+            Assert.True(GuaDistribution.ValidateJson("ui-tree.schema.json", tree.ToJsonString()));
+            samples++;
+            return System.Text.Encoding.UTF8.GetBytes(root.ToJsonString());
+        });
+        using var context = new GuaWebSocketContext(proxy.Endpoint);
+        var replay = Playback(context);
+        var batch = Batch(wait: "value:%62uy:" + expected);
+        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        var calls = new Calls(() =>
+        {
+            Assert.True(host.TryConsumeAction(GuaActionType.Click, "buy", out var request));
+            host.EmitActionResult(request, true);
+        });
+        var error = await Record.ExceptionAsync(() => replay.PlayAsync(batch, calls, default).AsTask());
+        Assert.True(samples > 0);
+        Assert.Equal(matches ? 1 : 0, calls.Sends);
+        if (matches) Assert.Null(error);
+        else Assert.IsType<ReplayObservationTypeMismatchException>(error);
+    }
+
+    [Theory]
+    [InlineData("epoch")]
+    [InlineData("reset-after-wait")]
+    [InlineData("revision")]
+    [InlineData("duplicate")]
+    [InlineData("omitted-epoch")]
+    public async Task LeasedUiWaitChecksTheSampleThatActuallySatisfiedTheWait(string mode)
+    {
+        using var host = new GuaRuntime(); Ui(host, "buy");
+        var samples = 0;
+        var statusAfterMatch = 0;
+        await using var proxy = new GuardedReplyProxy(Start(host), _ => false, (type, reply) =>
+        {
+            // A replacement after a consistent matching sample can return
+            // a perfectly self-consistent tree and selector in the new epoch.
+            if (mode == "reset-after-wait" && samples >= 2 && type == "get_context_status" && ++statusAfterMatch > 1)
+            {
+                var envelope = JsonNode.Parse(reply)!;
+                var status = envelope["result"]!;
+                status["sessionEpoch"] = status["sessionEpoch"]!.GetValue<ulong>() + 1;
+                return System.Text.Encoding.UTF8.GetBytes(envelope.ToJsonString());
+            }
+            if (type != "get_ui_tree") return reply;
+            var root = JsonNode.Parse(reply)!;
+            var tree = root["result"]!.AsObject();
+            var nodes = tree["nodes"]!.AsArray();
+            if (++samples == 2)
+            {
+                nodes[0]!["value"] = "42";
+                if (mode == "epoch") tree["sessionEpoch"] = tree["sessionEpoch"]!.GetValue<ulong>() + 1;
+                if (mode == "revision") tree["revision"] = tree["revision"]!.GetValue<ulong>() + 1;
+                if (mode == "duplicate")
+                {
+                    var other = nodes[0]!.DeepClone();
+                    other["value"] = "other";
+                    nodes.Add(other);
+                }
+                if (mode == "omitted-epoch") Assert.True(tree.Remove("sessionEpoch"));
+            }
+            else
+            {
+                nodes[0]!.AsObject().Remove("value");
+                if (mode == "reset-after-wait" && statusAfterMatch > 1)
+                    tree["sessionEpoch"] = tree["sessionEpoch"]!.GetValue<ulong>() + 1;
+            }
+            Assert.True(GuaDistribution.ValidateJson("ui-tree.schema.json", tree.ToJsonString()));
+            return System.Text.Encoding.UTF8.GetBytes(root.ToJsonString());
+        });
+        using var context = new GuaWebSocketContext(proxy.Endpoint);
+        var replay = Playback(context);
+        var calls = new Calls(() =>
+        {
+            Assert.True(host.TryConsumeAction(GuaActionType.Click, "buy", out var request));
+            host.EmitActionResult(request, true);
+        });
+        var batch = Batch(wait: "value:buy:42");
+        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        if (mode == "omitted-epoch")
+        {
+            Assert.Equal(ReplayReceiptStatus.Succeeded, (await replay.PlayAsync(batch, calls, default)).Status);
+            Assert.Equal(1, calls.Sends);
+        }
+        else
+        {
+            var error = await Record.ExceptionAsync(() => replay.PlayAsync(batch, calls, default).AsTask());
+            Assert.Equal(0, calls.Sends);
+            Assert.Equal("ReplayQueryChanged", error?.Message);
+        }
+        Assert.True(samples >= 2);
+        if (mode == "reset-after-wait") Assert.True(statusAfterMatch > 1);
+    }
+
+    [Theory]
+    [InlineData("visible:buy:extra")]
+    [InlineData("value:buy")]
+    [InlineData("unknown:buy")]
+    [InlineData("visible:")]
+    public void LeasedUiRejectsMalformedWaitInSuffixBeforeAnyAction(string wait)
+    {
+        using var host = new GuaRuntime(); Ui(host, "buy");
+        using var context = new GuaWebSocketContext(Start(host));
+        var first = Batch();
+        var json = JsonNode.Parse(first.RecordingJson)!;
+        json["steps"]!.AsArray().Add(JsonNode.Parse(Batch(wait: wait).RecordingJson)!["steps"]![0]!.DeepClone());
+        var batch = first with { Count = 2, RecordingJson = json.ToJsonString() };
+        Assert.Equal(ReplayCheck.Unsupported, Playback(context).Check(batch));
+    }
+
+    [Theory]
+    [InlineData("guarded", "reply")]
+    [InlineData("lease", "reply")]
+    [InlineData("guarded", "wait")]
+    [InlineData("lease", "wait")]
+    [InlineData("guarded", "query")]
+    [InlineData("lease", "query")]
+    [InlineData("guarded", "recheck")]
+    [InlineData("lease", "recheck")]
+    [InlineData("guarded", "number")]
+    [InlineData("lease", "number")]
+    [InlineData("guarded", "boolean")]
+    [InlineData("lease", "boolean")]
+    [InlineData("guarded", "expected")]
+    [InlineData("lease", "expected")]
+    [InlineData("guarded", "next")]
+    [InlineData("lease", "next")]
+    public async Task SensitiveReplayDoesNotExposeEchoesThroughSdkDiagnostics(string lane, string stage)
+    {
+        var marker = stage switch
+        {
+            "number" => "781492", "boolean" => "false", "expected" => "My private+PIN", _ => "private-replay-非公開"
+        };
+        using var host = new GuaRuntime();
+        void Publish(bool echo)
+        {
+            host.BeginFrame(echo ? marker : "shop");
+            host.RegisterNode(new("buy", "textbox", echo ? marker : "Input", new(0, 0, 10, 10),
+                Value: echo ? marker : "pending"));
+            host.EndFrame();
+        }
+        Publish(stage is "wait" or "query");
+        var endpoint = Start(host);
+        var scalar = stage is "number" or "boolean";
+        var samples = 0;
+        await using var proxy = !scalar ? null : new GuardedReplyProxy(endpoint, _ => false, (type, bytes) =>
+        {
+            if (type != "get_ui_tree") return bytes;
+            var root = JsonNode.Parse(bytes)!;
+            var tree = root["result"]!;
+            tree["nodes"]![0]!["value"] = JsonNode.Parse(marker);
+            Assert.True(GuaDistribution.ValidateJson("ui-tree.schema.json", tree.ToJsonString()));
+            samples++;
+            return System.Text.Encoding.UTF8.GetBytes(root.ToJsonString());
+        });
+        endpoint = proxy?.Endpoint ?? endpoint;
+        using var observation = lane == "guarded"
+            ? new BridgeObservations(endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536) : null;
+        using var click = observation?.CreateGuardedUiClick();
+        using var context = lane == "lease" ? new GuaWebSocketContext(endpoint) : null;
+        var recording = JsonNode.Parse(Batch().RecordingJson)!;
+        var step = recording["steps"]![0]!;
+        step["action"] = "set_value";
+        step["sensitive"] = true;
+        step["secretKey"] = "player";
+        if (stage == "wait") step["waitCondition"] = "value:buy:ready";
+        if (scalar) step["waitCondition"] = "text:buy:ready";
+        if (stage == "expected") step["waitCondition"] = "text:buy:" + Uri.EscapeDataString(marker);
+        var batch = Batch() with { RecordingJson = recording.ToJsonString(), Timeout = TimeSpan.FromSeconds(5) };
+        var read = JsonNode.Parse("""
+            {"target":{"source":"ui","selector":{"id":{"value":"buy"}}},"region":"standard","field":"value","valueType":{"type":"string"}}
+            """)!.AsObject();
+        if (scalar || stage == "expected") read["field"] = "text";
+        var policy = new GuardedUiReplayPolicy(["set_value", "click"], [read], 100, 65536, new Dictionary<string, string> { ["player"] = marker });
+        IReplayPlayback replay = context is null
+            ? new GuaGuardedUiReplay(policy, () => click!, _ => throw new InvalidOperationException("UnexpectedSuffix"),
+                () => { }, _ => { }, (_, _) => { }, TimeSpan.FromMilliseconds(5))
+            : new GuaUiReplay(context, () => new Lease(lifecycle), (_, _) => ReplayCheck.Approved,
+                TimeSpan.FromMilliseconds(5), _ => marker);
+        var check = replay.Check(batch);
+        var calls = new Calls(() =>
+        {
+            Assert.True(host.TryConsumeAction(GuaActionType.SetValue, "buy", out var request));
+            Assert.True(request.Sensitive && request.Value == marker);
+            Publish(true);
+            if (stage == "next") host.EmitActionResult(request, true);
+            else host.EmitActionResult(request, false, GuaActionError.InvalidArgument);
+        }, beforeSend: () => { if (stage == "recheck") Publish(true); });
+        if (stage == "next")
+        {
+            Assert.Equal(ReplayCheck.Approved, check);
+            Assert.Equal(ReplayReceiptStatus.Succeeded, (await replay.PlayAsync(batch, calls, default)).Status);
+            Assert.Equal(1, calls.Sends);
+            // A checkpoint starts a new scheduler invocation with no sensitive step.
+            batch = Batch(wait: "value:buy:ready") with { BeforeStep = 1 };
+            check = replay.Check(batch);
+            calls = new Calls();
+        }
+        ReplayReceipt? result = null;
+        var thrown = await Record.ExceptionAsync(async () => { result = await replay.PlayAsync(batch, calls, default); });
+        var error = thrown ?? result?.OriginalException;
+        Assert.NotNull(error);
+        Assert.DoesNotContain(marker, error.ToString());
+        Assert.Equal(stage == "reply" ? 1 : 0, calls.Sends);
+        if (scalar) Assert.True(samples > 0);
+        if (stage == "expected")
+        {
+            Assert.Equal(lane == "guarded" ? ReplayCheck.Unsupported : ReplayCheck.Approved, check);
+            Assert.IsType<InvalidDataException>(error);
+            return;
+        }
+        Assert.Equal(ReplayCheck.Approved, check);
+        if (stage != "reply") Assert.IsType<ReplayPrivateObservationException>(error);
+        else
+        {
+            Assert.Equal(ReplayReceiptStatus.Failed, result!.Status);
+            Assert.Equal(GuaActionFailureKind.Failed, Assert.IsType<GuaActionException>(error).Kind);
+        }
+    }
+
+    [Fact]
+    public async Task MissingLeasedUiSupplyInSuffixPreventsEarlierClick()
+    {
+        using var host = new GuaRuntime(); Ui(host, "buy");
+        using var context = new GuaWebSocketContext(Start(host));
+        var first = Batch();
+        var json = JsonNode.Parse(first.RecordingJson)!;
+        var suffix = json["steps"]![0]!.DeepClone();
+        suffix["action"] = "set_value";
+        suffix["sensitive"] = true;
+        suffix["secretKey"] = "player";
+        json["steps"]!.AsArray().Add(suffix);
+        var batch = first with { Count = 2, RecordingJson = json.ToJsonString() };
+        var resolves = 0;
+        var replay = new GuaUiReplay(context, () => new Lease(lifecycle), (_, _) => ReplayCheck.Approved,
+            TimeSpan.FromMilliseconds(5), key => { Assert.Equal("player", key); resolves++; return null; });
+        var calls = new Calls();
+        var receipt = await replay.PlayAsync(batch, calls, default);
+        Assert.Equal(ReplayReceiptStatus.Failed, receipt.Status);
+        Assert.Equal(0, calls.Sends);
+        Assert.Equal(1, resolves);
         Assert.False(host.TryConsumeAction(GuaActionType.Click, "buy", out _));
     }
 

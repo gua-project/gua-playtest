@@ -113,7 +113,8 @@ public sealed partial class GuaRunArtifactsTests
     [InlineData(false)]
     public async Task Superseded_input_capture_preserves_a_transient_build_mismatch_or_failure(bool mismatch)
     {
-        var clock = new ActionClock();
+        // The send/capture handshake drives this race. Wall time must not fire a timer at Elapsed == 0.
+        var clock = new ActionClock { Frozen = true };
         var run = clock.Begin(watchFailure: !mismatch);
         using var host = new GuaRuntime();
         host.EnableGameInput(GuaGameInputCapabilities.Semantic, () => { });
@@ -159,6 +160,7 @@ public sealed partial class GuaRunArtifactsTests
             await connection.SynchronizeAsync("initial", default);
             var input = connection.Input!;
             var feed = new OverlapFeed(connection, sent.Task, Publish, cancelled);
+            using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             await GuardedActionDriver.ExecuteAsync(run, clock, feed, connection.Dispatch.Input, before =>
             {
                 var result = input.Send("move-1", GameInputVerb.Press, "move", before, progress: connection.Dispatch.Input);
@@ -167,8 +169,10 @@ public sealed partial class GuaRunArtifactsTests
                 sent.TrySetResult();
                 Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
                 return result;
-            }, () => input.Poll("move-1"), _ => { }, () => connection.VerifyInputDispatch(input), default, false);
+            }, () => input.Poll("move-1"), _ => { }, () => connection.VerifyInputDispatch(input), watchdog.Token, false);
+            Assert.False(watchdog.IsCancellationRequested);
             Assert.True(cancelled.IsSet);
+            Assert.DoesNotContain(run.Events, e => e.Origin == RunOrigin.Clock);
             Assert.Equal(mismatch ? "build_mismatch" : "ready", connector.Status(RunReason.ExecutionError));
             Assert.Contains(run.Events, e => e.Reason == (mismatch ? RunReason.ExecutionError : RunReason.FailureCondition));
             Assert.Equal(ResultStatus.Failed, run.Primary?.Status);

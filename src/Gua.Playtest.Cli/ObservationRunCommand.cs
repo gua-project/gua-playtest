@@ -58,11 +58,10 @@ internal static class ObservationRunCommand
                 args = ["observe-run", "--scenario", scenarioName, "--environment", settings.EnvironmentFile,
                     "--output-root", settings.OutputRoot, "--allow-root", settings.AllowedRoot];
             }
-            if (named is null && !OperatingSystem.IsWindows() && !(OperatingSystem.IsMacOS() && args.Contains("--network-profile", StringComparer.Ordinal)))
-                throw new InvalidDataException("WindowsRuntimeRequired");
             bool input = args[0] == "input-run";
             var scriptedTurns = scriptedExplore && args[0] == "explore";
             var options = selection ?? Parse(args, singleClick, sequence, input, scriptedTurns: scriptedTurns);
+            if (named is null) RuntimeRunTarget.RequireSupportedPlatform(options);
             if (options.ContainsKey("--network-profile") && (scriptedExplore || sequence))
                 throw new InvalidDataException("RuntimeArgumentsInvalid");
             token.ThrowIfCancellationRequested();

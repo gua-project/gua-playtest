@@ -69,14 +69,37 @@ internal static class CommandOutput
     internal static async Task<int> WriteAsync(TextWriter output, TextWriter diagnostics, bool json,
         string status, string code, int exit, object? details = null, PersistenceRedactor? redactor = null)
     {
-        if (exit != 0) await diagnostics.WriteLineAsync(code);
+        if (exit != 0 && (redactor is null || redactor.Redact(code + diagnostics.NewLine) == code + diagnostics.NewLine))
+            await diagnostics.WriteLineAsync(code);
         var text = json ? Serialize(status, code, details) : $"{status}: {code}";
-        // Runtime network keys are fixed-width ASCII hex. A bridge can echo
-        // one even in a syntactically valid ID or rejection code. Keep only
-        // Runner-owned status and cause if the diagnostic payload collides.
-        if (json && redactor is not null && redactor.Redact(text) != text)
-            text = Serialize(status, code);
+        if (redactor is { HasSecrets: true })
+        {
+            // A bridge can echo a supply in a diagnostic field. Check JSON
+            // both before and after decoding escapes, including property names.
+            if (json && !SafeJson(text, redactor)) text = Serialize(status, code);
+            if (redactor.Redact(text + output.NewLine) != text + output.NewLine)
+            {
+                if (json) await output.WriteAsync(redactor.CreateContentFreeJsonDocument());
+                return exit;
+            }
+        }
         await output.WriteLineAsync(text);
         return exit;
+    }
+
+    internal static bool SafeJson(string text, PersistenceRedactor redactor)
+    {
+        if (redactor.Redact(text) != text) return false;
+        if (!text.Contains('\\')) return true;
+        using var document = JsonDocument.Parse(text);
+        return Safe(document.RootElement);
+
+        bool Safe(JsonElement value) => value.ValueKind switch
+        {
+            JsonValueKind.Object => value.EnumerateObject().All(p => redactor.Redact(p.Name) == p.Name && Safe(p.Value)),
+            JsonValueKind.Array => value.EnumerateArray().All(Safe),
+            JsonValueKind.String => redactor.Redact(value.GetString()!) == value.GetString(),
+            _ => true
+        };
     }
 }

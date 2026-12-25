@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using Gua.Core;
 using Gua.Playtest.Core;
@@ -44,7 +43,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                 await GuaReplayer.ReplayAsync(context, recording, new GuaReplayOptions
                 {
                     TimingMode = GuaReplayTimingMode.PreferConditions, ActionTimeout = batch.Timeout,
-                    PollInterval = pollInterval, FailOnCoordinateFallback = true
+                    PollInterval = pollInterval, FailOnCoordinateFallback = true, SecretResolver = policy.ResolveSecret
                 }, gate.Token).ConfigureAwait(false);
                 if (context.Completed == batch.Count) Volatile.Write(ref next, checked(batch.BeforeStep + batch.Count));
                 return new ReplayReceipt(ReplayReceiptStatus.Succeeded, context.Completed, true);
@@ -74,59 +73,57 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
     {
         private GuardedUiClick? active;
         private bool pending;
-        private string? valueWaitId = ValueWaitId(recording.Steps[0]);
-        private static string? ValueWaitId(GuaRecordingStep step) =>
-            GuardedUiReplayPolicy.WaitRead(step.WaitCondition) is { Field: "value" } read ? read.Id : null;
+        private readonly UiReplayWait wait = new(recording, policy.Supplies);
+        private string? source;
         public int Completed { get; private set; }
         public bool Uncertain => active?.Receipt?.State == GuaRemoteDispatchState.Uncertain;
+        private GuardedUiClick CurrentOwner()
+        {
+            // A consistent tree from another session still cannot authorize
+            // this prepared dispatch. Advancing may replace the guard only.
+            var click = owner();
+            source ??= click.SourceId;
+            if (source != click.SourceId) throw new InvalidDataException("ReplayTreeChanged");
+            wait.RequireEpoch(click.SessionEpoch);
+            return click;
+        }
+
         private T Read<T>(Func<IGuaContext, T> read) => calls.ReadAsync(() =>
         {
             gate.CheckRead();
             verify();
-            return owner().ReadForRecording(read);
+            return CurrentOwner().ReadForRecording(read);
         }, token).AsTask().GetAwaiter().GetResult();
 
         public GuaVersion GetVersion() => Read(c => c.GetVersion());
         public GuaContextStatus GetContextStatus() => Read(c => c.GetContextStatus());
-        public string GetUiTreeJson() => Read(c =>
+        public string GetUiTreeJson()
         {
-            var before = c.GetContextStatus();
-            var json = c.GetUiTreeJson();
-            var after = c.GetContextStatus();
-            if (Encoding.UTF8.GetByteCount(json) > policy.MaxBytes || !GuaDistribution.ValidateJson("ui-tree.schema.json", json))
-                throw new InvalidDataException("ReplayTreeInvalid");
-            using var document = JsonDocument.Parse(json);
-            var tree = document.RootElement;
-            var nodes = tree.GetProperty("nodes");
-            if (nodes.GetArrayLength() > policy.MaxNodes ||
-                nodes.EnumerateArray().Select(n => n.GetProperty("id").GetString()).Distinct(StringComparer.Ordinal).Count() != nodes.GetArrayLength() ||
-                before.SessionEpoch != after.SessionEpoch || before.Revision != after.Revision ||
-                tree.GetProperty("revision").GetUInt64() != after.Revision ||
-                tree.TryGetProperty("sessionEpoch", out var epoch) && epoch.GetUInt64() != after.SessionEpoch)
-                throw new InvalidDataException("ReplayTreeChanged");
-            // Of the wait fields, only value permits several scalar types in
-            // the UI schema. Gua 1.4.1 would stringify a number or boolean.
-            if (valueWaitId is { } id && nodes.EnumerateArray().Any(n => n.GetProperty("id").ValueEquals(id) &&
-                n.TryGetProperty("value", out var value) && value.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)))
-                throw new ReplayObservationTypeMismatchException();
-            return json;
-        });
+            wait.BeforeTreeRead();
+            // Once the host has rejected the action, this read is diagnostic
+            // only. Keep SDK fallback outside the Runner's failure channel.
+            if (active?.Receipt is { State: GuaRemoteDispatchState.Rejected }
+                or { State: GuaRemoteDispatchState.Completed, Succeeded: false })
+                throw new JsonException("ReplayDiagnosticUnavailable");
+            return Read(c => wait.ReadTree(c, policy));
+        }
 
         public GuaQueryResult Query(GuaSelector selector)
         {
             // Target resolution follows the wait. Failure diagnostics can ask
             // for a tree too, including after the last action.
-            valueWaitId = null;
+            wait.Resolved();
             var target = recording.Steps[Completed].Target!;
             if (selector != BridgeSelectors.Ui(GuardedUiReplayPolicy.Selector(target)))
                 throw new InvalidOperationException("ReplaySelectorChanged");
-            return Read(c => c.Query(selector));
+            return Read(c => wait.CheckQuery(c.Query(selector)));
         }
 
         public GuaActionError EnqueueAction(GuaActionRequest request, out ulong requestId)
         {
             var index = Completed;
-            if (pending || index >= recording.Steps.Count || string.IsNullOrEmpty(request.NodeId) || request.Sensitive)
+            if (pending || index >= recording.Steps.Count || string.IsNullOrEmpty(request.NodeId) ||
+                !policy.MatchesSupply(recording.Steps[index], request))
                 throw new InvalidOperationException("ReplayDuplicateOrChangedSend");
             // A role/name selector can resolve to the preparation-only load
             // control even when the Recording never mentioned its ID.
@@ -142,7 +139,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             {
                 verify();
                 if (absolute != 0) advance(token);
-                var click = active = owner();
+                var click = active = CurrentOwner();
                 if (click.Receipt is not null) throw new InvalidOperationException("GuardedReplayAlreadyUsed");
                 ObservationCallDiagnostics.Replay(30);
                 GuardedUiReceipt result;
@@ -154,7 +151,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                         beforeSend();
                         gate.BeginSend();
                         pending = true;
-                    }, token, published, absolute);
+                    }, token, published, absolute, wait);
                 }
                 catch { ObservationCallDiagnostics.Replay(35); throw; }
                 ObservationCallDiagnostics.Replay(31, result.RequestId ?? 0, (int)result.State);
@@ -207,7 +204,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                 pending = false;
                 if (result.Succeeded)
                 {
-                    if (Completed < recording.Steps.Count) valueWaitId = ValueWaitId(recording.Steps[Completed]);
+                    wait.Succeeded(Completed);
                     gate.Succeeded();
                 }
             }

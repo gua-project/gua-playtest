@@ -24,7 +24,7 @@ public sealed record ReplayBatch(int BeforeStep, int Count, string RecordingJson
         throw new ArgumentException("ReplayOffsetsInvalid");
     }
 }
-public enum ReplayCheck { Approved, Unsupported, PermissionDenied, DefinitionChanged, SecretUnavailable, InputsNotNeutral }
+public enum ReplayCheck { Approved, Unsupported, PermissionDenied, DefinitionChanged, SecretUnavailable, InputsNotNeutral, InsufficientTime }
 public enum ReplayReceiptStatus { Succeeded, Failed, Unconfirmed }
 public sealed record ReplayReceipt(ReplayReceiptStatus Status, int CompletedSteps, bool NeutralConfirmed, Exception? OriginalException = null)
 {
@@ -39,6 +39,9 @@ public interface IReplayPlayback
 {
     /// <summary>Trusted scheduler policy. Simulation offsets are not real-time durations.</summary>
     bool UsesSimulationClock => false;
+    /// <summary>Real time reserved inside the batch deadline for the scheduler's own
+    /// neutralization and confirmation, including when offsets use a simulation clock.</summary>
+    TimeSpan CleanupTimeout => TimeSpan.Zero;
     ReplayCheck Check(ReplayBatch batch, bool starting = true);
     ValueTask<ReplayReceipt> PlayAsync(ReplayBatch batch, IReplayCalls calls, CancellationToken cancellationToken);
 }
@@ -97,5 +100,14 @@ public sealed record ReplaySend<T>(T Value, bool Enqueued)
 /// The adapter must settle the actual prefix and neutralize owned inputs; this grants no result authority.</summary>
 public sealed class ReplayDispatchClosedException() : Exception("ReplayDispatchClosedByGoal");
 
+/// <summary>A host withdrew permission at the last check before dispatch.</summary>
+public sealed class ReplayAdmissionException(ReplayCheck check) : Exception("ReplayAdmissionChanged")
+{
+    public ReplayCheck Check { get; } = check;
+}
+
 /// <summary>The observed type contradicts the authorized Replay read. Never include the observed value.</summary>
 public sealed class ReplayObservationTypeMismatchException() : Exception("ReplayObservationTypeMismatch");
+
+/// <summary>A UI sample echoes a supplied value that cannot enter SDK diagnostics.</summary>
+public sealed class ReplayPrivateObservationException() : Exception("ReplayPrivateObservation");

@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Artifacts;
 using Gua.Playtest.Runner.Dashboard;
+using Gua.Playtest.Runner.Planning;
 using Gua.Testing;
 
 namespace Gua.Playtest.Cli;
@@ -123,13 +124,16 @@ internal static class OfflineCommands
 
     private static async Task<int> PlanAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken token, InputValidator validateInput, List<string> secrets)
     {
-        if (args.Length < 2 || args[1] is not ("create" or "accept")) throw new InvalidDataException("CommandArgumentsRequired");
+        if (args.Length < 2 || args[1] is not ("create" or "review" or "accept")) throw new InvalidDataException("CommandArgumentsRequired");
         var create = args[1] == "create";
+        var review = args[1] == "review";
         var options = Options.Parse(args[2..], create
             ? ["--managed-root", "--allow-root", "--scenario", "--recording", "--from-run", "--timing", "--secret-env"]
+            : review ? ["--managed-root", "--plan", "--trial", "--secret-env"]
             : ["--managed-root", "--plan", "--trial", "--approve", "--approve-expectations", "--secret-env"]);
         var managed = ArtifactPathAuthority.LocalStorageRoot(options.Required("--managed-root"));
         string[] command;
+        string? reviewPath = null;
         PlanCommand.InputHashes inputHashes;
         IEnumerable<JsonNode> documents;
         if (create)
@@ -166,40 +170,31 @@ internal static class OfflineCommands
         }
         else
         {
-            if (!options.Has("--approve") || !options.Has("--approve-expectations")) throw new InvalidDataException("CommandArgumentsRequired");
+            if (!review && (!options.Has("--approve") || !options.Has("--approve-expectations"))) throw new InvalidDataException("CommandArgumentsRequired");
             var plan = ArtifactPathAuthority.AuthorizeFile(options.Required("--plan"), [managed], "ManagedPlanRequired");
             var source = await validateInput(plan, [managed], token);
             token.ThrowIfCancellationRequested();
             if (!source.IsValid || source.Document is not ReplayPlanDocument) throw new InvalidDataException("ExecutionInputInvalid");
             documents = source.Files.Values.Select(f => (JsonNode)f.CopyJson());
             inputHashes = new(source.Files.Values.Single(f => f.CopyJson()["kind"]?.GetValue<string>() == "replayPlan").Sha256, "", "");
-            command = ["plan", "accept", "--managed-root", managed, "--plan", plan, "--trial", options.Required("--trial"), "--approve", "--approve-expectations"];
+            if (review) reviewPath = plan;
+            command = review ? ["plan", "review", "--managed-root", managed, "--plan", plan]
+                : ["plan", "accept", "--managed-root", managed, "--plan", plan, "--trial", options.Required("--trial"), "--approve", "--approve-expectations"];
         }
-        var references = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var document in documents) CollectSecretKeys(document, references);
-        if (references.Count > 1024) throw new InvalidDataException("CommandInputRejected");
-        var bindings = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var binding in options.All("--secret-env"))
-        {
-            var parts = binding.Split('=', 2);
-            if (parts.Length != 2 || string.IsNullOrWhiteSpace(parts[1]) || !bindings.TryAdd(parts[0], parts[1])) throw new InvalidDataException("SecretBindingInvalid");
-            if (!references.Contains(parts[0])) throw new InvalidDataException("SecretBindingNotReferenced");
-        }
-        long secretCharacters = 0;
-        foreach (var key in references)
-        {
-            if (!bindings.TryGetValue(key, out var variable))
-                throw new InvalidDataException("SecretUnavailable");
-            var supply = Environment.GetEnvironmentVariable(variable);
-            if (string.IsNullOrEmpty(supply)) throw new InvalidDataException("SecretUnavailable");
-            secrets.Add(supply);
-            secretCharacters += supply.Length;
-            if (secretCharacters > PersistenceRedactor.MaxSecretCharacters)
-                throw new InvalidDataException("CommandInputRejected");
-        }
+        PlanSecretBindings.Resolve(documents, options.All("--secret-env"), secrets);
         var redactor = new PersistenceRedactor(secrets, ["password", "token", "authorization", "secretValue"]);
         if (command.Append(Path.GetFullPath(managed)).Any(x => redactor.Redact(x) != x))
             return await SecretPolicyFailure(output, diagnostics, json, redactor);
+        if (reviewPath is not null)
+        {
+            var summary = await PlanManager.OpenExisting(managed, redactor).ReviewAsync(reviewPath,
+                options.Optional("--trial"), token, inputHashes.PlanSha256);
+            var response = json ? CommandOutput.Serialize("CommandSucceeded", "PlanReviewed", summary) : Describe(summary);
+            if (redactor.Redact(response + output.NewLine) != response + output.NewLine || json && !CommandOutput.SafeJson(response, redactor))
+                return await SecretPolicyFailure(output, diagnostics, json, redactor);
+            await output.WriteLineAsync(response);
+            return 0;
+        }
         bool ReplyAllowed(string reply)
         {
             if (redactor.Redact(reply) != reply) return false;
@@ -227,6 +222,29 @@ internal static class OfflineCommands
         return await CommandOutput.WriteAsync(output, diagnostics, json, status, code, exit, result.RootElement.Clone());
     }
 
+    private static string Describe(PlanReview summary)
+    {
+        var lines = new List<string>
+        {
+            $"Plan {summary.PlanSha256} ({(summary.Accepted ? "accepted" : "candidate")})",
+            $"Scenario {summary.ScenarioSha256}",
+            $"Recording {summary.RecordingSha256}",
+            $"{summary.StepCount} steps, {summary.Timing}, {summary.Completion}",
+            $"Setup {summary.HasSetup}, Goal success {summary.HasSuccess}, failure {summary.HasFailure}, Scenario checkpoints {summary.ScenarioCheckpointCount}",
+            $"Plan initial {summary.HasInitial}, Plan checkpoints {summary.Checkpoints.Count}"
+        };
+        foreach (var point in summary.Checkpoints)
+            lines.Add($"  Before step {point.BeforeStep}, timeout {point.TimeoutMilliseconds} ms");
+        if (summary.Accepted) lines.Add($"Accepted trial {summary.AcceptedTrialId}, Run {summary.AcceptedRunId}");
+        if (summary.Trial is { } trial)
+        {
+            lines.Add($"Verified trial {trial.TrialId}, Run {trial.RunId}, Environment {trial.EnvironmentSha256}");
+            lines.Add($"Completed {trial.Progress.CompletedSteps} steps and {trial.Progress.CompletedCheckpoints} checkpoints, Goal verified {trial.Progress.GoalVerified}");
+            if (summary.ReadyForApproval) lines.Add("Ready for explicit approval");
+        }
+        return string.Join(Environment.NewLine, lines);
+    }
+
     private static async Task<int> SecretPolicyFailure(TextWriter output, TextWriter diagnostics, bool json, PersistenceRedactor redactor)
     {
         var code = redactor.Redact("PlanSecretCollision");
@@ -234,17 +252,6 @@ internal static class OfflineCommands
         await output.WriteAsync(json ? document : code);
         if (code.Length != 0) await diagnostics.WriteAsync(code);
         return 2;
-    }
-
-    private static void CollectSecretKeys(JsonNode? node, HashSet<string> keys)
-    {
-        if (node is JsonObject obj)
-            foreach (var property in obj)
-            {
-                if (property.Key == "secretKey" && property.Value is JsonValue value && value.TryGetValue<string>(out var key)) keys.Add(key);
-                else CollectSecretKeys(property.Value, keys);
-            }
-        else if (node is JsonArray array) foreach (var item in array) CollectSecretKeys(item, keys);
     }
 
     private sealed class Options

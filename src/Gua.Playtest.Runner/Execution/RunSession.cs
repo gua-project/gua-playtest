@@ -147,6 +147,15 @@ public sealed class RunSession
             return executorClosing || callerCancellation.IsCancellationRequested || HasQueuedTerminalEvidence;
         }
     }
+    // The Replay owner can see caller cancellation during a lifecycle probe
+    // before it reaches the scheduler token. Preserve the caller's identity
+    // instead of posting a synthetic host failure for a closed, unsent call.
+    internal bool CheckReplayClosure()
+    {
+        var pending = HasPendingTerminalEvidence;
+        callerCancellation.ThrowIfCancellationRequested();
+        return pending;
+    }
     private bool HasQueuedTerminalEvidence
     { get { lock (postedExceptionGate) return pendingEvents.Count != 0 || postedCausalEvidence || postedExceptionsOverflow ||
         ownedProviderTasks.Any(task => task.HasFailure); } }
@@ -670,6 +679,7 @@ public sealed class RunSession
         private readonly RunSession owner;
         public TimeSpan Deadline { get; }
         public TimeSpan ResultDeadline { get; }
+        internal TimeSpan ResultWindow { get; }
         private TimeSpan resultConfirmedAt;
         private readonly TimeSpan? waitCompletesAt, observationWindow;
         private readonly bool requiresSettlement;
@@ -689,6 +699,7 @@ public sealed class RunSession
         internal ApprovedOperation(RunSession owner, TimeSpan deadline, ActionReservation? actions, TimeSpan? resultDeadline = null, bool planner = false,
             TimeSpan? waitCompletesAt = null, TimeSpan? observationWindow = null, bool requiresSettlement = false, SegmentWindow segment = default)
         { this.owner = owner; Deadline = deadline; ResultDeadline = Min(deadline, resultDeadline ?? deadline); Actions = actions; IsPlanner = planner;
+            ResultWindow = ResultDeadline - owner.lastReal;
             this.waitCompletesAt = waitCompletesAt; this.observationWindow = observationWindow; this.requiresSettlement = requiresSettlement; this.segment = segment; }
         internal void CloseDispatchForGoal()
         {
@@ -779,22 +790,32 @@ public sealed class RunSession
             }
         }
         public void BeginDispatch(int index) => BeginDispatch(index, null);
-        internal void BeginDispatch(int index, Action? verifySchedule)
+        internal void BeginDispatch(int index, Action? verifySchedule, bool replay = false)
         {
-            if (owner.IsConfirmingWork || owner.HasPendingTerminalEvidence || !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running)
+            bool HasTerminalEvidence() => replay ? owner.CheckReplayClosure() : owner.HasPendingTerminalEvidence;
+            if (owner.IsConfirmingWork || HasTerminalEvidence() || !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running)
                 throw new InvalidOperationException("OperationClosed");
             var now = owner.ReadReal();
-            if (owner.HasPendingTerminalEvidence) throw new InvalidOperationException("OperationClosed");
+            if (HasTerminalEvidence()) throw new InvalidOperationException("OperationClosed");
             // The second probe can block for any send, including a release or
             // the last offset. No delivery may cross its result deadline.
             var sampled = owner.ReadReal();
+            if (replay && sampled >= ResultDeadline)
+                throw new RunFailureException(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
+            // Gua records the send timestamp inside the schedule guard. Reject
+            // known shortfalls first. Keep the post-guard check for a slow probe.
+            if (verifySchedule is not null && index == 0 && sampled < ResultDeadline &&
+                ResultDeadline - sampled <= segment.AfterFirstInput)
+                throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
             // Run Gua's one-shot schedule guard after *all* provider probes.
             // Never call another provider between this guard and reservation.
             var guardStart = verifySchedule is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
             if (verifySchedule is not null && sampled < ResultDeadline) verifySchedule();
             lock (owner.postedExceptionGate)
             {
-                if (owner.IsConfirmingWork || owner.executorClosing || owner.callerCancellation.IsCancellationRequested || owner.HasQueuedTerminalEvidence ||
+                var cancelled = owner.callerCancellation.IsCancellationRequested;
+                if (replay && cancelled) throw new OperationCanceledException(owner.callerCancellation);
+                if (owner.IsConfirmingWork || owner.executorClosing || cancelled || owner.HasQueuedTerminalEvidence ||
                     !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running || now >= ResultDeadline || owner.lastReal >= ResultDeadline)
                     throw new InvalidOperationException("OperationClosed");
                 // A blocking simulation probe cannot extend the remaining
