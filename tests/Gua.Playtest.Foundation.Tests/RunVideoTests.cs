@@ -37,6 +37,38 @@ public sealed partial class CheckpointReportTests
         Assert.Equal(0, PlayerVideoRecorder.TrailingGapUs(470000, null));
     }
 
+    [Theory]
+    [InlineData(false, false, 0, 250)]
+    [InlineData(true, false, 250000, 1)]
+    [InlineData(true, true, 0, 250)]
+    public async Task ShortCaptureLossIsDistinctFromNormalStopAndRecovery(bool missed, bool recovered,
+        long expectedGap, long expectedLastMs)
+    {
+        const long last = 1_000_000, end = 1_250_000;
+        var gap = PlayerVideoRecorder.TrailingGapUs(last, end, missed && !recovered);
+        Assert.Equal(expectedGap, gap);
+        var tail = FfmpegVideoEncoder.LastSampleMilliseconds(last, end - gap);
+        Assert.Equal(expectedLastMs, tail);
+        var store = Save(recording: (s, id) =>
+        {
+            var movie = new EncodedMovie(Example(s, id).Files["movie.mp4"], 320, 240, 1, 1000,
+                [new(0, 0, 875000), new(1, 125, last, recovered)], 125000 + tail * 1000);
+            return VideoBundle.Create(VideoIdentity.From(s.RunId, id, Build[7..]), movie,
+                [new("action-1", 1125000, "action", "click.box"), new("stop", end, "event", "primary-confirmed")],
+                [], end, missed ? "FrameUnavailable" : null, Limits, gap);
+        });
+        var (code, text) = await Report(true, "--run", store.DirectoryPath, "--allow-root", root, "--video-frames", "all");
+        Assert.Equal(0, code);
+        using var json = JsonDocument.Parse(text);
+        var report = json.RootElement.GetProperty("details");
+        var media = report.GetProperty("media");
+        Assert.Equal(expectedGap, media.GetProperty("trailingGapUs").GetInt64());
+        Assert.Equal(125000 + expectedLastMs * 1000, media.GetProperty("durationUs").GetInt64());
+        Assert.Equal(recovered ? 1 : 0, media.GetProperty("gapCount").GetInt32());
+        Assert.All(report.GetProperty("interval").GetProperty("actions").EnumerateArray(), item =>
+            Assert.Equal(JsonValueKind.Null, item.GetProperty("frame").ValueKind));
+    }
+
     [Fact]
     public async Task WrittenVfrTimelinePreservesMeasuredOffsetsAndDoesNotInferAcrossGaps()
     {
@@ -69,6 +101,29 @@ public sealed partial class CheckpointReportTests
         Assert.DoesNotContain("private-echo", text);
         foreach (var range in new[] { "0..4", "-1..1", "1..0", "0.1", "0..1..2", "1.. +2" })
             Assert.Equal(2, (await Report(true, "--run", store.DirectoryPath, "--allow-root", root, "--video-frames", range)).Exit);
+    }
+
+    [Theory]
+    [InlineData("completion.json")]
+    [InlineData("result.json")]
+    public async Task VideoReceiptIsVisibleOnlyAfterCompletionPublishes(string collision)
+    {
+        var store = Save(recording: Example, existingSummary: collision);
+        Assert.Equal("prior", File.ReadAllText(Path.Combine(store.DirectoryPath, collision)));
+        var movie = Path.Combine(store.DirectoryPath, "video", "manifest.json");
+        Assert.True(File.Exists(movie));
+        if (collision == "completion.json")
+        {
+            Assert.False(File.Exists(Path.Combine(store.DirectoryPath, "result.json")));
+            Assert.Equal("SaveFailed", store.Video!.State);
+            Assert.Null(store.Video.Sha256);
+        }
+        else
+        {
+            Assert.Equal("Partial", store.Video!.State);
+            Assert.Equal(Hash(File.ReadAllBytes(movie)), store.Video.Sha256);
+        }
+        Assert.Equal(2, (await Report(true, "--run", store.DirectoryPath, "--allow-root", root, "--qa-video", "preview")).Exit);
     }
 
     [Fact]

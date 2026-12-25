@@ -292,17 +292,21 @@ public sealed partial class RunArtifactStore
                 if (!written.Saved) checkpoints = new(ArtifactState.SaveFailed);
             }
             var summaries = EncodeCompletion(outcome, artifacts, cleanupObservations, finishedAt, checkpoints);
+            VideoReceipt? proposedVideo = null;
             if (pendingVideo is not null)
             {
                 // Optional media receives only the bytes left after all required evidence.
                 // A failed video write must not trigger Attempt's mandatory-failure path.
                 var accepted = PublishVideo(pendingVideo, associated.Count,
-                    receipt => EncodeCompletion(outcome, artifacts, cleanupObservations, finishedAt, checkpoints, receipt));
+                    receipt => EncodeCompletion(outcome, artifacts, cleanupObservations, finishedAt, checkpoints, receipt),
+                    out proposedVideo);
                 if (accepted.HasValue) summaries = accepted.Value;
                 pendingVideo = null;
             }
             if (usedBytes + summaries.Completion.Length + summaries.Result.Length > limits.MaxRunBytes) throw new ArtifactLimitException();
             Publish("completion.json", summaries.Completion, cancellationToken);
+            // A renamed directory alone is not an associated recording.
+            if (proposedVideo is not null) Video = proposedVideo;
             Publish("result.json", summaries.Result, cancellationToken);
             completedSuccessfully = summaries.Success;
         });

@@ -61,7 +61,8 @@ public sealed partial class DashboardIndex
             if (manifest.State is "NotRequested" or "Unsupported" or "CaptureFailed" or "SaveFailed")
             {
                 if (manifest.Format is not null || manifest.Timeline is not null || manifest.Actions is not null ||
-                    manifest.States is not null || manifest.DurationUs is not null || manifest.StoppedRunUs is not null)
+                    manifest.States is not null || manifest.DurationUs is not null || manifest.StoppedRunUs is not null ||
+                    manifest.TrailingGapUs is not null)
                     throw new InvalidDataException();
                 return new(manifest.State) { Reason = manifest.Reason };
             }
@@ -95,6 +96,8 @@ public sealed partial class DashboardIndex
                 throw new InvalidDataException();
             if (manifest.DurationUs is < 1 or > MaxTimeUs || manifest.DurationUs <= timeline.MediaUs(timeline.Frames.Length - 1) ||
                 manifest.StoppedRunUs is < 0 or > MaxTimeUs ||
+                manifest.TrailingGapUs is long gap && (manifest.State != "Partial" || gap <= 0 ||
+                    gap != manifest.StoppedRunUs - timeline.Frames[^1].RunUs) ||
                 timeline.Frames.Any(frame => frame.RunUs > manifest.StoppedRunUs)) throw new InvalidDataException();
             T[] ReadTrack<T>(string name, VideoAsset? asset, Func<T, (string Id, long RunUs, bool Valid)> check)
             {

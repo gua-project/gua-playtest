@@ -59,7 +59,7 @@ $read = @('report', '--run', $run, '--allow-root', $out)
 
 - `video/manifest.json` → `timeline.json` → `movie.mp4` の順に ID・サイズ・SHA-256 を照合します。`completion.json` の `video` から manifest を特定できます。索引には Run ID、Scenario ID・版・元バイトの SHA-256、ビルド ID・実行ファイルの SHA-256、実効 Environment の SHA-256、解像度、`hasAudio: false` が入ります。映像は H.264、奇数の幅や高さは偶数まで余白を足します。
 - `--video-frames` は 0 始まりの表示順番号を両端込みで指定します。`details.interval.frames` に `number`、`pts`、`mediaUs`、`runUs`、`gapBefore` があります。映像内の秒数は `pts × timeBaseNumerator / timeBaseDenominator` です。録画時は最初のフレームからの実測差を 1 ms 単位に丸め、ffprobe で全フレームの表示順と PTS、長さ、解像度、映像 1 トラックだけであることを照合します。
-- `runUs` は Running 起点の単調時計で、フレームについては取得応答を受けた時刻です。GPU が描画した瞬間やゲーム tick とは区別します。`durationUs` は映像の長さ、`stoppedRunUs` は停止要求時刻です。欠損時に最後の絵で残りの Run を埋めません。初回の撮影前と最後の撮影後のイベントは `all` で調べられます。
+- `runUs` は Running 起点の単調時計で、フレームについては取得応答を受けた時刻です。GPU が描画した瞬間やゲーム tick とは区別します。`durationUs` は映像の長さ、`stoppedRunUs` は停止要求時刻です。最後の取得失敗後に撮影が再開しなかった場合は、375 ms 以下でも末尾の欠損を manifest に記録し、最後のフレームを 1 ms で終了します。初回の撮影前と最後の撮影後のイベントは `all` で調べられます。
 - `actions.json` の `event` は開始・停止、`action` は送信試行の時刻を示します。`action-N` を `primary.json` の `dispatches[].number` と照合できます。操作成功は Trace で確認します。`states.json` は公開済みの Player 観測がある場合だけ保存し、Trace の観測 ID と公開 UI の `visible`・`enabled` の真偽値だけを含みます。非公開の判定値、ゲーム内の自由文、キー入力の内容は出力しません。
 - `interval.actions` と `interval.states` の `offsetUs` は項目時刻からフレームの取得時刻を引いた値です。同時刻か、隣接する実測フレームの間で直前のフレームを対応付けます。欠損をまたぐ場合は `frame` も `offsetUs` も null です。`gapBefore` の件数は `media.gapCount`、末尾の途切れは `media.trailingGapUs` に示します。
 - [Checkpoint](scenario-checkpoints.md) の到達は同じ Run の履歴を使います。表示名と区別した `機械ID.到達回` が同期キーです。初期所持は 0、後続の到達は 1 から数えます。`interval.checkpoints` の `offsetUs` は表示するフレーム時刻から到達時刻を引いた値です。到達時刻不明、観測や映像の欠損、未確認の ID に同期キーを補いません。

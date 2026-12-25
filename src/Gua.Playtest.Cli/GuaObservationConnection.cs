@@ -53,6 +53,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         RequireSameSequenceHost(expected, receipt.SourceId, receipt.SessionEpoch);
     }
     internal GuardedUiClick? Click { get; private set; }
+    internal bool RecordingVideo { get; init; }
     internal RunDispatchProgress Dispatch { get; init; } = new();
     internal Func<BridgeObservations, GuardedGameInput>? CreateInput { get; init; }
     internal GuardedGameInput? Input { get; private set; }

@@ -7,6 +7,7 @@ param(
     [ValidateSet('Passed','Aborted','Failed','TimedOut')][string]$Expected = 'Passed',
     [switch]$LongEnding,
     [switch]$InterruptVideo,
+    [switch]$ShortInterruption,
     [string]$FFmpeg = 'ffmpeg',
     [string]$FFprobe = 'ffprobe'
 )
@@ -63,6 +64,16 @@ if ($LASTEXITCODE -or $hashes.Count -ne $media.frames -or $deltas.Count -lt 2) {
 $facts = Get-Content -LiteralPath "$root/save/game.jsonl" | ForEach-Object { $_ | ConvertFrom-Json }
 $clicks = @($facts | Where-Object kind -CEQ 'click')
 $actions = @($index.actions | Where-Object { $_.entry.kind -ceq 'action' })
+if ($ShortInterruption) {
+    $gap = $media.stoppedRunUs - $media.lastRunUs
+    if ($gap -le 0 -or $gap -gt 375000 -or $d.video.state -cne 'Partial' -or
+        $review.reason -cne 'PlayerCaptureUnsupported' -or
+        @($facts | Where-Object kind -CEQ 'capture-disabled').Count -ne 1 -or
+        $media.trailingGapUs -ne $gap -or $media.durationUs -ne $index.frames[-1].mediaUs + 1000 -or
+        $null -ne $index.actions[-1].frame) {
+        throw 'A known short loss must terminate playback at the last recorded sample.'
+    }
+}
 if ($InterruptVideo) {
     if ($d.video.state -cne 'Partial' -or $media.trailingGapUs -le 375000 -or
         $media.durationUs -ne $index.frames[-1].mediaUs + 1000 -or
@@ -74,6 +85,10 @@ if ($InterruptVideo) {
     }
 }
 if ($d.driver -ceq 'single-ui-click') {
+    if ($Expected -ceq 'Failed' -and $reply.code -ceq 'WaitExpired' -and
+        ($d.video.state -cne 'Saved' -or $media.trailingGapUs -ne 0 -or $media.lastRunUs -lt 4000000)) {
+        throw 'Player capture must continue during the five-second wait after one completed click.'
+    }
     # This driver never has a Planner projection. Instead it saves the native
     # Gua input Recording independently from the screen recording.
     $receipt = $completion.artifacts[1]

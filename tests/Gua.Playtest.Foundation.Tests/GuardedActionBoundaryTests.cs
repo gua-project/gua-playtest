@@ -319,7 +319,45 @@ public sealed partial class GuaRunArtifactsTests
         var run = clock.Begin();
         await CheckBlockedClick(run, poll, () => clock.Reach(run.Limits.ActionTimeout),
             (click, progress) => GuardedActionDriver.ExecuteAsync(run, clock, clock, progress,
-                before => click.Click("load", before, default), click.Poll, _ => { }, () => { }, default, true).AsTask());
+                before => click.Click("load", before, default), click.Poll, _ => { }, () => { }, default, true, click).AsTask());
+    }
+
+    private sealed class TestDispatch(Action retire) : IDisposable
+    {
+        public void Dispose() => retire();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task OnlyTheConfirmedFinalDispatchIsRetiredWhileGoalMonitoringContinues(bool poll, bool final)
+    {
+        var clock = new ActionClock();
+        var run = clock.Begin(watchFailure: true);
+        GuardedUiReceipt? saved = null;
+        var released = new TaskCompletionSource<GuardedUiReceipt?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var owner = new TestDispatch(() =>
+        {
+            released.TrySetResult(saved);
+            clock.Failure.TrySetResult();
+        });
+        var done = new GuardedUiReceipt(GuaRemoteDispatchState.Completed, true, 1, true, "host-completed",
+            "fixture", 1, "Player", 1, "load");
+        var pending = done with { State = GuaRemoteDispatchState.Enqueued, Succeeded = null, Reason = "enqueued" };
+        var result = await GuardedActionDriver.ExecuteAsync(run, clock, clock, new GuardedDispatchProgress<GuardedUiReceipt>(),
+            before => { before(); return poll ? pending : done; }, () => done, item => saved = item, () => { }, default, final, owner)
+            .AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(result);
+        Assert.Equal(final, released.Task.IsCompleted);
+        if (final)
+        {
+            Assert.Same(done, await released.Task);
+            Assert.Equal(RunReason.FailureCondition, run.Primary?.Cause.Reason);
+        }
+        else Assert.Null(run.Primary);
+        Assert.Equal(1, run.Budget.Snapshot.Actions);
     }
 
     [Theory]

@@ -265,6 +265,7 @@ internal static class ObservationRunCommand
                     ScenarioCheckpoints = progress.Checkpoints,
                     ProgressReads = program?.Progress,
                     Dispatch = artifacts.Dispatch,
+                    RecordingVideo = video is not null,
                     CreateInput = presses is null ? null : source => presses.CreateOwner(source, store.RunId)
                 };
             });

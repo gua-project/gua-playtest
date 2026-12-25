@@ -97,7 +97,9 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     $review = Assert-Cli $Command @('report','--allow-root',$directory,'--run',$explore.artifactDirectory,
         '--output',$reportPath) 0 'SavedRunRead' -PassThru
     if ($review.run.runId -cne $explore.runId -or !$review.goalVerified -or $review.checkpointState -cne 'Saved' -or
-        $review.run.result.status -cne 'Passed' -or $review.video.state -cne 'NotRecorded' -or
+        $review.run.result.status -cne 'Passed' -or $review.video.state -cne 'NotRequested' -or
+        $explore.video.state -cne 'NotRequested' -or $explore.video.transfer -cne 'NotSent' -or
+        (Test-Path -LiteralPath (Join-Path $explore.artifactDirectory 'video')) -or
         $review.checkpoints.Count -ne 1 -or $review.checkpoints[0].name -cne 'Check the start box' -or
         $review.checkpoints[0].evidence.status -cne 'Reached' -or
         $review.checkpoints[0].evidence.firstConfirmedMilliseconds -ne $explore.checkpoints[0].firstConfirmedMilliseconds -or

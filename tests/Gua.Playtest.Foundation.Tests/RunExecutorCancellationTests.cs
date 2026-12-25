@@ -242,7 +242,8 @@ public sealed partial class RunTests
             {
                 var capture = owner.ArmRunningBoundary();
                 var boundary = capture.Certify(capture.RequestId, clock.Elapsed,
-                    new(TimeSpan.Zero, Unit("false"), Unit())
+                    new(TimeSpan.Zero, new(Unit("false").Leaves) { TraceObservationIds = ["initial-goal"] },
+                        new(Unit().Leaves) { TraceObservationIds = ["initial-failure"] })
                     { Checkpoints = points }, "source/completed-preparation", true);
                 Register(token); return ValueTask.FromResult(boundary);
             }, Execute, caller.Token, (snapshot, _) => { saved = snapshot; return ValueTask.FromResult(true); }).AsTask()
@@ -264,6 +265,7 @@ public sealed partial class RunTests
             if (certified)
             {
                 Assert.Same(outcome.Checkpoints, saved!.Checkpoints);
+                Assert.Equal(invalidCheckpoint ? [] : new[] { "initial-failure" }, saved.DecisionObservationIds);
                 Assert.Equal(slowCheckpoint ? 2 : invalidCheckpoint ? 1 : 0, outcome.Checkpoints.Count);
                 Assert.All(outcome.Checkpoints, point => Assert.Equal(CheckpointStatus.NotEvaluated, point.Status));
                 Assert.Contains(outcome.Events, item => item.Reason == RunReason.FailureCondition);
@@ -445,6 +447,7 @@ public sealed partial class RunTests
     {
         var real = new CancellationArbitrationClock(); var condition = new LaunchReadClock();
         var run = new RunSession(Limits(), real, condition, failure: knownFailure ? Condition() : null);
+        RunSnapshot? saved = null;
         using var caller = new CancellationTokenSource(); using var resume = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var returned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -454,20 +457,24 @@ public sealed partial class RunTests
         {
             var capture = owner.ArmRunningBoundary();
             var boundary = capture.Certify(capture.RequestId, TimeSpan.Zero,
-                new(TimeSpan.Zero, Unit("false"), Unit(knownFailure ? "true" : "false")), "source/boundary-validation", true);
+                new(TimeSpan.Zero, new(Unit("false").Leaves) { TraceObservationIds = ["initial-goal"] },
+                    new(Unit(knownFailure ? "true" : "false").Leaves) { TraceObservationIds = ["initial-failure"] }),
+                "source/boundary-validation", true);
             void Read()
             {
                 if (repeatedGetter) condition.OnRead = Read;
                 entered.TrySetResult(); try { resume.Wait(); } finally { returned.TrySetResult(); }
             }
             condition.OnRead = Read; return ValueTask.FromResult(boundary);
-        }, (_, _) => { executed = true; return ValueTask.FromResult(true); }, caller.Token).AsTask()).Unwrap();
+        }, (_, _) => { executed = true; return ValueTask.FromResult(true); }, caller.Token,
+            (snapshot, _) => { saved = snapshot; return ValueTask.FromResult(true); }).AsTask()).Unwrap();
         try
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
             if (deadline) real.At(Limits().PreparationTimeout); else caller.Cancel();
             var outcome = await executing.WaitAsync(TimeSpan.FromSeconds(1));
             Assert.Equal(knownFailure ? RunReason.FailureCondition : deadline ? RunReason.PreparationTimeout : RunReason.Cancelled, outcome.Primary.Cause.Reason);
+            Assert.Equal(knownFailure ? new[] { "initial-failure" } : [], saved!.DecisionObservationIds);
             Assert.Equal(1, releases); Assert.False(executed); Assert.False(returned.Task.IsCompleted);
             resume.Set(); await returned.Task.WaitAsync(TimeSpan.FromSeconds(1));
             Assert.Same(outcome.Primary, run.Primary); Assert.Equal(ExecutionState.Finished, run.State);

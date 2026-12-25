@@ -34,7 +34,8 @@ internal sealed record ReviewAction(string Id, long RunUs, string Kind, string N
 internal sealed record ReviewState(string Id, long RunUs, Dictionary<string, JsonElement> Values);
 internal sealed record VideoManifest(int SchemaVersion, string RunId, string State, string? Format = null,
     VideoAsset? Timeline = null, VideoAsset? Actions = null, VideoAsset? States = null,
-    long? DurationUs = null, long? StoppedRunUs = null, string? Reason = null);
+    long? DurationUs = null, long? StoppedRunUs = null, string? Reason = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? TrailingGapUs = null);
 internal sealed record VideoReceipt(string State, long? Bytes = null, string? Sha256 = null,
     long? DurationUs = null, long? StoppedRunUs = null, string? Reason = null)
 {
@@ -66,7 +67,7 @@ internal sealed class VideoBundle
         new(new(1, runId, state, Reason: reason), [], null);
 
     internal static VideoBundle Create(VideoIdentity identity, EncodedMovie movie, ReviewAction[] actions,
-        ReviewState[] states, long stoppedRunUs, string? partialReason, ArtifactLimits limits)
+        ReviewState[] states, long stoppedRunUs, string? partialReason, ArtifactLimits limits, long trailingGapUs = 0)
     {
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         VideoAsset Add(string name, Guid id, byte[] bytes)
@@ -99,7 +100,8 @@ internal sealed class VideoBundle
             media = at;
             previous = time;
         }
-        if (partialReason is null && index.Frames.Any(frame => frame.GapBefore) ||
+        if (trailingGapUs != 0 && (partialReason is null || trailingGapUs != stoppedRunUs - previous) ||
+            partialReason is null && index.Frames.Any(frame => frame.GapBefore) ||
             partialReason is not null && !CheckpointLabel.ValidId(partialReason) ||
             !ValidTrack(actions.Select(a => (a.Id, a.RunUs, a.Kind is "event" or "action" && CheckpointLabel.ValidId(a.Name)))) ||
             !ValidTrack(states.Select(s => (s.Id, s.RunUs, s.Values.Count is > 0 and <= 128 &&
@@ -125,7 +127,8 @@ internal sealed class VideoBundle
             return Document(name, trackId, new VideoTrack<T>(1, trackId, identity, entries, timeline));
         }
         return new(new(1, identity.RunId, partialReason is null ? "Saved" : "Partial", "mp4", timeline,
-            Track("actions.json", actions), Track("states.json", states), movie.DurationUs, stoppedRunUs, partialReason),
+            Track("actions.json", actions), Track("states.json", states), movie.DurationUs, stoppedRunUs, partialReason,
+            trailingGapUs == 0 ? null : trailingGapUs),
             files, identity) { MovieHash = video.Sha256 };
     }
 

@@ -58,7 +58,7 @@ Windows で [live-choice](../fixtures/live-choice) の Player 画面と公開目
 
 | 検証内容 | 結果と証拠 |
 | --- | --- |
-| 映像・操作 Recording と終了状態の独立 | `click-both` の単一クリックで Failed / WaitExpired、Gua Recording は 1 操作 Saved、Trace は Saved、動画は Partial。公開 Planner 状態なし。`script-unsupported` は指定先のエンコーダーがなく Passed と Unsupported を保持。`ObservationRuntimeTests` で既定は NotRequested、動画ディレクトリなし |
+| 映像・操作 Recording と終了状態の独立 | `click-confirmed` / `646d0c27a0034b73b460709b60df9c93` の単一クリックで Failed / WaitExpired、Gua Recording は 1 操作 Saved、Trace は Saved、動画は Saved、4.960 秒、39 枚。公開 Planner 状態なし。`script-unsupported` は指定先のエンコーダーがなく Passed と Unsupported を保持。`ObservationRuntimeTests` で既定は NotRequested、動画ディレクトリなし |
 | 時刻・欠損と保存の安全性 | [RunVideoTests.cs](../tests/Gua.Playtest.Foundation.Tests/RunVideoTests.cs) は VFR・区間・履歴の符号付き時差、対応不明、容量超過、別ビルド、すり替え、未確定ディレクトリ、CaptureFailed / SaveFailed、秘密を含む補助チャンクを検証。コンテナヘッダーだけの保存用入力と実デコードを区別。`CliEntryTests.Video_tool_timeout_interrupts_a_silent_pipe_and_releases_the_owned_process` は無出力の実子プロセスの終了を確認 |
 | 録画停止後の監視 | `gap-current` / `56e3ad7df46e41368bfde15474a266a9`。1 回目の操作後にゲームが RenderingDisabled を返し、残り 2 回の操作を完遂。Passed、Partial、10 枚、末尾 2,480,922 µs の欠損。2 回目の到達を保存し、同期キーや後続操作のフレームを推定しないことを `Assert-Video.ps1 -InterruptVideo` で確認 |
 | 全編と無入力時間 | `extended-emote` / `9a8f70ff83784d3daff24cf82ce3d32f`。台本で 3 回クリック後に 22.004 秒の演出。29.653 秒、229 枚、欠損なし。FFmpeg / ffprobe 8.1.1 で全デコード、音声なし、VFR、77 種類の PTS 差、操作 8 / 18 / 27、公開状態 138、`count-1.1` と `count-2.1` を確認。`video-extended-emote.json` |
@@ -73,5 +73,9 @@ Windows で [live-choice](../fixtures/live-choice) の Player 画面と公開目
 - `606f0b2-tests.log` で 2 件失敗しました。512 項目の環境で設定の二重保存により開始時に終了 2 になるため、実効値を参照する形にしました。購入検証器は全観測を Before と仮定していたので最初の購入根拠を特定するよう修正しました。`trace-replay.trx` でさらに応答喪失時の誤判定を検出し、主結果の理由も照合しました。`trace-confirmed.trx` は 280 件、Node の検証器は 56 件成功です。
 - `negative-batch-witness.trx` は同一周期の失敗根拠が first から last に変わり失敗しました。最初の観測単位を保持し、`b0ae500-focused.trx` は 32 件成功です。
 - 初期版の断片化 MP4 は QA の検証を通りませんでした（`qa-consumer-run.trx`）。非断片化 MP4 と全フレーム照合に変更し、上記の実読取に成功しました。最初の中断用サンプルは接続中のポリシー変更を拒否され、欠損を再現できませんでした。ゲームが画面要求に非対応を返す試験に変更し、`gap-current` で再確認しました。
+- `51e10ad` への回帰試験 `negative-audit1.trx` は 5 件失敗しました。準備中断時の失敗観測 ID が消える 4 件を `CompletedPreparationSurvivesBlockedTokenCancellation` と `CertifiedBoundaryValidationCannotBlockCleanup`、completion 公開失敗でも Partial を返す 1 件を `VideoReceiptIsVisibleOnlyAfterCompletionPublishes` で検出しました。失敗根拠を保持し、動画の受領情報を completion 公開後に確定しました。result だけが衝突した場合の区別も含め、`audit1-witness-sealing.trx` は 13 件成功です。
+- 台本と画面取得中断の併用で、`negative-short-tail` は終了前の既知欠損 123,049 µs を前の絵で埋めました。`Assert-Video.ps1 -ShortInterruption` がこの違反を検出しました。最初のクリックから 180 ms で止めた再試行は、次の画面要求より先に終了して再現しませんでした。`capture-disabled` 通知の 240 ms 後に取り消すよう検証ホストを変更し、`observed-short-tail` / `46df058e1c2443429a17c2c6348a1be5` は Aborted、Partial、末尾欠損 264,360 µs、最終 PTS + 1 ms、10 枚、操作 8、停止イベントは対応なしを確認しました。
+- `click-both` では操作完了後も画像を受け続ける専用接続が残り、5 枚で録画が途絶えました。計測用ゲームで EndFrame の停止を確認し、`Assert-Video.ps1 -Expected Failed` が旧データを拒否しました。最終操作の成功確認後に専用接続を閉じ、`click-confirmed` で待機中も UI フレームが 163 まで進みました。`audit1-rechecks.trx` は接続解放、送信応答の停滞、欠損と回復を含めて 23 件成功です。
+- `da0a6df-package.log` で録画未指定を旧 Run の NotRecorded と照合して失敗しました。新規 Run とレポートが両方とも NotRequested であること、送信なし、動画ディレクトリなしを配布試験に加えました。旧 Run の読取試験は維持しています。
 
 実 AI の 3 件は後続の保存・表示修正前の試行です。実エンジンでの追加検証には台本を使いました。Windows 以外の収録、他エンジン、実 Codex、実 Cloud への転送、録画後の外部 AI 解析は未検証です。[#92](https://github.com/gua-project/gua-playtest/issues/92) の公開版への移行、同意撤回・既存キューの移行、[QA #65](https://github.com/gua-project/gua-qa/issues/65) の解析は別の範囲です。

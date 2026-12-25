@@ -19,8 +19,8 @@ internal sealed class PlayerVideoRecorder : IDisposable
     internal const string Option = "--record-video";
     private const int PeriodMs = 125;
     private const long GapUs = PeriodMs * 3000L;
-    internal static long TrailingGapUs(long? last, long? stop) =>
-        stop - last is long gap && gap > GapUs ? gap : 0;
+    internal static long TrailingGapUs(long? last, long? stop, bool interrupted = false) =>
+        stop - last is long gap && gap > 0 && (interrupted || gap > GapUs) ? gap : 0;
     private readonly FfmpegVideoEncoder? encoder;
     private readonly IClock clock;
     private readonly ArtifactLimits limits;
@@ -34,6 +34,7 @@ internal sealed class PlayerVideoRecorder : IDisposable
     private TimeSpan? origin;
     private long? stoppedUs;
     private string? partial;
+    private bool interrupted;
     private bool stateLoss;
     private string? unsupported;
 
@@ -87,8 +88,12 @@ internal sealed class PlayerVideoRecorder : IDisposable
     {
         ulong previous = 0;
         long retained = 0;
-        bool lost = false;
         int failures = 0;
+        void Miss(string reason)
+        {
+            interrupted = true;
+            partial = reason;
+        }
         try
         {
             verify();
@@ -107,7 +112,7 @@ internal sealed class PlayerVideoRecorder : IDisposable
                     token.ThrowIfCancellationRequested();
                     if (shot is null)
                     {
-                        partial = "PlayerCaptureUnsupported";
+                        Miss("PlayerCaptureUnsupported");
                         return;
                     }
                     if (shot.FrameSequence <= previous || at < 0 || at > VideoTimeline.MaxTimeUs)
@@ -116,33 +121,32 @@ internal sealed class PlayerVideoRecorder : IDisposable
                     if (samples.Count >= Math.Min(36000, limits.MaxItems) ||
                         retained + png.Length > Math.Min(limits.MaxRunBytes, 128L * 1024 * 1024))
                     {
-                        partial = "CaptureLimit";
+                        Miss("CaptureLimit");
                         return;
                     }
                     if (samples.Count > 0 && !samples[0].Png.AsSpan(16, 8).SequenceEqual(png.AsSpan(16, 8)))
                     {
-                        partial = "ResolutionChanged";
+                        Miss("ResolutionChanged");
                         return;
                     }
-                    var gap = lost || at - (samples.Count > 0 ? samples[^1].RunUs : 0) > GapUs;
+                    var gap = interrupted || at - (samples.Count > 0 ? samples[^1].RunUs : 0) > GapUs;
                     if (gap) partial ??= "FrameGap";
                     samples.Add(new(at, png, gap));
                     previous = shot.FrameSequence;
                     retained += png.Length;
-                    lost = false;
+                    interrupted = false;
                     failures = 0;
                 }
                 catch (Exception) when (!token.IsCancellationRequested)
                 {
-                    lost = true;
-                    partial = "FrameUnavailable";
+                    Miss("FrameUnavailable");
                     if (++failures >= 3) return;
                 }
                 var delay = TimeSpan.FromMilliseconds(PeriodMs) - (clock.Elapsed - started);
                 if (delay > TimeSpan.Zero) token.WaitHandle.WaitOne(delay);
             }
         }
-        catch (Exception) { if (!token.IsCancellationRequested) partial = "SourceUnavailable"; }
+        catch (Exception) { if (!token.IsCancellationRequested) Miss("SourceUnavailable"); }
     }
 
     // Only data already authorized in the public Planner projection is eligible.
@@ -208,7 +212,7 @@ internal sealed class PlayerVideoRecorder : IDisposable
         samples.RemoveAll(sample => sample.RunUs > end);
         if (samples.Count == 0 && partial == "PlayerCaptureUnsupported") return Failure("Unsupported", partial);
         if (samples.Count == 0) return Failure("CaptureFailed", partial ?? "NoFrames");
-        var tailGap = TrailingGapUs(samples[^1].RunUs, end);
+        var tailGap = TrailingGapUs(samples[^1].RunUs, end, interrupted);
         if (tailGap > 0) partial ??= "FrameGap";
         // Without a complete ordinal join a later receipt could borrow an
         // earlier input's clock. Leave the Action track empty in that case.
@@ -239,7 +243,7 @@ internal sealed class PlayerVideoRecorder : IDisposable
             // the Run. Keep the actual stop on the event track and in the receipt.
             var movie = await encoder.EncodeAsync(privateRoot, samples, end - tailGap, limits.MaxFileBytes, finalization.Token);
             return VideoBundle.Create(identity, movie, actions.OrderBy(item => item.RunUs).ToArray(),
-                states.OrderBy(item => item.RunUs).ToArray(), end, partial, limits);
+                states.OrderBy(item => item.RunUs).ToArray(), end, partial, limits, tailGap);
         }
         catch (ArtifactLimitException) { return Failure("SaveFailed", "VideoLimit"); }
         catch (OperationCanceledException) { return Failure("SaveFailed", "EncodingTimeout"); }

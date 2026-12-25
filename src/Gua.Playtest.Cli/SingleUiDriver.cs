@@ -25,7 +25,8 @@ internal static class SingleUiDriver
         {
             var capture = createRecording?.Invoke(click);
             return capture is null ? click.Click(targetId, before, caller) : capture.Start(before, run.Limits.WaitTimeout, caller);
-        }, click.Poll, record, () => { verifyOwner(); connection.VerifySequenceDispatch(click); }, caller, waitForGoal);
+        }, click.Poll, record, () => { verifyOwner(); connection.VerifySequenceDispatch(click); }, caller, waitForGoal,
+            connection.RecordingVideo ? click : null);
     }
 }
 
@@ -35,7 +36,7 @@ internal static class GuardedActionDriver
 {
     internal static async ValueTask<bool> ExecuteAsync<T>(RunSession run, IClock clock, IRunObservationFeed feed,
         GuardedDispatchProgress<T> progress, Func<Action, T> dispatch, Func<T> poll, Action<T> record, Action verifyOwner, CancellationToken caller,
-        bool waitForGoal) where T : class, IGuardedReceipt<T>
+        bool waitForGoal, IDisposable? finalDispatch = null) where T : class, IGuardedReceipt<T>
     {
         var operation = run.ApproveOperation(1, run.Limits.WaitTimeout);
         if (operation is null) { run.Evaluate(cancelled: caller.IsCancellationRequested); return false; }
@@ -112,7 +113,17 @@ internal static class GuardedActionDriver
             // RunMonitor still owns Goal, cancellation and expiry arbitration.
             if (run.Primary is null && (waitForGoal || run.Budget.Exhaustion.HasValue))
                 await RunMonitor.AwaitAsync(run, clock, clock, feed,
-                    async token => { await clock.DelayAsync(run.Limits.WaitTimeout, token); return true; }, _ => [], caller);
+                    async token =>
+                    {
+                        // The bridge broadcasts Player snapshots to all sockets. An idle
+                        // dispatch socket can stall EndFrame while we wait for the Goal.
+                        // Only retire the final, confirmed owner. Keep observation open.
+                        if (waitForGoal && finalDispatch is not null && settled.Completed &&
+                            settled.Value is { State: GuaRemoteDispatchState.Completed, Succeeded: true })
+                            await Task.Run(finalDispatch.Dispose, token).ConfigureAwait(false);
+                        await clock.DelayAsync(run.Limits.WaitTimeout, token);
+                        return true;
+                    }, _ => [], caller);
             return settled.Completed && settled.Value is { State: GuaRemoteDispatchState.Completed, Succeeded: true };
         }
         finally { operation.Complete(); }

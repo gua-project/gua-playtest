@@ -519,7 +519,7 @@ public sealed class RunSession
                     var value = StartCondition(pair.Item1, boundary.InitialObservation.CapturedAt)
                         ?.EvaluateAt(pair.Item2, boundary.InitialObservation.CapturedAt);
                     AddError(retained, value);
-                    if (pair.Item3 && IsTrue(value)) retained.Add(new(RunReason.FailureCondition, RunPhase.Preparation, RunOrigin.Condition));
+                    if (pair.Item3 && IsTrue(value)) RetainInterruptedFailure(retained, pair.Item2);
                 }
             }
             catch (Exception exception)
@@ -555,8 +555,7 @@ public sealed class RunSession
                     retained.Add(new(RunReason.InvalidContract, RunPhase.Preparation, RunOrigin.Contract));
                 else if (value?.Evaluation.Error == EvaluationError.ObservationContractViolation)
                     retained.Add(new(RunReason.ObservationContractViolation, RunPhase.Preparation, RunOrigin.Contract));
-                if (pair.Item3 && IsTrue(value))
-                    retained.Add(new(RunReason.FailureCondition, RunPhase.Preparation, RunOrigin.Condition));
+                if (pair.Item3 && IsTrue(value)) RetainInterruptedFailure(retained, pair.Item2);
             }
         }
         catch (Exception exception)
@@ -572,6 +571,16 @@ public sealed class RunSession
             { RecordException(failure); retained.Add(failure.Cause with { Phase = RunPhase.Preparation }); }
         }
         return retained;
+    }
+    private void RetainInterruptedFailure(List<RunEvent> retained, ConditionObservationUnit evidence)
+    {
+        lock (arbitrationGate)
+        {
+            // The validation worker may finish after the emergency owner has
+            // already settled. Only the first certified witness is eligible.
+            if (State == ExecutionState.Preparing) failureObservations ??= evidence.TraceObservationIds;
+        }
+        retained.Add(new(RunReason.FailureCondition, RunPhase.Preparation, RunOrigin.Condition));
     }
     // The adapter can still reject the Plan or block before returning this certificate.
     // Retain only violations. Interruption must not run comparisons in the cleanup budget.

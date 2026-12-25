@@ -71,7 +71,8 @@ public sealed partial class CheckpointReportTests : IDisposable
 
     private RunArtifactStore Save(CheckpointResult[]? evidence = null, bool collision = false, bool legacy = false,
         bool fail = false, ArtifactLimits? limits = null, string[]? sensitive = null, bool replace = false,
-        RunSnapshot? captured = null, Func<RunArtifactStore, RunIdentity, VideoBundle>? recording = null)
+        RunSnapshot? captured = null, Func<RunArtifactStore, RunIdentity, VideoBundle>? recording = null,
+        string? existingSummary = null)
     {
         Register();
         var bytes = Scenario("宝箱回収");
@@ -85,10 +86,18 @@ public sealed partial class CheckpointReportTests : IDisposable
         Assert.True((legacy ? store.ConfirmPrimary(Passed, [], [], []) : store.ConfirmPrimary(snapshot, [], [])).Saved);
         if (collision) File.WriteAllText(Path.Combine(store.DirectoryPath, "checkpoints.json"), "other");
         if (recording is not null) store.OfferVideo(recording(store, identity));
+        if (existingSummary is not null) File.WriteAllText(Path.Combine(store.DirectoryPath, existingSummary), "prior");
         var outcome = new RunOutcome(snapshot.Primary, snapshot.Events, [], snapshot.Exceptions)
             { Checkpoints = legacy ? [] : replace ? Evidence() : snapshot.Checkpoints };
         var result = store.Complete(outcome, [new(ArtifactKind.Trace, ArtifactState.OmittedOnSuccess),
             new(ArtifactKind.Recording, ArtifactState.NotExecuted)], [], DateTimeOffset.UtcNow);
+        if (existingSummary is not null)
+        {
+            Assert.False(result.Saved);
+            Assert.Equal(Passed, outcome.Primary);
+            Assert.Equal(11, result.ExitCode(outcome));
+            return store;
+        }
         Assert.True(result.Saved);
         Assert.Equal(fail, result.PostProcessingIncomplete);
         Assert.Equal(fail ? 11 : 0, result.ExitCode(outcome));

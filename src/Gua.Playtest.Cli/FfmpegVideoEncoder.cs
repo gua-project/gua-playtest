@@ -88,6 +88,8 @@ internal sealed class FfmpegVideoEncoder : IDisposable
     private static (int Width, int Height) Size(byte[] png) =>
         (BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16)), BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20)));
 
+    internal static long LastSampleMilliseconds(long lastUs, long endUs) => Math.Max(1, (endUs - lastUs + 500) / 1000);
+
     internal async Task<EncodedMovie> EncodeAsync(string privateRoot, IReadOnlyList<VideoSample> samples,
         long stoppedUs, int maxBytes, CancellationToken token)
     {
@@ -115,9 +117,8 @@ internal sealed class FfmpegVideoEncoder : IDisposable
                 list.Append("duration ").Append((delta / 1000m).ToString("F3", CultureInfo.InvariantCulture)).Append('\n');
             }
             WriteNew(Path.Combine(work, "input.ffconcat"), Encoding.ASCII.GetBytes(list.ToString()));
-            // Preserve the actual VFR deltas. The last sample has no successor:
-            // give it the measured time to stop, not the nominal one-tick duration.
-            var tail = Math.Max(1, (stoppedUs - samples[^1].RunUs + 500) / 1000);
+            // A truncated capture ends at the last sample plus one container tick.
+            var tail = LastSampleMilliseconds(samples[^1].RunUs, stoppedUs);
             var duration = FormattableString.Invariant($"setts=duration='if(eq(N,{samples.Count - 1}),{tail},DURATION)'");
             // QA accepts non-fragmented MP4. The muxer needs a seekable private
             // file to finalize its sample table. Never accept an -fs truncation.

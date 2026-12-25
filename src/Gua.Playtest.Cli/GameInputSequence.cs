@@ -49,7 +49,8 @@ internal sealed record GameInputSequence(GameInputVerb Verb, string[] Targets)
             var target = Targets[index];
             if (!await GuardedActionDriver.ExecuteAsync(run, clock, feed, connection.Dispatch.Input,
                 before => input.Send(id, Verb, target, before, caller, connection.Dispatch.Input), () => input.Poll(id), record,
-                () => connection.VerifyInputDispatch(input), caller, index == Targets.Length - 1)) break;
+                () => connection.VerifyInputDispatch(input), caller, index == Targets.Length - 1,
+                connection.RecordingVideo ? input : null)) break;
         }
         return false;
     }

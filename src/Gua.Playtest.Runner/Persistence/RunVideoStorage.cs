@@ -17,8 +17,9 @@ public sealed partial class RunArtifactStore
     }
 
     private (byte[] Completion, byte[] Result, bool Success)? PublishVideo(VideoBundle bundle, int fileCount,
-        Func<VideoReceipt, (byte[] Completion, byte[] Result, bool Success)> reserve)
+        Func<VideoReceipt, (byte[] Completion, byte[] Result, bool Success)> reserve, out VideoReceipt? proposed)
     {
+        proposed = null;
         try
         {
             var receipt = bundle.Receipt;
@@ -33,7 +34,7 @@ public sealed partial class RunArtifactStore
                 throw new ArtifactLimitException();
             PublishVideoDirectory(bundle);
             usedBytes += bytes;
-            Video = receipt;
+            proposed = receipt;
             return summaries;
         }
         catch (Exception error) when (OptionalFailure(error))
