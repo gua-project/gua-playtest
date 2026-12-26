@@ -44,8 +44,7 @@ internal sealed class QaSubmission(CloudDeliveryPolicy policy, string policyPath
     private QaDestination Destination(QaRunSource run) => new(1, id, run.ManifestSha256,
         policy.OrganizationId == null ? null : policy.Origin, policy.OrganizationId, policy.Project);
 
-    // QA 1.0.1 reads queue files into memory. Bound its private input without
-    // parsing or rewriting QA's entry format. The v1 payload is at most 16 KiB.
+    // QA 1.0.1 reads queue files into memory. The v1 payload is at most 16 KiB.
     private const int EntryLimit = 64 * 1024;
     internal static IEnumerable<string> Pending(string directory, string registration, CancellationToken token)
     {
@@ -106,16 +105,26 @@ internal sealed class QaSubmission(CloudDeliveryPolicy policy, string policyPath
         return true;
     }
 
+    private void CheckBinding(JsonElement body, string? key)
+    {
+        if (key != PolicyKey || QaRunReport.Hash(JsonSerializer.SerializeToUtf8Bytes(body)) != bodyHash)
+            throw new InvalidDataException();
+    }
+
     internal async Task SendAsync(CancellationToken token)
     {
         var runs = Runs(token);
         var queue = new RunOutbox(state, runs);
         if (source != null) Destination(source).Check(source.Directory);
-        QaRunReport.CheckFile(Path.Combine(state, "summary-outbox"), id + ".json", EntryLimit);
+        // QA 1.0.1 skips the authorization callback when recovering an acknowledgement.
+        // Check the caller's binding even then, before QA can mark this Run Submitted.
+        // The queue remains read-only here. QA verifies its own hash and registration.
+        using var entry = JsonDocument.Parse(QaRunReport.Read(Path.Combine(state, "summary-outbox"), id + ".json", EntryLimit),
+            new() { AllowDuplicateProperties = false });
+        CheckBinding(entry.RootElement.GetProperty("Body"), entry.RootElement.GetProperty("PolicyKey").GetString());
         await queue.SendSummaryAsync(id, client, (body, key, ct) =>
         {
-            if (key != PolicyKey || QaRunReport.Hash(JsonSerializer.SerializeToUtf8Bytes(body)) != bodyHash)
-                throw new InvalidDataException();
+            CheckBinding(body, key);
             return CloudDelivery.AuthorizeAsync(policy, policyPath, id, body, ct, job, exit);
         }, token);
     }

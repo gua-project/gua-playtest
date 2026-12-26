@@ -110,6 +110,53 @@ public sealed class CloudOutboxTests : IDisposable
         Assert.Equal(bytes, Assert.Single(service.Requests));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AcknowledgementForAnotherProjectionOrPolicyCannotRetireTheOriginal(bool differentPolicy)
+    {
+        Configure(Policy);
+        var clock = new Clock();
+        using var service = new Service(id) { Offline = false, LoseReply = false };
+        using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
+        var bytes = CloudClientFixture.Summary(id, Policy);
+        var legacy = SeedLegacy(bytes, clock.Now.AddSeconds(2), 1);
+        var saved = File.ReadAllBytes(legacy);
+        var outbox = new CloudOutbox(Policy, PolicyPath, client, clock);
+        Assert.False(await outbox.FlushAsync(default));
+        var target = Path.Combine(Policy.DirectoryPath, "summary-outbox", id + ".json");
+        var original = File.ReadAllBytes(target);
+
+        // Restore only QA's genuine acknowledged file from a different backup.
+        // It has the same registration and Run ID, and a valid QA summary hash.
+        var other = differentPolicy ? Policy with { OrganizationId = "other" } : Policy;
+        var body = System.Text.Json.Nodes.JsonNode.Parse(bytes)!;
+        if (!differentPolicy) body["scenarioSha256"] = new string('c', 64);
+        var foreignBytes = JsonSerializer.SerializeToUtf8Bytes(body);
+        var foreignState = Path.Combine(root, "other");
+        Configure(other);
+        var submission = new QaSubmission(other, PolicyPath, client, foreignState, id, null, QaRunReport.Hash(foreignBytes));
+        await submission.PrepareAsync(QaSubmission.Parse(foreignBytes), false, default);
+        await submission.SendAsync(default);
+        Assert.Equal(foreignBytes, Assert.Single(service.Requests));
+        Configure(Policy);
+        File.Copy(Path.Combine(foreignState, "summary-outbox", id + ".json"), target, true);
+        File.WriteAllBytes(legacy, saved);
+        clock.Now += TimeSpan.FromSeconds(2);
+
+        Assert.False(await outbox.FlushAsync(default));
+        Assert.Equal(saved, File.ReadAllBytes(legacy));
+        Assert.True(File.Exists(Path.Combine(Policy.DirectoryPath, id + ".retry")));
+        Assert.DoesNotContain("Submitted", File.ReadAllText(Path.Combine(Policy.DirectoryPath, "runs", id, "transfer.json")));
+        Assert.Single(service.Requests);
+        File.WriteAllBytes(target, original);
+        clock.Now += TimeSpan.FromMinutes(1);
+        Assert.True(await outbox.FlushAsync(default));
+        Assert.False(File.Exists(legacy));
+        Assert.Equal(2, service.Requests.Count);
+        Assert.Equal(bytes, service.Requests[1]);
+    }
+
     [Fact]
     public async Task OversizeQaStorageIsRejectedEvenWhenTheJsonAndDigestAreStillValid()
     {

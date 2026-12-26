@@ -62,7 +62,9 @@ internal static class PipelineUpload
                 var payload = await CloudDelivery.ProjectAsync(policy, start, run, runExit);
                 using var client = CloudDelivery.Client(policy);
                 var outbox = new CloudOutbox(policy, policyPath, client, TimeProvider.System);
-                await outbox.EnqueueAsync(start.RunId, payload, QaRunSource.From(run), token);
+                // The Run has settled. Finish the approved local handoff even if the
+                // caller interrupted delivery. The network step still observes cancellation.
+                await outbox.EnqueueAsync(start.RunId, payload, QaRunSource.From(run), CancellationToken.None);
                 delivery = await outbox.DeliverAsync(start.RunId, token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { delivery = "Interrupted"; }

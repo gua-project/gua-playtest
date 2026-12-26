@@ -56,6 +56,10 @@ public sealed partial class CheckpointReportTests
         Assert.Equal("LocalOnly", current.GetProperty("qaReport").GetProperty("transfer").GetString());
         Assert.Equal("NotApproved", current.GetProperty("video").GetProperty("sharing").GetString());
         Assert.Equal("video/movie.mp4", current.GetProperty("storage").GetProperty("movie").GetString());
+        var local = await Report(false, "--allow-root", root, "--run", directory);
+        Assert.Equal(0, local.Exit);
+        Assert.Contains("Playtest からの録画転送  NotSent", local.Text);
+        Assert.DoesNotContain("後から録画を追加できません", local.Text);
         foreach (var (path, hash) in original) Assert.Equal(hash, Hash(Read(path)));
     }
 
@@ -161,6 +165,41 @@ public sealed partial class CheckpointReportTests
             (await Report(true, "--allow-root", root, "--run", directory, "--qa-video", "preview")).Exit);
     }
 
+    [Theory]
+    [InlineData(0, 4)]
+    [InlineData(11, 11)]
+    public async Task CancellationAfterSettlementKeepsTheApprovedSummaryForRestart(int exit, int expectedExit)
+    {
+        var store = Save(collision: exit == 11, fail: exit == 11);
+        var receipt = await QaRunReport.PublishAsync(store, exit);
+        var policy = new CloudDeliveryPolicy(true, "https://cloud.example", "outbox", "runner", root, "lab", "Windows",
+            "manual", Build, "chests", "v1");
+        var file = Path.Combine(root, "policy.json");
+        File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(policy, CloudDeliveryPolicy.Json));
+        var run = JsonSerializer.SerializeToElement(new { status = "Passed", code = "GoalSatisfied",
+            details = new { runId = store.RunId, connection = "ready", artifactDirectory = store.DirectoryPath,
+                effectiveEnvironmentSha256 = EnvironmentHash, postProcessingComplete = exit == 0, qaReport = receipt } },
+            CloudDeliveryPolicy.Json);
+        var start = new RunStartIdentity(store.RunId,
+            new("chests", "v1", Hash(Scenario("宝箱回収")), Build, EnvironmentHash), new string('f', 64));
+        var expected = await CloudDelivery.ProjectAsync(policy, start, run, exit);
+        using var output = new StringWriter();
+        var observed = await PipelineUpload.CloudAsync(policy, file, start, run.GetRawText(), exit, output,
+            TextWriter.Null, true, new CancellationToken(canceled: true));
+        Assert.Equal(expectedExit, observed);
+        Assert.Contains("Interrupted", output.ToString());
+        using var service = new CloudOutboxTests.Service(store.RunId) { Offline = false, LoseReply = false };
+        using var client = CloudClientFixture.Open(service, root, project: policy.Project);
+        var queue = new RunOutbox(policy.DirectoryPath);
+        Assert.Equal(store.RunId, Assert.Single(queue.PendingSummaryIds(client.RegistrationKey)));
+        Assert.Equal("Pending", (await SavedDetails(store)).GetProperty("qaReport").GetProperty("transfer").GetString());
+        var sender = new CloudOutbox(policy, file, client, new CloudOutboxTests.Clock());
+        Assert.True(await sender.FlushAsync(default));
+        Assert.True(await sender.FlushAsync(default));
+        Assert.Equal(expected, Assert.Single(service.Requests));
+        Assert.Equal("Submitted", (await SavedDetails(store)).GetProperty("qaReport").GetProperty("transfer").GetString());
+    }
+
     [Fact]
     public async Task SummaryReceiptSurvivesRestartAndOnlyLinksTheApprovedRunAfterAcknowledgement()
     {
@@ -215,6 +254,11 @@ public sealed partial class CheckpointReportTests
         Assert.Equal("SummaryOnly", status.GetProperty("sharing").GetString());
         Assert.Equal("Submitted", status.GetProperty("transfer").GetString());
         Assert.Equal($"https://cloud.example/logs/sample-org/outbox/Playtest/{store.RunId}/", status.GetProperty("runUrl").GetString());
+        var text = await Report(false, "--allow-root", root, "--run", store.DirectoryPath);
+        Assert.Equal(0, text.Exit);
+        Assert.Contains("サマリー転送  Submitted", text.Text);
+        Assert.Contains("Playtest からの録画転送  NotSent", text.Text);
+        Assert.Contains("後から録画を追加できません", text.Text);
         var index = new DashboardIndex(Registry, [Runs], [root]);
         var key = Assert.Single((await index.ReadAsync()).Runs).Key;
         var review = index.ReadReview(key, false, default);

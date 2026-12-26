@@ -74,6 +74,8 @@ Windows で起動した Player では、通常の UI を読み取るだけの接
 
 ## QA へ渡す資料を選ぶ
 
+**録画を Cloud に共有する予定なら、実行時に Playtest の `--upload` を付けずに進めてください。** 録画の申告は QA での初回登録時に行います。サマリーだけを登録した Run には後から録画を追加できません。[登録方法の選択](qa-reporting.md#cloud-に登録する前に選ぶ) を確認してください。
+
 [Playtest と QA の分担](https://github.com/gua-project/gua-playtest/issues/92) に従い、CLI は確認とローカルへの書き出しまでを担当します。録画ごとに対象を確認します。上のサンプルでは `count-1` を進捗として選択しています。
 
 ```powershell

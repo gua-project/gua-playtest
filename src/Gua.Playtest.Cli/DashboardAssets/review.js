@@ -108,7 +108,9 @@ function renderReview(container, detail, embeddedVideo) {
     location.append(el('span', '保存先　' + root + storage.directory));
     if (storage.movie) {
       const sharing = video.sharing === 'NotApproved' ? '共有には別途承認が必要' : 'QA 共有対象外';
-      location.append(el('span', '映像　' + storage.movie + '（' + sharing + '・未送信）'));
+      location.append(el('span', '映像　' + storage.movie + '（' + sharing + '・Playtest からは未送信）'));
+      if (qa?.sharing === 'SummaryOnly')
+        location.append(el('span', 'サマリーのみで登録した Run には後から録画を追加できません。'));
     }
     section.append(location);
   }

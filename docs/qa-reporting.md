@@ -36,6 +36,15 @@ $detail.video | Select-Object state, sharing, transfer
 
 [QA #57](https://github.com/gua-project/gua-qa/issues/57) の公開版 1.0.1 が扱うのは基本 4 文書とサマリーです。[QA #16](https://github.com/gua-project/gua-qa/issues/16) の録画読込・承認済み転送には対応版の QA が必要です。承認済みの出力は同じ Run ID を使い、状態は `PreparedForQA`、`NotSent` です。Playtest は録画のアップロードを行いません。[QA #65](https://github.com/gua-project/gua-qa/issues/65) の収録後の解析、比較、解析結果の任意転送も QA 側で実行します。プレイ中の Planner の許可、ローカル録画、コピー作成、外部 AI 送信は独立です。解析を行わない場合や解析が失敗した場合も元の Run と Replay の入力はそのまま残ります。
 
+## Cloud に登録する前に選ぶ
+
+同じ Run ID に対して、初回登録時に送信範囲を決めます。
+
+- **サマリーだけを共有する場合**　Playtest の `cloudPolicy` と `--upload` を使います。映像の申告は行いません。この登録に後から動画を追加することはできません。
+- **録画も共有する場合**　Playtest の `--upload` を付けずに実行し、[映像と進捗の確認手順](run-video.md#qa-へ渡す資料を選ぶ) に従って QA に渡します。動画ハッシュの共有許可を確認し、対応版の QA で初回登録時に `recording.status` を `pending`、`recording.videoSha256` を対象動画の SHA-256 として申告します。QA の CLI では `declarePlaytestRecording: true` が対応します。QA が `PreparePlaytestSummaryAsync` でサマリーを固定し、`PrepareReviewedPlaytestAsync` と `SendPlaytestEvidenceAsync` で承認した資料を個別に扱います。[QA の録画転送契約](https://github.com/gua-project/gua-qa/blob/919dab5aedbbc58a122c39c19fd3a088ed2827b8/docs/reporting.md) に従い、再送時も各資料への同意を確認します。
+
+QA 側で登録した場合、Cloud の該当プロジェクトの Playtest タブで、書き出し時の `runId` を開きます。元の Run の `NotSent` は Playtest から映像を送信していないことを示します。QA 側の受理状況は元の Run に書き戻しません。
+
 ## 未送信分を移行する
 
 1. 旧版の送信プロセスを停止します。非公開の Run とポリシー、`stateDirectory`、Headless の `--state` を保持します。既存の設定には `organizationId` をまだ追加しません。追加は宛先設定の変更として扱います。
@@ -43,6 +52,8 @@ $detail.video | Select-Object state, sharing, transfer
 3. 旧 `*.pending` の長さ、ハッシュ、許可されたフィールドと ID を検査し、既存の送信内容を QA の `RunOutbox.PrepareSummary` に渡します。再送時刻と試行回数を引き継ぎます。新規の送信内容は QA のキューにだけ保存します。Playtest の `*.retry` には再送時刻、回数、照合情報、元の Run の場所が入るため、私有ディレクトリから持ち出さないでください。`*.import` は同じ旧ファイルを復元した場合の照合用です。
 4. QA の永続化を確認してから旧ファイルを削除します。中断後に両方が残った場合は、QA の送信または受付確認に成功するまで旧データを保持します。破損や不一致を検出したら、元の保存場所とバックアップを確認します。旧キューには Run の場所がないため、転送状態はキュー側の `runs/<Run ID>` に保存します。旧 Run を探索して書き換えることはありません。
 5. QA の `SendSummaryAsync` が登録、固定した本文、受付状態を確認します。新規 Run は送信の都度 4 文書と送信先も照合するため、送信が済むまで移動しないでください。受理後も QA の記録を保持し、転送状態の書き込みだけが中断された場合は POST を繰り返さずに復旧します。Headless Job は元の登録・Attempt・リースの下でのみ再開し、単独の `cloud-flush` から送信できません。
+
+QA 1.0.1 は受理済みの復旧時に送信許可のコールバックを呼びません。このため Playtest はキューの `Body` と `PolicyKey` を読み取り、本文のハッシュと送信範囲が手元の依頼に一致するかを確認します。キューの書き込みと受理判定は QA が行います。QA を更新する際はこの照合も確認してください。
 
 **同意の撤回**　同じポリシーの `enabled` を false にし、変更が保存されたことを確認します。Windows ではトークン交換と POST の間、設定を読み取り専用で保持します。書き込みが拒否された場合は実行中の送信の終了後に変更を保存します。次の要求は設定が一致しない限り開始しません。受理済みデータの削除は行いません。
 

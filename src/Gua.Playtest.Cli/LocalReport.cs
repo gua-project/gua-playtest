@@ -101,8 +101,12 @@ internal static class LocalReport
         await output.WriteLineAsync($"QA レポート  {qaReport.State}    共有  {qaReport.Sharing}    サマリー転送  {qaReport.Transfer}");
         if (qaReport.RunUrl is not null) await output.WriteLineAsync($"Cloud  {qaReport.RunUrl}");
         if (review.Video.Binding?.Format is { } format)
+        {
             await output.WriteLineAsync($"録画  video/movie.{format}    " +
-                (VideoSharing.CanPreview(review) ? "共有は別途承認が必要です。" : "QA 共有対象外です。") + "  録画転送  NotSent");
+                (VideoSharing.CanPreview(review) ? "共有は別途承認が必要です。" : "QA 共有対象外です。") + "  Playtest からの録画転送  NotSent");
+            if (qaReport.Sharing == "SummaryOnly")
+                await output.WriteLineAsync("サマリーのみで登録した Run には後から録画を追加できません。");
+        }
         if (review.Video.Timeline is { } media)
         {
             await output.WriteLineAsync($"  {media.Width}×{media.Height}  {media.Frames.Length} フレーム  " +

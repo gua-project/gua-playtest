@@ -93,6 +93,7 @@ public sealed class HeadlessRunnerTests : IDisposable
     [InlineData("lost")]
     [InlineData("corrupt")]
     [InlineData("rebind")]
+    [InlineData("foreign-ack")]
     [InlineData("exit")]
     [InlineData("disabled")]
     public async Task RegisteredRunnerRecoversOnlyOriginalAttempt(string disposition)
@@ -128,11 +129,22 @@ public sealed class HeadlessRunnerTests : IDisposable
         Assert.Empty(completions);
         var restarted = Runner(jobs, (_, _) => throw new InvalidOperationException("game ran twice"), submissions: submit);
         expired = disposition == "lost";
-        if (disposition is "disabled" or "corrupt" or "rebind" or "exit")
+        if (disposition is "disabled" or "corrupt" or "rebind" or "exit" or "foreign-ack")
         {
-            if (disposition != "disabled")
+            var pending = Path.Combine(dir.FullName, "playtest-upload.json");
+            if (disposition == "foreign-ack")
             {
-                var pending = Path.Combine(dir.FullName, "playtest-upload.json");
+                // A genuine QA acknowledgement for identical bytes in a different lease.
+                var foreign = Path.Combine(state, "other");
+                var submission = new QaSubmission(policy, file, submit, foreign, runId, null, QaRunReport.Hash(payload),
+                    new(Assignment with { AttemptId = "B" }, runId), 0);
+                await submission.PrepareAsync(QaSubmission.Parse(payload), false, default);
+                await submission.SendAsync(default);
+                File.Copy(Path.Combine(foreign, "summary-outbox", runId + ".json"),
+                    Path.Combine(dir.FullName, "attempt-runs", "summary-outbox", runId + ".json"), true);
+            }
+            else if (disposition != "disabled")
+            {
                 var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(pending))!;
                 if (disposition == "rebind") json["job"]!["assignment"]!["attemptId"] = "different";
                 else if (disposition == "exit") json["exit"] = 1;
@@ -141,7 +153,8 @@ public sealed class HeadlessRunnerTests : IDisposable
             }
             else File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(policy with { Enabled = false }, CloudDeliveryPolicy.Json));
             await Assert.ThrowsAsync<InvalidDataException>(() => restarted.PollAsync(default));
-            Assert.Single(sent);
+            Assert.True(File.Exists(pending));
+            Assert.Equal(disposition == "foreign-ack" ? 2 : 1, sent.Count);
             Assert.Empty(completions);
             return;
         }

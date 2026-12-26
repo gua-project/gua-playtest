@@ -115,6 +115,7 @@ internal sealed class CloudOutbox(CloudDeliveryPolicy policy, string policyPath,
 
     internal async Task<string> DeliverAsync(string id, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (!policy.Enabled) return "Disabled";
         if (!ValidId(id)) return "Failed";
         var target = new RunnerEndpoint(policy.Origin, policy.Project).CredentialTarget;
