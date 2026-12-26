@@ -1,6 +1,6 @@
-# Gua QA 1.0.0 への移行
+# Gua QA への移行
 
-対象は [#90](https://github.com/gua-project/gua-playtest/issues/90)、[#91](https://github.com/gua-project/gua-playtest/issues/91)、[#93](https://github.com/gua-project/gua-playtest/issues/93)。ゲームの Scenario、Goal、Game State、行動選択、判定、Replay と既存の Run ファイル形式は Playtest が引き続き扱う。
+対象は [#90](https://github.com/gua-project/gua-playtest/issues/90)、[#91](https://github.com/gua-project/gua-playtest/issues/91)、[#92](https://github.com/gua-project/gua-playtest/issues/92)、[#93](https://github.com/gua-project/gua-playtest/issues/93)。ゲームの Scenario、Goal、Game State、行動選択、判定、Replay と既存の Run ファイル形式は Playtest が引き続き扱う。
 
 ## Windows Runner を切り替える
 
@@ -20,7 +20,7 @@
 
 ## 削除・置換した処理と残す責務
 
-[QA 側の移植表](https://github.com/gua-project/gua-qa/blob/gua-qa-v1.0.0/docs/playtest-migration.md) に対応する。製品の参照は公開 NuGet 1.0.0 に固定し、別のソースツリーを必要としない。
+[QA 側の移植表](https://github.com/gua-project/gua-qa/blob/gua-qa-v1.0.0/docs/playtest-migration.md) に対応する。製品は実行基盤の公開 NuGet 1.0.0 と、レポート・Cloud クライアントの 1.0.1 に固定する。別のソースツリーは不要。
 
 | 旧処理 | QA に移した部分 | Playtest に残す部分 |
 | --- | --- | --- |
@@ -28,11 +28,12 @@
 | デスクトップ起動と二重にあった CLI の Launcher | `ExecutionHost` が検証済み成果物、端末予約、起動、セッションの解放を管理 | 指定された作業ディレクトリ・子環境、出力遮断、起動した単一ハンドルだけの終了。QA 1.0.0 標準のプロセスツリー終了では #8・#15 の所有範囲を超える |
 | iOS の予約ファイル、端末登録・接続確認、プロファイル付き配置 | `DeviceReservation`、`DeviceRegistry`、`RuntimeConnection`、`MacRuntimeKeyStore`、`IosDevice.DeployAsync` | #85 の対話選択、秘密入力、実行パス、明示 UUID 単独の配置、端末アプリを残す起動、実行時の Gua 観測権限 |
 | Cloud 登録資格情報、トークン交換、API クライアント | `RunnerEndpoint`、`WindowsRunnerCredentials`、`RunnerCloudClient`、QA CLI の `store` | `forget`、公開ポリシーの照合、LAN 専用の鍵管理 |
+| Run の共通管理、単独送信と Job の結果送信 | `LocalReport.SavePlaytestAsync` による 4 文書の照合、`RunOutbox` による送信内容の固定、再送、受付確認と転送状態 | 固有の判定・記録、サマリーの許可項目、設定の再確認、旧キューの取り込み、再送時刻、Job のリース |
 | 旧 HeadlessRunner の割当、リース管理、実行済み記録、完了通知 | `CloudJobWorker` がプロジェクト別の `ICloudJobProfile` を呼び出し、Run ID を発行 | #88 の承認済み Scenario・ref・EXE の照合、実 Run と同じ ID の結果送信、応答喪失時の復旧 |
 
 QA のワーカーはアダプターが戻った時点で終了結果を保存する。Playtest は送信直前に `playtest-upload.json` を確定し、結果を送信中にプロセスが終了した場合に備える。再起動時には同じ Runner、Job、Attempt、Run、終了コード、内容を照合する。元のリースを確認できた場合にだけ送信を再開する。送信済みなら完了通知を再試行する。自動 Job に Visual の基準情報が同封されても、Playtest の操作を再実行する権限には使わない。QA が Visual 比較の再試行を認める Job には `.playtest` ファイルを残し、別 Attempt での起動を拒否する。
 
-単独実行の outbox と v1 のサマリーは [#92](https://github.com/gua-project/gua-playtest/issues/92) の範囲で扱う。Cloud にゲーム本体、ソース、Trace、Recording、生ログを送らない。
+[未送信分の移行](qa-reporting.md) は旧設定のまま行う。通常の Cloud 送信にゲーム本体、ソース、Trace、Recording、動画、生ログを含めない。
 
 ## 回帰確認
 

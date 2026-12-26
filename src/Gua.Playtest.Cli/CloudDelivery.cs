@@ -6,12 +6,14 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Gua.Playtest.Runner.Dashboard;
+using Gua.Playtest.Runner.Artifacts;
 using Gua.Playtest.Runner.Execution;
 
 namespace Gua.Playtest.Cli;
 
 internal sealed record CloudDeliveryPolicy(bool Enabled, string Origin, string Project, string RunnerId,
-    string StateDirectory, string DeviceId, string DeviceOs, string Trigger, string BuildId, string ScenarioId, string DefinitionVersion)
+    string StateDirectory, string DeviceId, string DeviceOs, string Trigger, string BuildId, string ScenarioId, string DefinitionVersion,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OrganizationId = null)
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -39,6 +41,7 @@ internal sealed record CloudDeliveryPolicy(bool Enabled, string Origin, string P
         static bool Id(string? value) => value is not null && Regex.IsMatch(value, @"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z");
         return Origin is not null && Project is not null && CloudCredentialCommand.TryEndpoint(Origin, Project, out _)
             && Id(RunnerId) && Id(BuildId) && Id(ScenarioId) && Id(DefinitionVersion)
+            && (OrganizationId is null || HeadlessRunner.Id(OrganizationId))
             && DeviceId is not null && Regex.IsMatch(DeviceId, @"\A[A-Za-z][A-Za-z0-9_-]{0,63}\z")
             && DeviceOs is "Windows" or "Linux" or "macOS" or "Android" or "iOS" or "Other"
             && Trigger is "manual" or "automatic" && Path.IsPathFullyQualified(StateDirectory ?? "");
@@ -75,7 +78,7 @@ internal static class CloudDelivery
             || !Known(result.Origin, out RunOrigin origin)
             || cli.Status != result.Status || cli.Reason != result.Reason || cli.PostProcessingComplete != result.PostProcessingComplete
             || (exit.HasValue && exit != cli.ExitCode) || (job != null && job.RunId != id)
-            || (status == ResultStatus.Passed) != (reason == RunReason.GoalSatisfied)
+            || !RunArtifactStore.StatusConsistent(new(status, new(reason, RunPhase.Execution, origin)))
             || status == ResultStatus.Passed && run.Connection != "ready"
             || cli.ExitCode != ExpectedExit(status, reason, origin, result.PostProcessingComplete)
             || run.Trigger != (job == null ? policy.Trigger : source == null ? "manual" : "automatic")
@@ -138,17 +141,19 @@ internal static class CloudDelivery
     internal static RunnerCloudClient Client(CloudDeliveryPolicy policy) =>
         new(new RunnerEndpoint(policy.Origin, policy.Project), policy.RunnerId, RunnerPermissions.SubmitRuns);
 
-    internal static async Task SendAsync(CloudDeliveryPolicy policy, string policyPath, RunnerCloudClient client,
-        string id, byte[] bytes, CancellationToken ct, JobAttempt? job = null, int? exit = null)
+    internal static async Task<IAsyncDisposable?> AuthorizeAsync(CloudDeliveryPolicy policy, string policyPath,
+        string id, JsonElement body, CancellationToken ct, JobAttempt? job = null, int? exit = null)
     {
-        if (!policy.Enabled || !Path.IsPathFullyQualified(policyPath) || bytes.Length is 0 or > 16384)
-            throw new InvalidDataException();
-        using var body = JsonDocument.Parse(bytes, new() { AllowDuplicateProperties = false });
-        CheckSummary(body.RootElement, policy, id, job, exit);
+        if (!policy.Enabled || !Path.IsPathFullyQualified(policyPath)) throw new InvalidDataException();
+        CheckSummary(body, policy, id, job, exit);
         // On Windows, deny changes and replacement for the whole exchange and POST. The QA
         // client performs both under its registration lock, with no callback between requests.
-        await using var permission = new FileStream(policyPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (await CloudDeliveryPolicy.ReadAsync(permission, ct) != policy) throw new InvalidDataException();
-        await client.SubmitRunAsync(body.RootElement, ct);
+        var permission = new FileStream(policyPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (await CloudDeliveryPolicy.ReadAsync(permission, ct) != policy) throw new InvalidDataException();
+            return permission;
+        }
+        catch { await permission.DisposeAsync(); throw; }
     }
 }

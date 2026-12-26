@@ -275,7 +275,7 @@ public sealed class HeadlessRunnerTests : IDisposable
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Created) { Content = JsonContent.Create(new { runId }) });
         }), Path.Combine(state, "standalone"));
         var outbox = new CloudOutbox(policy, file, submit, TimeProvider.System);
-        outbox.Enqueue(runId, CloudClientFixture.Summary(runId, policy));
+        await outbox.EnqueueAsync(runId, CloudClientFixture.Summary(runId, policy), null, default);
         var phases = new List<string>();
         var overlaps = new List<string>();
         using var jobs = Jobs(async (path, _, ct) =>
@@ -295,10 +295,11 @@ public sealed class HeadlessRunnerTests : IDisposable
         Assert.Equal("complete", phases.Last());
         Assert.Empty(overlaps);
         Assert.Equal(0, sent);
-        Assert.Single(Directory.GetFiles(policy.DirectoryPath, "*.pending"));
+        var queue = new Gua.Reporting.Cloud.RunOutbox(policy.DirectoryPath);
+        Assert.Equal(runId, Assert.Single(queue.PendingSummaryIds(submit.RegistrationKey)));
         Assert.True(await outbox.FlushAsync(default));
         Assert.Equal(1, sent);
-        Assert.Empty(Directory.GetFiles(policy.DirectoryPath, "*.pending"));
+        Assert.Empty(queue.PendingSummaryIds(submit.RegistrationKey));
     }
 
     [Fact]

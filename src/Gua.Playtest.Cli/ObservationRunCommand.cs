@@ -374,8 +374,10 @@ internal static class ObservationRunCommand
                     artifacts.Dispatches, run.Limits.CleanupTimeout));
             }
             var completion = await CompletePreservingOutcomeAsync(artifacts, outcome, capturedRecording);
+            var exit = completion.ExitCode(outcome);
+            var qaReport = await QaRunReport.PublishAsync(store, exit);
             return await CommandOutput.WriteAsync(output, diagnostics, json, outcome.Primary.Status.ToString(), outcome.Primary.Cause.Reason.ToString(),
-                completion.ExitCode(outcome), new { runId = store.RunId, artifactDirectory = store.DirectoryPath, connection = connector.Status(outcome.Primary.Cause.Reason),
+                exit, new { runId = store.RunId, artifactDirectory = store.DirectoryPath, qaReport, connection = connector.Status(outcome.Primary.Cause.Reason),
                     ownedProcessId = launcher.Process?.ProcessId,
                     preparation = artifacts.PreparationSummary, setupClick = artifacts.SetupResult,
                     currentRestorable = prepared?.CurrentRestorable ?? false,

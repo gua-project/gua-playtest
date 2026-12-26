@@ -771,6 +771,9 @@ GitHubの本文/ラベル/PR/リポジトリは、この文書の作成では変
 #26 の読取・索引・UI契約と #15 向け接続 API は [dashboard.md](dashboard.md)。
 #9 の storage envelope は公開 RunDocument と別 adapter で読み、実行 owner が記録する optional identity/start timestamp を消費する。
 #15 は明示 registry/artifact/allowed roots と loopback port を渡し、#17 は対象選択と結果の読み方を説明する。
+
+[#92](qa-reporting.md) では #9 の確定済み文書を QA の共通レポートに接続する。#15 は送信許可と旧キュー移行、#26 は保存先・収録・共有・転送状態と受理済み Run の表示を担う。動画と時刻索引は #99 の任意成果物とし、承認後の転送は QA #16、収録後の解析は QA #65 が担う。初回の UI／Visual 公開に Playtest の移行完了を要求しない。
+
 #18 と親#1の DASH-001..004 は unit/保存fixture、Gua common report、実Runner、実game build、browser、配布consumerを別の証拠レーンとして対応させる。
 
 [P-115](https://github.com/gua-project/gua-playtest/issues/115) は #112 の方針、#113 の定義・表示、#114 の監視結果を受け、#9 の保存と #26 の閲覧を接続する。DASH-005/006 の検証では、#99 の映像・索引の読み取りと収録処理、#92 の QA 向け公開データと Cloud 送信を分ける。#1 と #18 へ渡す実行証拠と対象外の範囲は [ダッシュボードの検証対応表](dashboard-verification.md)を参照。

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
-import {readFileSync, readdirSync, mkdirSync, writeFileSync, appendFileSync} from 'node:fs';
+import {cpSync, readFileSync, readdirSync, mkdirSync, writeFileSync, appendFileSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {createRequire} from 'node:module';
 import {join, resolve} from 'node:path';
@@ -52,6 +52,11 @@ const report = JSON.parse(saved.stdout).details;
 assert.equal(report.run.runId,success.runId);
 assert.equal(report.goalVerified,true);
 assert.equal(report.checkpointState,'Saved');
+assert.equal(report.qaReport.state,'Saved');
+assert.equal(report.qaReport.sharing,'NotApproved');
+assert.equal(report.qaReport.transfer,'LocalOnly');
+assert.equal(report.qaReport.runUrl,null);
+assert.equal(report.storage.directory,success.runId+'/');
 assert.equal(report.checkpoints[0].evidence.status,'Reached');
 const reservation = createServer();
 reservation.listen(0,'127.0.0.1');
@@ -112,6 +117,10 @@ try {
   await point.first().waitFor();
   assert.equal(await page.locator('#history .run-card').count(),2);
   assert.equal(await page.locator('#history [aria-pressed=true] code').textContent(),success.runId);
+  assert.match(await page.locator('#run').innerText(),/QA レポート · 照合済み/);
+  assert.match(await page.locator('#run').innerText(),/共有範囲 · 未承認/);
+  assert.match(await page.locator('#run').innerText(),/サマリー転送 · ローカルのみ/);
+  assert.ok((await page.locator('#run').innerText()).includes('成果物ルート 1 / ' + success.runId + '/'));
   assert.equal(await point.first().locator('strong').first().textContent(),'1. 読み込みラベルを表示');
   assert.match(await page.locator('.goal').innerText(),/成立を確認/);
   assert.equal(await point.nth(1).locator('.badge').textContent(),'開始時点で達成済み');
@@ -161,6 +170,29 @@ try {
   assert.equal(await page.locator('#run img').count(),0);
   await noOverflow();
   await shot('standalone');
+  // A synthetic receipt on a separate copy must link only after acknowledgement.
+  const copy = join(out,success.runId);
+  cpSync(join(runs,success.runId),copy,{recursive:true,force:false,errorOnExist:true});
+  const runId = success.runId;
+  writeFileSync(join(copy,'sharing.json'),JSON.stringify({schemaVersion:1,runId,
+    manifestSha256:digest(join(copy,'artifacts.json')),origin:'https://cloud.example',organizationId:'org-1',project:'demo'}));
+  for (const status of ['Pending','Submitted']) {
+    writeFileSync(join(copy,'transfer.json'),JSON.stringify({schemaVersion:1,runId,status}));
+    const path = join(out,status+'.html');
+    const response = spawnSync(cli,['report','--json','--allow-root',out,'--run',copy,'--output',path],{...local,encoding:'utf8',timeout:30000});
+    assert.equal(response.status,0,response.stderr);
+    await page.goto(pathToFileURL(path).href);
+    await page.getByText('共有範囲 · サマリーのみ').waitFor();
+    assert.equal(await point.count(),3);
+    const cloud = page.getByRole('link',{name:/Cloud でこの Run/});
+    assert.equal(await cloud.count(),status === 'Submitted' ? 1 : 0);
+    if (status === 'Submitted') {
+      assert.equal(await cloud.getAttribute('href'),'https://cloud.example/logs/org-1/demo/Playtest/'+runId+'/');
+      assert.equal(await cloud.getAttribute('rel'),'noopener noreferrer');
+      await noOverflow();
+      await shot('submitted');
+    }
+  }
   // Fault injection is isolated from the three independently checked real Runs.
   await page.setViewportSize({width:1440,height:1000});
   // Isolated snapshot variants test initial selection without changing any real Run.
@@ -199,6 +231,11 @@ try {
   await page.click('#back');
   synthetic.change('Failed');
   const video = addVideo(synthetic,report);
+  const declined = spawnSync(cli,['report','--json','--allow-root',out,'--run',synthetic.folder],
+    {...local,encoding:'utf8',timeout:30000});
+  assert.equal(declined.status,0,declined.stderr);
+  assert.equal(JSON.parse(declined.stdout).details.video.state,'NotRequested');
+  synthetic.asLegacyVideoRun();
   await checkLatest('Failed');
   await row('sample.start').locator('.view').click();
   await point.first().waitFor();

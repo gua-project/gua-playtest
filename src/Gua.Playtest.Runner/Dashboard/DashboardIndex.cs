@@ -476,7 +476,7 @@ public sealed partial class DashboardIndex
             !Hash(file.Sha256)) throw new InvalidDataException();
         var parts = file.FileName.Split('/');
         if (parts.Length > 8 || parts.Any(p => !Token(p) || p[^1] == '.') ||
-            new[] { "run.json", "primary.json", "completion.json", "result.json", CheckpointArchive.FileName, "video" }.Contains(parts[0], StringComparer.OrdinalIgnoreCase))
+            RunArtifactStore.ReservedName(parts[0]))
             throw new InvalidDataException();
     }
     private JsonDocument ReadJson(string path)

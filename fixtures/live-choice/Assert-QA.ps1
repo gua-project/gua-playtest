@@ -41,7 +41,11 @@ $null = $report.SavePlaytestAsync($envelope, $token).GetAwaiter().GetResult()
 $doc = [Text.Json.JsonDocument]::Parse([string]$json)
 try {
     $progress = $doc.RootElement.GetProperty('details').GetProperty('playtestProgress')
-    $snapshot = $report.ReadPlaytestSnapshotAsync($progress, $token).GetAwaiter().GetResult()
+    $sidecar = [Text.Json.JsonDocument]::Parse([string](Get-Content -LiteralPath "$source/playtest-progress.json" -Raw))
+    try {
+        if (![Text.Json.JsonElement]::DeepEquals($progress, $sidecar.RootElement)) { throw 'Approved progress changed.' }
+        $snapshot = $report.ReadPlaytestSnapshotAsync($sidecar.RootElement, $token).GetAwaiter().GetResult()
+    } finally { $sidecar.Dispose() }
 } finally { $doc.Dispose() }
 $evidence = $report.ReadPlaytestEvidenceAsync($token).GetAwaiter().GetResult()
 $frames = $evidence.Timeline.Frames

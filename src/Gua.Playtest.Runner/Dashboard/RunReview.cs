@@ -8,7 +8,14 @@ namespace Gua.Playtest.Runner.Dashboard;
 
 internal sealed record ReviewedCheckpoint(CheckpointLabel Label, CheckpointResult Evidence);
 internal sealed record RunReview(DashboardRun Run, string CheckpointState, ReviewedCheckpoint[] Checkpoints,
-    VideoReview Video, bool? GoalVerified = null, bool GoalUnreadable = false);
+    VideoReview Video, bool? GoalVerified = null, bool GoalUnreadable = false)
+{
+    // Private authority for the CLI's read-only common report adapter. No absolute paths in browser JSON.
+    internal string? DirectoryPath { get; init; }
+    internal int RootNumber { get; init; }
+    internal int MaxFileBytes { get; init; }
+    internal long RemainingBytes { get; init; }
+}
 
 public sealed partial class DashboardIndex
 {
@@ -68,7 +75,11 @@ public sealed partial class DashboardIndex
         var (state, points) = reader.ReadCheckpoints(source, token);
         var video = readVideo ? reader.ReadVideo(source, points, includeVideo, token) : new VideoReview("NotRequested");
         token.ThrowIfCancellationRequested();
-        return new(source.Run, state, points, video, source.Receipt.GoalVerified, source.Receipt.GoalUnreadable);
+        return new(source.Run, state, points, video, source.Receipt.GoalVerified, source.Receipt.GoalUnreadable)
+        {
+            DirectoryPath = source.Directory, MaxFileBytes = limits.MaxFileBytes, RemainingBytes = reader.remaining,
+            RootNumber = Array.FindIndex(roots, root => Path.TrimEndingDirectorySeparator(root) == Path.GetDirectoryName(source.Directory)) + 1
+        };
     }
 
     private (string State, ReviewedCheckpoint[] Items) ReadCheckpoints(ReviewSource source, CancellationToken token)

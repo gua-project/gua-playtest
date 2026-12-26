@@ -430,8 +430,12 @@ public sealed partial class ObservationRuntimeTests : IDisposable
         Assert.Equal("Queued", reply.RootElement.GetProperty("upload").GetString());
         Assert.Equal(0, reply.RootElement.GetProperty("runExit").GetInt32());
         var id = reply.RootElement.GetProperty("run").GetProperty("details").GetProperty("runId").GetString();
-        using var entry = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(policy.DirectoryPath, id + ".pending")));
-        using var body = JsonDocument.Parse(entry.RootElement.GetProperty("payload").GetBytesFromBase64());
+        using var client = CloudDelivery.Client(policy);
+        var queue = new Gua.Reporting.Cloud.RunOutbox(policy.DirectoryPath);
+        Assert.Equal(id, Assert.Single(queue.PendingSummaryIds(client.RegistrationKey)));
+        Assert.Empty(Directory.EnumerateFiles(policy.DirectoryPath, "*.pending"));
+        using var entry = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(policy.DirectoryPath, "summary-outbox", id + ".json")));
+        using var body = JsonDocument.Parse(entry.RootElement.GetProperty("Body").GetRawText());
         Assert.Equal(id, body.RootElement.GetProperty("runId").GetString());
         Assert.Equal("GoalSatisfied", body.RootElement.GetProperty("result").GetProperty("reason").GetString());
         Assert.Equal("ready", body.RootElement.GetProperty("connection").GetString());

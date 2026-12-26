@@ -10,7 +10,8 @@
 | ひな形を作り、ゲーム固有の ID と型を調べたい | [init とプロジェクト検証](authoring.md#init)、[inspect と公開カタログ](authoring.md#inspect) |
 | JSON・YAML の補完を使い、ゲーム起動前に誤りを直したい | [スキーマの書き出し、validate と explain](authoring.md) |
 | 公開 ID、型、操作の引数、条件の矛盾を調べたい | [カタログ照合と lint](scenario-analysis.md) |
-| 旧 Runner の資格情報・端末名・ビルド設定を移行したい | [Gua QA 1.0.0 への移行](qa-migration.md) |
+| 旧 Runner の資格情報・端末名・ビルド設定を移行したい | [Gua QA への移行](qa-migration.md) |
+| 旧 Run を開き、送信待ちの結果や録画の扱いを確認したい | [QA 共通レポートと未送信分の移行](qa-reporting.md) |
 | Windows でゲームを起動して観測したい | [observe-run](observation-runtime.md) |
 | 指定した UI を最大１回クリックしたい | [click-run](single-ui-runtime.md) |
 | 公開されたゲーム操作や物理キーを送信したい | [input-run](gua-bridge.md#input-run) |

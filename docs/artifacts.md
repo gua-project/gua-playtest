@@ -1,5 +1,9 @@
 # Run artifact persistence (P-08, issue #9)
 
+## QA 共通レポート（#92）
+
+CLI は Run の確定と必要な Replay 試行記録の後に、既存 4 文書の公開時の長さと SHA-256 を使い、[QA 共通レポート](qa-reporting.md) を追加します。`artifacts.json`、`envelope.json`、`transfer.json`、`sharing.json` は予約名です。個別・合計バイト上限に収まらない場合も Run の一次結果、後処理、Recording、試行記録を変更しません。QA の転送状態を判定や Plan の採用根拠に使いません。
+
 ## 結果と調査材料を失わず保存する
 
 この層は Run の判定と成果物の参照を保存します。Gua Trace のイベント形式やViewerを再実装する層ではありません。例えば購入のGoalが成立しても、必須Traceのflushや入力解放が失敗したら、その事実を一次結果とは別に残します。`Passed` と必須後処理未完了の組合せは終了11で、通常の成功終了にはしません。

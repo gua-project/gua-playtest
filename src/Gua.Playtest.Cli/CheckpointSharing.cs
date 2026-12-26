@@ -13,6 +13,8 @@ internal static class CheckpointSharing
         TextWriter output, TextWriter diagnostics, CancellationToken token)
     {
         var review = await DashboardIndex.ReadStoredReviewAsync(directory, roots, false, token, readVideo: false);
+        if (review.DirectoryPath is { } saved && QaRunReport.HasMetadata(saved))
+            QaRunReport.Verify(saved, review.Run.RunId, null, token, review.MaxFileBytes, review.RemainingBytes, review.Run.Result);
         var progress = Prepare(review, ids, approval);
         token.ThrowIfCancellationRequested();
         return await CommandOutput.WriteAsync(output, diagnostics, true, "CommandSucceeded", "PlaytestProgressPrepared",

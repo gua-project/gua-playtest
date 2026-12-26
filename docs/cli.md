@@ -67,6 +67,8 @@ replay --allow-root <existing-directory> --plan <file> --environment <file>
 
 `report --run` では Run 自体のディレクトリを指定します。端末に判定と達成一覧を出し、`--json` なら `SavedRunRead` の `details` に `run`、`goalVerified`、`checkpointState`、`checkpoints` と `video` を返します。
 目標の成立を確認した Run でも、後続操作で失敗する場合があります。最終結果は `run.result` を参照します。
+通常の JSON では `details.storage` が相対保存先、`details.video` が収録状態と録画の共有・転送、`details.qaReport` が [QA 共通レポート](qa-reporting.md) の照合状態・サマリーの共有範囲・転送状態を表します。元の Run の表示に、別の場所に書き出した録画の送信状態は反映されません。
+
 端末には独立に読めた主結果と理由を表示し、必須後処理が未完了ならその理由も併記します。`run.json` を読み取れない場合は `RunUnreadable` と、読み取れた `result.json` の内容を分けて表示します。
 各項目は保存時の `order`（1 始まり）、`name`、`description` と [実行時と同形式の evidence](scenario-checkpoints.md) を持ちます。
 `--output` は指定 Run 外かつ許可範囲内の既存ディレクトリへ新しい `.html` を 1 つ書きます。入力はファイルごとに最大 16 MiB、単体 HTML は最大 48 MiB です。
@@ -87,7 +89,7 @@ Windows で直接起動する Player の実行引数に `--record-video C:\tools
 gua-playtest report --json --allow-root ./runs --run ./runs/abc123 --approve-sharing abc123 --reviewed-for-secrets --qa-checkpoint chest-a --qa-checkpoint chest-b
 ```
 
-`PlaytestProgressPrepared` の `details.playtestProgress` だけが QA の `PlaytestProgressV1` に対応します。
+`PlaytestProgressPrepared` の `details.playtestProgress` が QA の `PlaytestProgressV1` に対応します。録画と一緒に承認する場合は [録画の引き渡し](run-video.md#qa-へ渡す資料を選ぶ) を参照してください。
 Run ID、Scenario ID・版・SHA-256、承認情報と選択項目の ID・元の定義順・判定・回数・時刻だけを含みます。表示文、条件、Action、状態、録画は含みません。
 QA の回数は初期成立を含み、時刻はマイクロ秒です。確認時刻、同一マイクロ秒、欠けた履歴、24 時間超は時刻を補わず件数のみを渡します。
 記録できる履歴が 128 件を超える場合は先頭 128 件を残します。一部または全部の到達を省くと `historyOmitted` が付きます。
@@ -419,6 +421,8 @@ Source、Build、生成物確認、配置で失敗したら後続の工程を停
 }
 ~~~
 
+受理後に Cloud の対象 Run を直接開くには、初回設定時にプロジェクトの所属先を `"organizationId": "org-1"` として追加する。プロファイルの登録では `--device lab-a` の後に `--organization-id org-1` を加える。`--github-source` も使う場合は最後に置く。組織 ID は英数字・ハイフン・アンダースコアで 1〜128 文字。省略時は Run ID で照合できる。旧キューを処理する間は追加しない。
+
 実行に使う公開可能な build・Scenario・版の識別子を明示する。Windows EXE の buildId は `sha256-<固定した実行ファイルのハッシュ>`。単独送信では設定の trigger、手動 Job では manual、自動 Job では automatic を使用する。設定・保存先は実行ユーザーが管理する私有ディレクトリに置き、同じ登録には同じ stateDirectory を使う。
 
 ~~~powershell
@@ -428,7 +432,7 @@ gua-playtest cloud-flush --config C:\Runner\cloud.json --watch
 
 `--upload` と `enabled: true` の両方で送信を有効にする。Run 開始時の identity、Dashboard の保存済み Run と result、CLI の終了コード・結果が一致した場合だけ結果サマリーを送る。送信対象は Run ID、許可した識別子・端末・起動理由、Scenario／環境の SHA-256、接続状態、一次結果と後処理完了状態。単独送信の commitSha と report は null。Cloud の Run API にゲーム本体・ソース・生ログ・画像・Trace・Recording・HTML・接続 URL・証明書・LAN キーを渡さない。API の契約は [外部 Run 登録](https://github.com/gua-project/gua-cloud/blob/main/docs/external-runs.md) を参照。
 
-各 Run を送信前にディスクへ書き、SHA-256 を検査してから、OS の証明書検証を使う HTTPS で送る。応答喪失後も同じ宛先・Run ID・同一バイトを送り、Cloud が同じ ID を 200／201 で確認した後にキューから消す。`--watch` は2秒ごとに設定を読み直し、再送期限に達した項目を処理する。サービス再起動後も同じ設定で再開できる。単発で処理するには `--watch` を省く。最初の失敗から2秒、4秒と待ち時間を延ばし、上限は5分。停止中のキューを再開するには watcher を起動する。`enabled: false` は保存済みキューを保持して watcher を終了する。設定の送信先・Runner・公開範囲を変更すると別キューになり、以前の結果は元の設定でのみ再送する。
+QA の `RunOutbox` に送信内容を固定し、毎回設定と SHA-256 を検査してから、OS の証明書検証を使う HTTPS で送る。応答喪失後も同じ宛先・Run ID・同一バイトを送り、Cloud が同じ ID を 200／201 で確認すると、QA が受理済みとして記録する。[旧キュー](qa-reporting.md#未送信分を移行する) は同じ設定で取り込む。`--watch` は2秒ごとに設定を読み直し、再送期限に達した項目を処理する。サービス再起動後も同じ設定で再開できる。単発で処理するには `--watch` を省く。最初の失敗から2秒、4秒と待ち時間を延ばし、上限は5分。停止中のキューを再開するには watcher を起動する。`enabled: false` は保存済みキューを保持して watcher を終了する。設定の送信先・Runner・公開範囲を変更すると別キューになり、以前の結果は元の設定でのみ再送する。
 
 `upload: Queued` はディスクに保持中、`Succeeded` は受付確認済み、`Failed` は照合や保存などの失敗を表す。テスト結果と元の終了コードは `run` と `runExit` に残る。元の非ゼロ終了（後処理未完了の11を含む）を優先し、成功 Run で送信が完了しない場合は終了12。単発送信も未処理があれば12。認証拒否は登録 ID・資格情報を、409 は既存 Run との競合を、破損時は私有ディレクトリの保存状態を確認する。未受理の項目は保持するので、オフラインが長引いた場合は空き容量を確認する。
 

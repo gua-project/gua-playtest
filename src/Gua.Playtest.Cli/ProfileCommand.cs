@@ -14,6 +14,13 @@ internal static class ProfileCommand
         Task<int> Fail(string code) => CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", code, 2);
         bool github = args is [.., "--github-source"];
         if (github) args = args[..^1];
+        string? organizationId = null;
+        if (args is [.., "--organization-id", var organization])
+        {
+            if (!HeadlessRunner.Id(organization)) return await Fail("ProfileOrganizationInvalid");
+            organizationId = organization;
+            args = args[..^2];
+        }
         if (args is not ["profile", "add", var name, "--pipeline", var file, "--origin", var origin,
             "--project", var project, "--device", var device]) return await Fail("ProfileAddArgumentsInvalid");
         if (!HeadlessRunner.Id(name)) return await Fail("ProfileNameInvalid");
@@ -82,7 +89,7 @@ internal static class ProfileCommand
             var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "Gua.Playtest", "profiles", target.Split('/')[^1]);
             var policy = new CloudDeliveryPolicy(true, origin, project, "pending", Path.Combine(directory, "outbox"),
-                device, "Windows", "manual", environment.BuildId, scenario.ScenarioId, scenario.DefinitionVersion);
+                device, "Windows", "manual", environment.BuildId, scenario.ScenarioId, scenario.DefinitionVersion, organizationId);
             if (!policy.Valid()) return await Fail("ProfilePublicationIdentifiersInvalid");
             problem = "ProfileCloudRegistrationInvalid";
             using var client = new RunnerCloudClient(endpoint);

@@ -36,12 +36,19 @@ internal static class LocalReport
         gapCount = time.Frames.Count(frame => frame.GapBefore), unmappedFrames = time.Frames.Count(frame => frame.RunUs is null)
     };
 
-    internal static object Project(RunReview detail, bool dashboard)
+    internal static object Project(RunReview detail, bool dashboard, QaReportStatus qaReport)
     {
         var video = detail.Video;
         var run = detail.Run;
         return new
         {
+            qaReport,
+            storage = new
+            {
+                artifactRoot = dashboard && detail.RootNumber > 0 ? (int?)detail.RootNumber : null,
+                directory = detail.DirectoryPath is null ? null : run.RunId + "/",
+                movie = video.Binding?.Format is { } format ? "video/movie." + format : null
+            },
             run = new
             {
                 run.RunId, run.ScenarioId, run.DefinitionVersion, run.ScenarioSha256, run.BuildId,
@@ -57,6 +64,7 @@ internal static class LocalReport
             }),
             video = new
             {
+                sharing = VideoSharing.CanPreview(detail) ? "NotApproved" : "Unavailable", transfer = "NotSent",
                 video.State, video.Mime, video.Sha256, video.Scenes, video.Actions, video.States, video.Reason,
                 media = Media(video),
                 interval = video.ManifestSha256 is null ? null : VideoInterval.Select(video, "all"),
@@ -69,7 +77,8 @@ internal static class LocalReport
         TextWriter output, TextWriter diagnostics, bool json, CancellationToken token)
     {
         var review = await DashboardIndex.ReadStoredReviewAsync(directory, roots, destination is not null, token);
-        var data = Project(review, dashboard: false);
+        var qaReport = QaReportStatus.Read(review, token);
+        var data = Project(review, dashboard: false, qaReport);
         if (destination is not null) await ExportAsync(directory, roots, destination, review.Video, data, token);
         token.ThrowIfCancellationRequested();
         if (json) return await CommandOutput.WriteAsync(output, diagnostics, true, "CommandSucceeded", "SavedRunRead", 0, data);
@@ -88,6 +97,12 @@ internal static class LocalReport
         }
         else await output.WriteLineAsync($"Run  {run.State}");
         await output.WriteLineAsync($"達成一覧  {review.CheckpointState}    映像  {review.Video.State}");
+        if (review.DirectoryPath is not null) await output.WriteLineAsync($"保存先  {run.RunId}/");
+        await output.WriteLineAsync($"QA レポート  {qaReport.State}    共有  {qaReport.Sharing}    サマリー転送  {qaReport.Transfer}");
+        if (qaReport.RunUrl is not null) await output.WriteLineAsync($"Cloud  {qaReport.RunUrl}");
+        if (review.Video.Binding?.Format is { } format)
+            await output.WriteLineAsync($"録画  video/movie.{format}    " +
+                (VideoSharing.CanPreview(review) ? "共有は別途承認が必要です。" : "QA 共有対象外です。") + "  録画転送  NotSent");
         if (review.Video.Timeline is { } media)
         {
             await output.WriteLineAsync($"  {media.Width}×{media.Height}  {media.Frames.Length} フレーム  " +

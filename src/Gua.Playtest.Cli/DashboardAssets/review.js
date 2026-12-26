@@ -101,6 +101,33 @@ function renderReview(container, detail, embeddedVideo) {
     references.append(a);
   }
   section.append(references);
+  const {storage, qaReport: qa} = detail;
+  if (storage?.directory) {
+    const root = storage.artifactRoot ? '成果物ルート ' + storage.artifactRoot + ' / ' : '';
+    const location = el('div', undefined, 'facts');
+    location.append(el('span', '保存先　' + root + storage.directory));
+    if (storage.movie) {
+      const sharing = video.sharing === 'NotApproved' ? '共有には別途承認が必要' : 'QA 共有対象外';
+      location.append(el('span', '映像　' + storage.movie + '（' + sharing + '・未送信）'));
+    }
+    section.append(location);
+  }
+  if (qa) {
+    const report = {Saved:'照合済み', ManifestOnly:'旧形式の索引', NotRecorded:'記録なし', Unavailable:'確認不可', Unreadable:'照合失敗'};
+    const sharing = {NotApproved:'未承認', SummaryOnly:'サマリーのみ', Unknown:'不明'};
+    const transfer = {LocalOnly:'ローカルのみ', Pending:'送信待ち', Failed:'送信失敗', Submitted:'受理済み', Unknown:'不明'};
+    const row = el('div', undefined, 'receipts');
+    row.append(el('span', 'QA レポート · ' + report[qa.state]),
+      el('span', '共有範囲 · ' + sharing[qa.sharing]), el('span', 'サマリー転送 · ' + transfer[qa.transfer]));
+    if (qa.transfer === 'Submitted' && qa.runUrl?.startsWith('https://')) {
+      const link = el('a', 'Cloud でこの Run を開く ↗ ' + qa.runUrl.split('/')[2]);
+      link.href = qa.runUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      row.append(link);
+    }
+    section.append(row);
+  }
   container.replaceChildren(section);
 
   let mediaUrl, disposed = false;

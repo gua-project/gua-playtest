@@ -27,9 +27,12 @@ foreach ($name in $expected.Keys) {
     $qa = switch ($name) {
         'Runner' { 'Gua.Execution' }
         'GuaIntegration' { 'Gua.Execution' }
-        'Cli' { 'Gua.Cloud.Client', 'Gua.Execution', 'Gua.Execution.Cloud', 'Gua.Execution.Custom', 'Gua.Execution.Godot' }
+        'Cli' { 'Gua.Cloud.Client', 'Gua.Reporting', 'Gua.Reporting.Cloud', 'Gua.Execution', 'Gua.Execution.Cloud', 'Gua.Execution.Custom', 'Gua.Execution.Godot' }
     }
-    $actualQa = @($packages | Where-Object { $_.Include -in $qa -and $_.Version -eq '[1.0.0]' })
+    $actualQa = @($packages | Where-Object {
+        $pin = if ($_.Include -in 'Gua.Cloud.Client', 'Gua.Reporting', 'Gua.Reporting.Cloud') { '[1.0.1]' } else { '[1.0.0]' }
+        $_.Include -in $qa -and $_.Version -eq $pin
+    })
     if ($qa -and (Compare-Object @($qa) @($actualQa | ForEach-Object Include))) { throw "QA package pin mismatch: $name" }
     $packages = @($packages | Where-Object { $_ -notin $actualQa })
     if ($name -notin @('Core', 'GuaIntegration') -and $packages.Count) { throw "Unexpected product package dependency: $name" }
