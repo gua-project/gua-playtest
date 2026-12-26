@@ -52,23 +52,37 @@ internal sealed record QaDestination(int SchemaVersion, string RunId, string Man
 internal sealed record QaReportStatus(string State, string Sharing, string Transfer, string? RunUrl = null)
 {
     private sealed record Receipt(int SchemaVersion, string RunId, string Status);
+    internal bool CanPreviewVideo { get; private init; }
 
     internal static QaReportStatus Read(RunReview review, CancellationToken token)
     {
         if (review.DirectoryPath is not { } directory || review.Run.Result is not { } result ||
             !Guid.TryParseExact(result.RunId, "N", out var id) || id.ToString("N") != result.RunId)
             return new("Unavailable", "NotApproved", "Unknown");
+        var indexed = QaRunReport.HasMetadata(directory);
+        var candidate = VideoSharing.HasPreviewInputs(review);
+        var absent = new QaReportStatus("NotRecorded", "NotApproved", "Unknown");
+        if (!indexed && !candidate) return absent;
+        QaRunReport.Snapshot snapshot;
+        try { snapshot = QaRunReport.VerifyReview(review, token); }
+        catch (Exception error) when (CloudOutbox.DeliveryError(error))
+        { return indexed ? new("Unreadable", "Unknown", "Unknown") : absent; }
+
+        // An unreadable transfer receipt alone does not invalidate the files
+        // available for offline review. Older Runs may have no receipt at all.
+        var status = snapshot.HasEnvelope ? ReadTransfer(directory, result.RunId, review.MaxFileBytes, snapshot)
+            : snapshot.Digest is null ? absent : new("ManifestOnly", "NotApproved", "Unknown");
+        return status with { CanPreviewVideo = candidate };
+    }
+
+    private static QaReportStatus ReadTransfer(string directory, string id, int maxFileBytes, QaRunReport.Snapshot snapshot)
+    {
         try
         {
-            if (!QaRunReport.HasMetadata(directory))
-                return new("NotRecorded", "NotApproved", "Unknown");
-            var maximum = Math.Min(review.MaxFileBytes, QaRunReport.MetadataLimit);
-            var snapshot = QaRunReport.Verify(directory, result.RunId, null, token, review.MaxFileBytes,
-                review.RemainingBytes, result);
-            if (!snapshot.HasEnvelope) return new("ManifestOnly", "NotApproved", "Unknown");
+            var maximum = Math.Min(maxFileBytes, QaRunReport.MetadataLimit);
             var data = QaRunReport.Read(directory, "transfer.json", (int)Math.Min(maximum, snapshot.RemainingBytes));
             var receipt = JsonSerializer.Deserialize<Receipt>(data, CloudDeliveryPolicy.Json);
-            if (receipt is not { SchemaVersion: 1 } || receipt.RunId != result.RunId ||
+            if (receipt is not { SchemaVersion: 1 } || receipt.RunId != id ||
                 receipt.Status is not ("LocalOnly" or "Pending" or "Submitted" or "Failed")) throw new InvalidDataException();
             var target = Path.Exists(Path.Combine(directory, "sharing.json"))
                 ? QaRunReport.Read(directory, "sharing.json", (int)Math.Min(Math.Min(maximum, QaRunReport.DestinationLimit), snapshot.RemainingBytes - data.Length)) : null;
@@ -78,7 +92,7 @@ internal sealed record QaReportStatus(string State, string Sharing, string Trans
                 return new("Saved", "NotApproved", receipt.Status);
             }
             var destination = JsonSerializer.Deserialize<QaDestination>(target, CloudDeliveryPolicy.Json) ?? throw new InvalidDataException();
-            var url = destination.RunUrl(result.RunId, snapshot.Digest!);
+            var url = destination.RunUrl(id, snapshot.Digest!);
             return new("Saved", "SummaryOnly", receipt.Status, receipt.Status == nameof(TransferStatus.Submitted) ? url : null);
         }
         catch (Exception error) when (CloudOutbox.DeliveryError(error))

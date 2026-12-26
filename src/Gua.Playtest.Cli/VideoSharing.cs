@@ -13,9 +13,9 @@ internal static class VideoSharing
     private sealed record Reference(string RunId, string Kind, string Path, long Bytes, string Sha256,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ArtifactId);
 
-    // Eligibility for the offline preview only. Export still verifies all bytes and
-    // requires independent review of this exact Run, inventory and progress selection.
-    internal static bool CanPreview(RunReview review) =>
+    // A candidate still needs the same document and video binding checks for
+    // both the displayed sharing status and the actual preview.
+    internal static bool HasPreviewInputs(RunReview review) =>
         review.Run is { Result: not null } run && Guid.TryParseExact(run.RunId, "N", out var id) && id.ToString("N") == run.RunId &&
         review.Video is { ManifestSha256: not null, Binding: { Format: "mp4", Timeline: not null }, Timeline: not null } &&
         CheckpointLabel.ValidId(run.ScenarioId) && CheckpointLabel.ValidId(run.DefinitionVersion) && CheckpointLabel.ValidId(run.BuildId);
@@ -31,11 +31,10 @@ internal static class VideoSharing
         var review = await DashboardIndex.ReadStoredReviewAsync(directory, roots, false, token);
         var video = review.Video;
         var run = review.Run;
-        if (!CanPreview(review) || !preview && approvedRun != run.RunId) throw new InvalidDataException(Rejected);
+        if (!HasPreviewInputs(review) || !preview && approvedRun != run.RunId) throw new InvalidDataException(Rejected);
         var manifest = video.Binding!;
         var progress = ids.Length == 0 ? null : CheckpointSharing.Prepare(review, ids, run.RunId);
-        var snapshot = QaRunReport.Verify(directory, run.RunId, null, token, review.MaxFileBytes, review.RemainingBytes,
-            run.Result, video.ManifestSha256);
+        var snapshot = QaRunReport.VerifyReview(review, token);
         var files = snapshot.Files.Select(file => new Reference(file.RunId, file.Kind, file.Path, file.Bytes, file.Sha256, null)).ToList();
         void Asset(string role, string name, VideoAsset? asset)
         {

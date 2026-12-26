@@ -163,6 +163,27 @@ public sealed partial class CheckpointReportTests
         Assert.Equal(JsonValueKind.Null, qa.GetProperty("runUrl").ValueKind);
         Assert.Equal(problem == "transfer" ? 0 : 2,
             (await Report(true, "--allow-root", root, "--run", directory, "--qa-video", "preview")).Exit);
+        Assert.Equal(problem == "transfer" ? "NotApproved" : "Unavailable",
+            details.GetProperty("video").GetProperty("sharing").GetString());
+        var text = await Report(false, "--allow-root", root, "--run", directory);
+        Assert.Equal(0, text.Exit);
+        Assert.Contains(problem == "transfer" ? "共有は別途承認が必要です。" : "QA 共有対象外です。", text.Text);
+    }
+
+    [Fact]
+    public async Task LegacyVideoRemainsViewableButNeedsAllFourDocumentsForSharing()
+    {
+        var store = Save(recording: Example);
+        var directory = store.DirectoryPath;
+        var legacy = await SavedDetails(store);
+        Assert.Equal("NotApproved", legacy.GetProperty("video").GetProperty("sharing").GetString());
+        Assert.Equal(0, (await Report(true, "--allow-root", root, "--run", directory, "--qa-video", "preview")).Exit);
+        File.Delete(Path.Combine(directory, "primary.json"));
+        var incomplete = await SavedDetails(store);
+        Assert.Equal("NotRecorded", incomplete.GetProperty("qaReport").GetProperty("state").GetString());
+        Assert.Equal("Partial", incomplete.GetProperty("video").GetProperty("state").GetString());
+        Assert.Equal(2, (await Report(true, "--allow-root", root, "--run", directory, "--qa-video", "preview")).Exit);
+        Assert.Equal("Unavailable", incomplete.GetProperty("video").GetProperty("sharing").GetString());
     }
 
     [Theory]

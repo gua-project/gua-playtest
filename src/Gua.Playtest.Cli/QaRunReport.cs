@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Artifacts;
+using Gua.Playtest.Runner.Dashboard;
 using Gua.Reporting;
 using QaReport = Gua.Reporting.LocalReport;
 
@@ -104,6 +105,10 @@ internal sealed record QaRunReport(string State, string? ManifestSha256 = null)
         new[] { "artifacts.json", "envelope.json", "transfer.json", "sharing.json" }.Any(name => Path.Exists(Path.Combine(directory, name)));
 
     internal sealed record Snapshot(ArtifactReference[] Files, string? Digest, bool HasEnvelope, long RemainingBytes);
+
+    internal static Snapshot VerifyReview(RunReview review, CancellationToken token) =>
+        Verify(review.DirectoryPath ?? throw new InvalidDataException(), review.Run.RunId, null, token,
+            review.MaxFileBytes, review.RemainingBytes, review.Run.Result, review.Video.ManifestSha256);
 
     // Use the same read-only checks for display, offline export and retries. An archive
     // predating the envelope is never sufficient authority to enqueue a new summary.

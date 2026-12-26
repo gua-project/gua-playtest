@@ -25,6 +25,7 @@ $detail.video | Select-Object state, sharing, transfer
 | `qaReport.transfer` | `LocalOnly` はローカルのみ、`Pending` は送信待ち、`Failed` は直近の失敗、`Submitted` は受理済み、`Unknown` は確認不能 |
 | `qaReport.runUrl` | 受理済みで送信先の組織 ID が既知の場合に限り、同じプロジェクト・Run ID の Playtest 詳細へ移動可能 |
 | `video` | 収録状態、欠測、音声有無、元の Run からの映像の共有・転送。別途 QA へ渡したコピーの進捗は QA で確認 |
+| `video.sharing` | `NotApproved` は録画を確認して承認できる状態、`Unavailable` は共有対象外。4 文書や映像との対応を照合できない場合は閲覧できても共有対象外。転送記録だけが読めない場合は録画の確認が可能 |
 
 単体 HTML は出力時点の状態を保存します。結果と映像の閲覧方法は [CLI](cli.md#保存済みの-trace-と-run-を読む) と [Dashboard](dashboard.md) を参照してください。組織 ID がない旧設定でも Run ID は変わりません。リンクのない場合は Cloud の該当プロジェクトの Playtest タブで同じ ID を確認します。
 

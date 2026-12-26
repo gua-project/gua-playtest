@@ -64,7 +64,7 @@ internal static class LocalReport
             }),
             video = new
             {
-                sharing = VideoSharing.CanPreview(detail) ? "NotApproved" : "Unavailable", transfer = "NotSent",
+                sharing = qaReport.CanPreviewVideo ? "NotApproved" : "Unavailable", transfer = "NotSent",
                 video.State, video.Mime, video.Sha256, video.Scenes, video.Actions, video.States, video.Reason,
                 media = Media(video),
                 interval = video.ManifestSha256 is null ? null : VideoInterval.Select(video, "all"),
@@ -103,7 +103,7 @@ internal static class LocalReport
         if (review.Video.Binding?.Format is { } format)
         {
             await output.WriteLineAsync($"録画  video/movie.{format}    " +
-                (VideoSharing.CanPreview(review) ? "共有は別途承認が必要です。" : "QA 共有対象外です。") + "  Playtest からの録画転送  NotSent");
+                (qaReport.CanPreviewVideo ? "共有は別途承認が必要です。" : "QA 共有対象外です。") + "  Playtest からの録画転送  NotSent");
             if (qaReport.Sharing == "SummaryOnly")
                 await output.WriteLineAsync("サマリーのみで登録した Run には後から録画を追加できません。");
         }
