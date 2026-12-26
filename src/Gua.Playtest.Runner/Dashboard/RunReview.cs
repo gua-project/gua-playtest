@@ -66,16 +66,25 @@ public sealed partial class DashboardIndex
     {
         token.ThrowIfCancellationRequested();
         if (!reviews.TryGetValue(key, out var source)) throw new FileNotFoundException();
-        if (source.Identity is null)
-            return new(source.Run, source.Run.State == "RunUnreadable" ? "RunUnreadable" : "Legacy", [], new("Unbound"));
+        // The directory name is private unless the header or the independent
+        // result establishes its Run ID. Never turn an Unknown-* key into a path.
+        if (source.Run.State == "RunUnreadable" && source.Run.Result is null)
+            return new(source.Run, "RunUnreadable", [], new("Unbound"));
         // Detail reads have a fresh, bounded budget and cannot consume the index's
         // remaining bytes. Retain only the frozen snapshot's names and receipt.
         var reader = new DashboardIndex(registry, roots, allowedRoots, limits) { remaining = limits.MaxIndexBytes };
         if (reader.RunKey(source.Directory) != key) throw new InvalidDataException("RunChanged");
-        var (state, points) = reader.ReadCheckpoints(source, token);
-        var video = readVideo ? reader.ReadVideo(source, points, includeVideo, token) : new VideoReview("NotRequested");
+        RunReview review;
+        if (source.Identity is null)
+            review = new(source.Run, source.Run.State == "RunUnreadable" ? "RunUnreadable" : "Legacy", [], new("Unbound"));
+        else
+        {
+            var (state, points) = reader.ReadCheckpoints(source, token);
+            var video = readVideo ? reader.ReadVideo(source, points, includeVideo, token) : new VideoReview("NotRequested");
+            review = new(source.Run, state, points, video, source.Receipt.GoalVerified, source.Receipt.GoalUnreadable);
+        }
         token.ThrowIfCancellationRequested();
-        return new(source.Run, state, points, video, source.Receipt.GoalVerified, source.Receipt.GoalUnreadable)
+        return review with
         {
             DirectoryPath = source.Directory, MaxFileBytes = limits.MaxFileBytes, RemainingBytes = reader.remaining,
             RootNumber = Array.FindIndex(roots, root => Path.TrimEndingDirectorySeparator(root) == Path.GetDirectoryName(source.Directory)) + 1
