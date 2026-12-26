@@ -3,29 +3,35 @@ using Gua.Playtest.Runner.Artifacts;
 
 namespace Gua.Playtest.Runner.Dashboard;
 
-internal sealed record ReviewScene(string CheckpointId, int Occurrence, int Frame, long MediaUs, decimal OffsetUs);
-internal sealed record ReviewAction(string Id, long RunUs, string Kind, string Name);
-internal sealed record ReviewState(string Id, long RunUs, Dictionary<string, JsonElement> Values);
+internal sealed record ReviewScene(string CheckpointId, int Occurrence, int Frame, long MediaUs, decimal OffsetUs)
+{
+    public string? SyncKey
+    {
+        get
+        {
+            if (Occurrence < 0 || !CheckpointLabel.ValidId(CheckpointId)) return null;
+            var key = FormattableString.Invariant($"{CheckpointId}.{Occurrence}");
+            return CheckpointLabel.ValidId(key) ? key : null;
+        }
+    }
+}
 internal sealed record VideoReview(string State, string? Mime = null, string? Sha256 = null,
     ReviewScene[]? Scenes = null, ReviewAction[]? Actions = null, ReviewState[]? States = null)
 {
     internal byte[]? Content { get; init; }
+    internal string? ManifestSha256 { get; init; }
+    internal VideoManifest? Binding { get; init; }
+    internal VideoTimeline? Timeline { get; init; }
+    internal ReviewAction[] AllActions { get; init; } = [];
+    internal ReviewState[] AllStates { get; init; } = [];
+    internal string? Reason { get; init; }
 }
 
 public sealed partial class DashboardIndex
 {
     // Optional, local #99 producer boundary. Names are fixed here, never supplied
     // by a recording, URL or browser. Operation Recording belongs to Gua.
-    private sealed record Asset(Guid ArtifactId, long Bytes, string Sha256);
-    private sealed record VideoManifest(int SchemaVersion, string RunId, string State, string? Format = null,
-        Asset? Timeline = null, Asset? Actions = null, Asset? States = null);
-    private sealed record VideoIdentity(string RunId, string ScenarioId, string DefinitionVersion,
-        string ScenarioSha256, string BuildId, string EnvironmentSha256, string BuildSha256);
-    private sealed record Frame(int Number, long Pts, long? RunUs, bool GapBefore = false);
-    private sealed record Timeline(int SchemaVersion, Guid ArtifactId, VideoIdentity Identity, Asset Video,
-        int Width, int Height, int TimeBaseNumerator, int TimeBaseDenominator, Frame[] Frames);
-    private sealed record Track<T>(int SchemaVersion, Guid ArtifactId, VideoIdentity Identity, T[] Entries, Asset Timeline);
-    private const long MaxTimeUs = 86_400_000_000;
+    private const long MaxTimeUs = VideoTimeline.MaxTimeUs;
 
     private VideoReview ReadVideo(ReviewSource source, ReviewedCheckpoint[] points, bool includeVideo, CancellationToken token)
     {
@@ -34,6 +40,20 @@ public sealed partial class DashboardIndex
         try
         {
             token.ThrowIfCancellationRequested();
+            // Only legacy Runs may have a standalone #26 manifest. A present-day
+            // recording must be sealed in completion, even after interruption.
+            if (source.VideoRequest == "false")
+                return new(source.Receipt.Video is null ? "NotRequested" : "Unreadable");
+            if (source.VideoRequest is not (null or "true")) return new("Unreadable");
+            if (source.VideoRequest == "true" && source.Receipt.Video is null) return new("Missing");
+            VideoReceipt? receipt = null;
+            if (source.Receipt.Video is { } saved)
+            {
+                receipt = saved.Deserialize<VideoReceipt>(CheckpointArchive.Json) ?? throw new InvalidDataException();
+                if (receipt == new VideoReceipt("SaveFailed")) return new("SaveFailed");
+                if (receipt.Bytes is not (> 0 and <= 4096) || !Hash(receipt.Sha256)) throw new InvalidDataException();
+                found = true;
+            }
             using var input = Open(PathFor("manifest.json"));
             found = true;
             if (input.Length is <= 0 or > 4096) throw new InvalidDataException();
@@ -42,22 +62,29 @@ public sealed partial class DashboardIndex
             if (!files.Add(FileIdentity.Read(input.SafeFileHandle, singleLink: true))) throw new InvalidDataException();
             var raw = new byte[(int)input.Length]; input.ReadExactly(raw);
             var manifest = JsonSerializer.Deserialize<VideoManifest>(raw, CheckpointArchive.Json) ?? throw new InvalidDataException();
-            if (manifest.SchemaVersion != 1 || manifest.RunId != source.Run.RunId) throw new InvalidDataException();
+            // Early v1 receipts sealed the gap in the manifest but did not
+            // repeat it in completion. Any explicit copy must still agree.
+            if (receipt is { TrailingGapUs: null }) receipt = receipt with { TrailingGapUs = manifest.TrailingGapUs };
+            if (manifest.SchemaVersion != 1 || manifest.RunId != source.Run.RunId ||
+                receipt is not null && receipt != VideoReceipt.For(manifest, raw) ||
+                manifest.Reason is not null && !Token(manifest.Reason)) throw new InvalidDataException();
             if (manifest.State is "NotRequested" or "Unsupported" or "CaptureFailed" or "SaveFailed")
             {
                 if (manifest.Format is not null || manifest.Timeline is not null || manifest.Actions is not null ||
-                    manifest.States is not null) throw new InvalidDataException();
-                return new(manifest.State);
+                    manifest.States is not null || manifest.DurationUs is not null || manifest.StoppedRunUs is not null ||
+                    manifest.TrailingGapUs is not null)
+                    throw new InvalidDataException();
+                return new(manifest.State) { Reason = manifest.Reason };
             }
             if (manifest.State is not ("Saved" or "Partial") || manifest.Format is not ("mp4" or "webm") ||
                 manifest.Timeline is null) throw new InvalidDataException();
             var ids = new HashSet<Guid>();
-            byte[] Read(string name, Asset asset)
+            byte[] Read(string name, VideoAsset asset)
             {
                 if (asset.ArtifactId == Guid.Empty || !ids.Add(asset.ArtifactId)) throw new InvalidDataException();
                 return ReadVerified(PathFor(name), asset.Bytes, asset.Sha256, files, limits.MaxFileBytes, token);
             }
-            var timeline = JsonSerializer.Deserialize<Timeline>(Read("timeline.json", manifest.Timeline), CheckpointArchive.Json)
+            var timeline = JsonSerializer.Deserialize<VideoTimeline>(Read("timeline.json", manifest.Timeline), CheckpointArchive.Json)
                 ?? throw new InvalidDataException();
             var expected = source.Identity!;
             var pinned = expected.BuildId.StartsWith("sha256-", StringComparison.Ordinal) ? expected.BuildId[7..] : null;
@@ -72,10 +99,20 @@ public sealed partial class DashboardIndex
                 timeline.Width * timeline.Height > 16_777_216 || timeline.TimeBaseNumerator <= 0 ||
                 timeline.TimeBaseDenominator <= 0 || timeline.Frames.Length is < 1 or > 36000) throw new InvalidDataException();
             var scenes = MatchScenes(points, timeline);
-            T[] ReadTrack<T>(string name, Asset? asset, Func<T, (string Id, long RunUs, bool Valid)> check)
+            if (receipt is not null && (manifest.DurationUs is null || manifest.StoppedRunUs is null ||
+                manifest.Format != "mp4" || timeline.HasAudio != false || manifest.Actions is null ||
+                (manifest.State == "Partial") != (manifest.Reason is not null) ||
+                timeline.Frames.Any(frame => frame.RunUs is null || manifest.State == "Saved" && frame.GapBefore)))
+                throw new InvalidDataException();
+            if (manifest.DurationUs is < 1 or > MaxTimeUs || manifest.DurationUs <= timeline.MediaUs(timeline.Frames.Length - 1) ||
+                manifest.StoppedRunUs is < 0 or > MaxTimeUs ||
+                manifest.TrailingGapUs is long gap && (manifest.State != "Partial" || gap <= 0 ||
+                    gap != manifest.StoppedRunUs - timeline.Frames[^1].RunUs) ||
+                timeline.Frames.Any(frame => frame.RunUs > manifest.StoppedRunUs)) throw new InvalidDataException();
+            T[] ReadTrack<T>(string name, VideoAsset? asset, Func<T, (string Id, long RunUs, bool Valid)> check)
             {
                 if (asset is null) return [];
-                var track = JsonSerializer.Deserialize<Track<T>>(Read(name, asset), CheckpointArchive.Json)
+                var track = JsonSerializer.Deserialize<VideoTrack<T>>(Read(name, asset), CheckpointArchive.Json)
                     ?? throw new InvalidDataException();
                 if (track.SchemaVersion != 1 || track.ArtifactId != asset.ArtifactId || track.Identity != timeline.Identity ||
                     track.Timeline != manifest.Timeline || track.Entries.Length > 8192) throw new InvalidDataException();
@@ -85,7 +122,8 @@ public sealed partial class DashboardIndex
                 {
                     if (item is null) throw new InvalidDataException();
                     var (id, runUs, valid) = check(item);
-                    if (!valid || !Token(id) || !seen.Add(id) || runUs is < 0 or > MaxTimeUs || runUs < previous)
+                    if (!valid || !Token(id) || !seen.Add(id) || runUs is < 0 or > MaxTimeUs ||
+                        runUs < previous || runUs > manifest.StoppedRunUs)
                         throw new InvalidDataException();
                     previous = runUs;
                 }
@@ -123,7 +161,10 @@ public sealed partial class DashboardIndex
             return new(manifest.State, "video/" + manifest.Format, timeline.Video.Sha256, scenes,
                 actions.Where(a => a.Kind == "action" && actionRefs.TryGetValue(a.Id, out var at) && a.RunUs <= at).ToArray(),
                 states.Where(s => stateRefs.TryGetValue(s.Id, out var at) && s.RunUs <= at).ToArray())
-                { Content = includeVideo ? bytes : null };
+            {
+                Content = includeVideo ? bytes : null, Binding = manifest, ManifestSha256 = receipt?.Sha256,
+                Timeline = timeline, AllActions = actions, AllStates = states, Reason = manifest.Reason
+            };
         }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         { return new(found ? "Missing" : "NotRecorded"); }
@@ -138,7 +179,7 @@ public sealed partial class DashboardIndex
         _ => false
     };
 
-    private static ReviewScene[] MatchScenes(ReviewedCheckpoint[] points, Timeline timeline)
+    private static ReviewScene[] MatchScenes(ReviewedCheckpoint[] points, VideoTimeline timeline)
     {
         // Only a measured frame or an interval bounded by two adjacent measured
         // frames is navigable. Never interpolate across missing samples or a gap.
@@ -149,11 +190,8 @@ public sealed partial class DashboardIndex
         for (int i = 0; i < frames.Length; i++)
         {
             var frame = frames[i] ?? throw new InvalidDataException();
-            var us = ((Int128)frame.Pts * timeline.TimeBaseNumerator * 1_000_000 +
-                timeline.TimeBaseDenominator / 2) / timeline.TimeBaseDenominator;
-            if (frame.Number != i || frame.Pts < 0 || us > MaxTimeUs || i > 0 && us <= media[i - 1])
-                throw new InvalidDataException();
-            media[i] = (long)us;
+            media[i] = timeline.MediaUs(i);
+            if (i > 0 && media[i] <= media[i - 1]) throw new InvalidDataException();
             if (frame.RunUs is not { } at) continue;
             if (at <= previous || at > MaxTimeUs) throw new InvalidDataException();
             // A reach one tick past a measured frame may already be in a gap.

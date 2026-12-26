@@ -12,6 +12,9 @@ public enum ObservationBoundary { Before, After, PrimaryDecision, AfterCleanup }
 public sealed record ObservationReference(ObservationBoundary Boundary, string ObservationId);
 /// <summary>ObservationId references the writer identity above; decision/action IDs remain actual owner data.</summary>
 public sealed record DecisionReference(string DecisionId, string ObservationId, string? ActionId, string ReasonCode);
+// An actual guarded attempt, including an uncertain send. This is not a host completion receipt.
+internal sealed record DispatchReference(long Number, string ActionExecutionId, string ActionId, string? DecisionId,
+    string? TargetId = null);
 public sealed record EffectiveSetting(string Name, string Value, string Source);
 /// <summary>Optional exact UTF-8 JSON/YAML source bytes include BOM, comments and whitespace and are never persisted.
 /// Without SourceUtf8, the original JsonElement root bytes are the JSON source identity.</summary>

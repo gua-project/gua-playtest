@@ -15,6 +15,27 @@ internal static class LocalReport
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
         { Converters = { new JsonStringEnumConverter() } };
 
+    internal static async Task<int> IntervalAsync(string directory, string[] roots, string range,
+        TextWriter output, TextWriter diagnostics, CancellationToken token)
+    {
+        var review = await DashboardIndex.ReadStoredReviewAsync(directory, roots, false, token);
+        var video = review.Video;
+        var interval = VideoInterval.Select(video, range);
+        token.ThrowIfCancellationRequested();
+        return await CommandOutput.WriteAsync(output, diagnostics, true, "CommandSucceeded", "VideoIntervalRead", 0,
+            new { review.Run.RunId, video.State, video.Reason, media = Media(video), interval });
+    }
+
+    private static object? Media(VideoReview video) => video.Timeline is not { } time ? null : new
+    {
+        video.ManifestSha256, time.Identity, time.Video, time.Width, time.Height, time.TimeBaseNumerator, time.TimeBaseDenominator,
+        time.HasAudio, video.Binding?.DurationUs, video.Binding?.StoppedRunUs, frames = time.Frames.Length,
+        firstRunUs = time.Frames[0].RunUs, lastRunUs = time.Frames[^1].RunUs,
+        trailingGapUs = video.ManifestSha256 is null ? 0 : video.Binding?.TrailingGapUs ??
+            PlayerVideoRecorder.TrailingGapUs(time.Frames[^1].RunUs, video.Binding?.StoppedRunUs),
+        gapCount = time.Frames.Count(frame => frame.GapBefore), unmappedFrames = time.Frames.Count(frame => frame.RunUs is null)
+    };
+
     internal static object Project(RunReview detail, bool dashboard)
     {
         var video = detail.Video;
@@ -36,7 +57,9 @@ internal static class LocalReport
             }),
             video = new
             {
-                video.State, video.Mime, video.Sha256, video.Scenes, video.Actions, video.States,
+                video.State, video.Mime, video.Sha256, video.Scenes, video.Actions, video.States, video.Reason,
+                media = Media(video),
+                interval = video.ManifestSha256 is null ? null : VideoInterval.Select(video, "all"),
                 url = dashboard && video.Mime is not null ? $"/video/{run.Key}/{video.Sha256}" : null
             }
         };
@@ -65,6 +88,13 @@ internal static class LocalReport
         }
         else await output.WriteLineAsync($"Run  {run.State}");
         await output.WriteLineAsync($"達成一覧  {review.CheckpointState}    映像  {review.Video.State}");
+        if (review.Video.Timeline is { } media)
+        {
+            await output.WriteLineAsync($"  {media.Width}×{media.Height}  {media.Frames.Length} フレーム  " +
+                $"PTS 単位 {media.TimeBaseNumerator}/{media.TimeBaseDenominator} 秒  " +
+                (media.HasAudio switch { true => "音声あり", false => "音声なし", null => "音声不明" }));
+            if (review.Video.Reason is { } reason) await output.WriteLineAsync($"  欠損  {reason}");
+        }
         var scenes = review.Video.Scenes?.ToDictionary(s => (s.CheckpointId, s.Occurrence));
         for (int i = 0; i < review.Checkpoints.Length; i++)
         {

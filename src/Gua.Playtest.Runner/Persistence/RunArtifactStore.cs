@@ -9,7 +9,7 @@ namespace Gua.Playtest.Runner.Artifacts;
 
 /// <summary>Single trusted execution owner, local private output root. Not a Trace writer or Planner port.
 /// Every publication is create-only: temporary bytes are flushed before an atomic same-directory rename.</summary>
-public sealed class RunArtifactStore
+public sealed partial class RunArtifactStore
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -196,24 +196,38 @@ public sealed class RunArtifactStore
                 executionState = ExecutionState.Preparing, identity, metadata.Profile, metadata.Settings, metadata.Versions, inputs,
                 metadata.StartedAt }), cancellationToken);
             if (checkpointCopy is { } copy) checkpointSource = (identity!, scenarioCopyHash!, copy);
+            if (identity is not null && metadata.Profile == "player" &&
+                metadata.Settings.Where(s => s.Name == "gameExecutableSha256").ToArray() is [var build] &&
+                Sha256(build.Value) && redactor.Redact(build.Value) == build.Value &&
+                !redactor.IsSensitiveField(build.Name) && !redactor.IsSensitiveField("value"))
+                videoIdentity = VideoIdentity.From(RunId, identity, build.Value);
             // Stored identity aids read-only history; only the explicit Replay entry point grants trial authority.
             ReplayIdentity = replayIdentity;
         });
     /// <summary>Snapshot machine authority at confirmation, before diagnostics or input/resource release.</summary>
     public PersistenceResult ConfirmPrimary(RunSnapshot snapshot, IReadOnlyList<ObservationReference> observations,
         IReadOnlyList<DecisionReference> decisions, CancellationToken cancellationToken = default)
+        => ConfirmWithDispatches(snapshot, observations, decisions, [], cancellationToken);
+
+    internal PersistenceResult ConfirmWithDispatches(RunSnapshot snapshot, IReadOnlyList<ObservationReference> observations,
+        IReadOnlyList<DecisionReference> decisions, IReadOnlyList<DispatchReference> dispatches, CancellationToken cancellationToken)
     {
         if (primary is null)
         {
             frozenCheckpoints = snapshot.Checkpoints;
             goalVerified = snapshot.GoalVerified;
         }
-        return ConfirmPrimary(snapshot.Primary, observations, decisions, snapshot.Exceptions, cancellationToken, snapshot.Events);
+        return ConfirmCore(snapshot.Primary, observations, decisions, snapshot.Exceptions, cancellationToken, snapshot.Events, dispatches);
     }
 
     public PersistenceResult ConfirmPrimary(PrimaryResult result, IReadOnlyList<ObservationReference> observations,
         IReadOnlyList<DecisionReference> decisions, IReadOnlyList<ExceptionEvidence> exceptions,
         CancellationToken cancellationToken = default, IReadOnlyList<RunEvent>? events = null)
+        => ConfirmCore(result, observations, decisions, exceptions, cancellationToken, events, []);
+
+    private PersistenceResult ConfirmCore(PrimaryResult result, IReadOnlyList<ObservationReference> observations,
+        IReadOnlyList<DecisionReference> decisions, IReadOnlyList<ExceptionEvidence> exceptions,
+        CancellationToken cancellationToken, IReadOnlyList<RunEvent>? events, IReadOnlyList<DispatchReference> dispatches)
     {
         var timingOperation = RuntimeTiming.NextOperation();
         RuntimeTiming.Mark(this, "primary.confirm.start", timingOperation);
@@ -231,7 +245,7 @@ public sealed class RunArtifactStore
                 primary = result;
                 RuntimeTiming.Mark(this, "primary.encode.start", timingOperation);
                 var encoded = Encode(new { kind = "playtestPrimaryStorage", storageVersion = 1, runId = RunId,
-                    result, observations, decisions, exceptions, events = events ?? [] });
+                    result, observations, decisions, dispatches = dispatches.Count > 0 ? dispatches : null, exceptions, events = events ?? [] });
                 RuntimeTiming.Mark(this, "primary.encode.returned", timingOperation);
                 Publish("primary.json", encoded, cancellationToken, timingOperation);
             });
@@ -278,8 +292,21 @@ public sealed class RunArtifactStore
                 if (!written.Saved) checkpoints = new(ArtifactState.SaveFailed);
             }
             var summaries = EncodeCompletion(outcome, artifacts, cleanupObservations, finishedAt, checkpoints);
+            VideoReceipt? proposedVideo = null;
+            if (pendingVideo is not null)
+            {
+                // Optional media receives only the bytes left after all required evidence.
+                // A failed video write must not trigger Attempt's mandatory-failure path.
+                var accepted = PublishVideo(pendingVideo, associated.Count,
+                    receipt => EncodeCompletion(outcome, artifacts, cleanupObservations, finishedAt, checkpoints, receipt),
+                    out proposedVideo);
+                if (accepted.HasValue) summaries = accepted.Value;
+                pendingVideo = null;
+            }
             if (usedBytes + summaries.Completion.Length + summaries.Result.Length > limits.MaxRunBytes) throw new ArtifactLimitException();
             Publish("completion.json", summaries.Completion, cancellationToken);
+            // A renamed directory alone is not an associated recording.
+            if (proposedVideo is not null) Video = proposedVideo;
             Publish("result.json", summaries.Result, cancellationToken);
             completedSuccessfully = summaries.Success;
         });
@@ -313,14 +340,14 @@ public sealed class RunArtifactStore
 
     private (byte[] Completion, byte[] Result, bool Success) EncodeCompletion(RunOutcome outcome,
         IReadOnlyList<ArtifactReceipt> artifacts, IReadOnlyList<ObservationReference> cleanupObservations, DateTimeOffset finishedAt,
-        CheckpointReceipt? checkpoints)
+        CheckpointReceipt? checkpoints, VideoReceipt? video = null)
     {
         var issues = outcome.PostProcessing.ToList();
         if (persistenceIncomplete || checkpoints?.State == ArtifactState.SaveFailed ||
             artifacts.Any(x => x.State is ArtifactState.CaptureFailed or ArtifactState.SaveFailed))
             issues.Add(new(PostProcessingReason.ArtifactFailed));
         var completion = Encode(new { kind = "playtestCompletionStorage", storageVersion = 1, runId = RunId,
-            artifacts, observations = cleanupObservations, postProcessing = issues, checkpoints, goalVerified });
+            artifacts, observations = cleanupObservations, postProcessing = issues, checkpoints, goalVerified, video });
         var document = new ResultDocument(RunId, outcome.Primary.Status, outcome.Primary.Cause.Phase.ToString(),
             outcome.Primary.Cause.Origin.ToString(), outcome.Primary.Cause.Reason.ToString(),
             new(issues.All(x => x.Reason == PostProcessingReason.Cancelled), issues.Select(x => x.Reason.ToString()).Distinct().ToArray()), finishedAt);
@@ -450,6 +477,18 @@ public sealed class RunArtifactStore
             Add(obj, "name", setting.Name, ref count, depth, structural: true);
             Add(obj, "value", redactor.Sensitive(setting.Name) || redactor.Sensitive("value") ? null : setting.Value, ref count, depth, structural: true);
             Add(obj, "source", setting.Source, ref count, depth, structural: true);
+            return obj;
+        }
+        if (value is VideoReceipt video)
+        {
+            var obj = new JsonObject();
+            Add(obj, "state", video.State, ref count, depth, structural: true, trustedValue: true);
+            if (video.Bytes is long length) Add(obj, "bytes", length, ref count, depth, structural: true);
+            if (video.Sha256 is string hash) Add(obj, "sha256", hash, ref count, depth, structural: true);
+            if (video.DurationUs is long duration) Add(obj, "durationUs", duration, ref count, depth, structural: true);
+            if (video.StoppedRunUs is long stop) Add(obj, "stoppedRunUs", stop, ref count, depth, structural: true);
+            if (video.TrailingGapUs is long gap) Add(obj, "trailingGapUs", gap, ref count, depth, structural: true);
+            if (video.Reason is string reason) Add(obj, "reason", reason, ref count, depth, structural: true);
             return obj;
         }
         if (value is ObservationReference observation)
@@ -624,7 +663,7 @@ public sealed class RunArtifactStore
         value.All(x => x is >= '0' and <= '9' or >= 'a' and <= 'f');
     private static bool FileSegment(string value) => Token(value) && value[^1] != '.';
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
-    private sealed class LimitedBuffer(int maximum) : MemoryStream
+    internal sealed class LimitedBuffer(int maximum) : MemoryStream
     {
         public override void Write(byte[] buffer, int offset, int count) { Check(count); base.Write(buffer, offset, count); }
         public override void Write(ReadOnlySpan<byte> buffer) { Check(buffer.Length); base.Write(buffer); }

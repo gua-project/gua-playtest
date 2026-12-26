@@ -162,8 +162,7 @@ internal static class PipelineCommand
 
     internal static async Task<string> BindProductAsync(List<string> run, string executable, string root, CancellationToken token, string? verifiedHash = null)
     {
-        var options = run[0] == "replay-run" ? ReplayRunCommand.Parse([.. run])
-            : ObservationRunCommand.Parse([.. run], run[0] != "observe-run", run[0] == "fixed-click-run");
+        var options = ParseRun([.. run]);
         var roots = options["--allow-root"];
         var template = StaticPathAuthority.File(options["--environment"].Single(), roots, "InvalidEnvironmentTemplate");
         var report = await StaticPathAuthority.Validator(roots).ValidateFileAsync(template, token);
@@ -190,6 +189,16 @@ internal static class PipelineCommand
         return buildId;
     }
 
+    internal static Dictionary<string, List<string>> ParseRun(string[] run)
+    {
+        var options = run[0] == "replay-run" ? ReplayRunCommand.Parse(run)
+            : ObservationRunCommand.Parse(run, run[0] != "observe-run", run[0] == "fixed-click-run");
+        // A provider may receive the Run directory. Local recording requires
+        // a direct invocation and a separate review before any QA handoff.
+        if (options.ContainsKey(PlayerVideoRecorder.Option)) throw new InvalidDataException();
+        return options;
+    }
+
     private static bool Valid(Profile profile)
     {
         if (profile.Run is not [("observe-run" or "click-run" or "replay-run" or "fixed-click-run" or "scripted-explore-run"), ..]
@@ -198,15 +207,18 @@ internal static class PipelineCommand
         // A profile may never direct the host to supply an environment variable.
         if (profile.Run[0] == "replay-run" && profile.Run.Contains("--secret-env", StringComparer.Ordinal)) return false;
         if (profile.Mode == "test-only")
+        {
+            // Keep test-only passthrough (including named devices). If the token
+            // occurs, parse it to distinguish a real option from a child argument.
+            if (profile.Run.Contains(PlayerVideoRecorder.Option, StringComparer.Ordinal)) ParseRun(profile.Run);
             return profile.Source is null && profile.BuildConfig is null && profile.Product is null && profile.Ios is null;
+        }
         if (profile.Mode is not ("build-test" or "build-deploy-test") || !Path.IsPathFullyQualified(profile.BuildConfig ?? "")
             || string.IsNullOrWhiteSpace(profile.Product) || Path.IsPathRooted(profile.Product)
             || profile.Product.Split('/', '\\').Any(part => part is "" or "." or "..")) return false;
         if (profile.Source is { } source && (source.Repository is null || source.Sha is null || source.TrustedRef is null
             || !Path.IsPathFullyQualified(source.Root ?? ""))) return false;
-        var command = profile.Run[0];
-        var options = command == "replay-run" ? ReplayRunCommand.Parse(profile.Run)
-            : ObservationRunCommand.Parse(profile.Run, singleClick: command != "observe-run", sequence: command == "fixed-click-run");
+        var options = ParseRun(profile.Run);
         if (profile.Ios is { } device)
             return OperatingSystem.IsMacOS() && profile.Mode == "build-deploy-test" && device.Device != Guid.Empty
                 && !string.IsNullOrWhiteSpace(device.Bundle) && profile.Product.EndsWith(".app", StringComparison.OrdinalIgnoreCase)

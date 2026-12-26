@@ -242,7 +242,8 @@ public sealed partial class RunTests
             {
                 var capture = owner.ArmRunningBoundary();
                 var boundary = capture.Certify(capture.RequestId, clock.Elapsed,
-                    new(TimeSpan.Zero, Unit("false"), Unit())
+                    new(TimeSpan.Zero, new(Unit("false").Leaves) { TraceObservationIds = ["initial-goal"] },
+                        new(Unit().Leaves) { TraceObservationIds = ["initial-failure"] })
                     { Checkpoints = points }, "source/completed-preparation", true);
                 Register(token); return ValueTask.FromResult(boundary);
             }, Execute, caller.Token, (snapshot, _) => { saved = snapshot; return ValueTask.FromResult(true); }).AsTask()
@@ -263,7 +264,9 @@ public sealed partial class RunTests
                 certified ? RunReason.FailureCondition : RunReason.ExecutionError, outcome.Primary.Cause.Reason);
             if (certified)
             {
-                Assert.Same(outcome.Checkpoints, saved!.Checkpoints);
+                Assert.NotNull(saved);
+                Assert.Same(outcome.Checkpoints, saved.Checkpoints);
+                Assert.Equal(invalidCheckpoint ? [] : new[] { "initial-failure" }, saved.DecisionObservationIds);
                 Assert.Equal(slowCheckpoint ? 2 : invalidCheckpoint ? 1 : 0, outcome.Checkpoints.Count);
                 Assert.All(outcome.Checkpoints, point => Assert.Equal(CheckpointStatus.NotEvaluated, point.Status));
                 Assert.Contains(outcome.Events, item => item.Reason == RunReason.FailureCondition);
@@ -441,38 +444,79 @@ public sealed partial class RunTests
     [InlineData(false, false, false)] [InlineData(true, false, false)]
     [InlineData(false, true, false)] [InlineData(true, true, false)]
     [InlineData(false, true, true)] [InlineData(true, true, true)]
-    public async Task CertifiedBoundaryValidationCannotBlockCleanup(bool deadline, bool repeatedGetter, bool knownFailure)
+    [InlineData(false, true, true, true)] [InlineData(true, true, true, true)]
+    public async Task CertifiedBoundaryValidationCannotBlockCleanup(bool deadline, bool repeatedGetter, bool knownFailure,
+        bool expireBeforeSnapshot = false)
     {
         var real = new CancellationArbitrationClock(); var condition = new LaunchReadClock();
         var run = new RunSession(Limits(), real, condition, failure: knownFailure ? Condition() : null);
+        using var timing = new ExecutorTimingCapture(run);
+        using var independent = new ControlledExecutorTime();
+        Exception? bodyFailure = null;
+        RunSnapshot? saved = null;
         using var caller = new CancellationTokenSource(); using var resume = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var returned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cleanup = new OwnedCleanup(); var releases = 0; var executed = false;
         cleanup.Register(CleanupStage.ResourceRelease, _ => { releases++; return ValueTask.FromResult(true); });
-        var executing = RunBlockingFixture(() => RunExecutor.ExecuteAsync(run, real, cleanup, (owner, _, _) =>
+        // Ownership closes before the first cleanup step. Exhaust the shared epoch here
+        // only in the expiry cases, without depending on how late the test worker wakes.
+        if (expireBeforeSnapshot)
+            cleanup.Register(CleanupStage.OwnershipRelease, _ => ValueTask.FromResult(true),
+                () => independent.AdvanceTo(independent.Elapsed + run.Limits.CleanupTimeout));
+        var executing = RunBlockingFixture(() => RunExecutor.ExecuteWithTimeAsync(run, real, cleanup, (owner, _, _) =>
         {
             var capture = owner.ArmRunningBoundary();
             var boundary = capture.Certify(capture.RequestId, TimeSpan.Zero,
-                new(TimeSpan.Zero, Unit("false"), Unit(knownFailure ? "true" : "false")), "source/boundary-validation", true);
+                new(TimeSpan.Zero, new(Unit("false").Leaves) { TraceObservationIds = ["initial-goal"] },
+                    new(Unit(knownFailure ? "true" : "false").Leaves) { TraceObservationIds = ["initial-failure"] }),
+                "source/boundary-validation", true);
             void Read()
             {
                 if (repeatedGetter) condition.OnRead = Read;
                 entered.TrySetResult(); try { resume.Wait(); } finally { returned.TrySetResult(); }
             }
             condition.OnRead = Read; return ValueTask.FromResult(boundary);
-        }, (_, _) => { executed = true; return ValueTask.FromResult(true); }, caller.Token).AsTask()).Unwrap();
+        }, (_, _) => { executed = true; return ValueTask.FromResult(true); }, caller.Token, null, independent,
+            (snapshot, _) => { saved = snapshot; return ValueTask.FromResult(true); }).AsTask()).Unwrap();
+        string Diagnostic() => $"state={run.State}; physical={independent.Elapsed}; releases={Volatile.Read(ref releases)}; timing={timing.FailureSnapshot()}";
+        RunOutcome outcome;
         try
         {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(1));
-            if (deadline) real.At(Limits().PreparationTimeout); else caller.Cancel();
-            var outcome = await executing.WaitAsync(TimeSpan.FromSeconds(1));
+            await AwaitFixturePhaseAsync(entered.Task, "boundary-validation-entered", Diagnostic);
+            Assert.Equal(TimeSpan.FromSeconds(1), run.Limits.PreparationTimeout);
+            Assert.Equal(TimeSpan.FromSeconds(1), run.Limits.CleanupTimeout);
+            if (deadline) real.At(run.Limits.PreparationTimeout); else caller.Cancel();
+            await AdvanceInterruptedExecutorAsync(independent, timing, executing);
+            outcome = await AwaitFixturePhaseAsync(executing, "executor-finalized", Diagnostic);
             Assert.Equal(knownFailure ? RunReason.FailureCondition : deadline ? RunReason.PreparationTimeout : RunReason.Cancelled, outcome.Primary.Cause.Reason);
+            Assert.Contains(outcome.Events, item => item.Reason == (deadline ? RunReason.PreparationTimeout : RunReason.Cancelled));
+            Assert.Equal(expireBeforeSnapshot, independent.Elapsed >= run.Limits.CleanupTimeout);
+            if (expireBeforeSnapshot)
+            {
+                Assert.Null(saved);
+                Assert.Contains(outcome.PostProcessing, p => p.Reason == PostProcessingReason.CleanupTimeout);
+                Assert.Contains(outcome.PostProcessing, p => p.Reason == PostProcessingReason.PrimarySnapshotFailed);
+                Assert.DoesNotContain(outcome.PostProcessing, p => p.Reason == PostProcessingReason.ResourceReleaseUnconfirmed);
+            }
+            else
+            {
+                Assert.True(outcome.PostProcessingComplete, Diagnostic());
+                Assert.NotNull(saved);
+                Assert.Same(outcome.Primary, saved.Primary);
+                Assert.Equal(knownFailure ? new[] { "initial-failure" } : [], saved.DecisionObservationIds);
+            }
             Assert.Equal(1, releases); Assert.False(executed); Assert.False(returned.Task.IsCompleted);
-            resume.Set(); await returned.Task.WaitAsync(TimeSpan.FromSeconds(1));
-            Assert.Same(outcome.Primary, run.Primary); Assert.Equal(ExecutionState.Finished, run.State);
         }
-        finally { resume.Set(); await executing.WaitAsync(TimeSpan.FromSeconds(1)); }
+        catch (Exception error) { bodyFailure = error; throw; }
+        finally
+        {
+            resume.Set();
+            await JoinFixtureWithoutMaskingAsync(() => AwaitFixturePhaseAsync(Task.WhenAll(returned.Task, executing),
+                "boundary-validation-joined", Diagnostic), bodyFailure, raceOutput.WriteLine);
+        }
+        Assert.Same(outcome.Primary, run.Primary); Assert.Equal(ExecutionState.Finished, run.State);
+        Assert.Equal(outcome.Events, run.Events);
     }
 
     [Fact]

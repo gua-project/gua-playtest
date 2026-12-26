@@ -37,6 +37,9 @@ public sealed class ConditionLeafObservation
 /// <summary>All leaves are from the same trusted capture/boundary. Omitted leaves are Unknown, never cached.</summary>
 public sealed class ConditionObservationUnit
 {
+    // Metadata only. The capture owner supplies the writer's observation IDs
+    // for the leaves of this unit. They cannot affect condition evaluation.
+    internal IReadOnlyList<string> TraceObservationIds { get; init; } = [];
     public IReadOnlyDictionary<string, ConditionLeafObservation> Leaves { get; }
     public ConditionObservationUnit(IEnumerable<KeyValuePair<string, ConditionLeafObservation>> leaves)
     {

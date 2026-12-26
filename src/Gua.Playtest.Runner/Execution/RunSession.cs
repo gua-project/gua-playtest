@@ -111,6 +111,8 @@ public sealed class RunSession
     private TimeSpan lastReal, lastCondition, lastCapture, preparationOrigin;
     private long lastRealTicks;
     private bool goalVerified;
+    private IReadOnlyList<string> goalObservations = [];
+    private IReadOnlyList<string>? failureObservations, impossibleObservations;
     private bool approvalsClosing;
     private readonly HashSet<RunReason> closingExhaustions = [];
     private bool startCaptureArmed;
@@ -449,9 +451,13 @@ public sealed class RunSession
         {
             if (State != ExecutionState.Running) return;
             var facts = new List<RunEvent>(); AddError(facts, failed); AddError(facts, passed);
-            if (IsTrue(failed)) facts.Add(new(RunReason.FailureCondition, RunPhase.Execution, RunOrigin.Condition));
+            if (IsTrue(failed))
+            {
+                failureObservations = initial.Failure?.TraceObservationIds ?? [];
+                facts.Add(new(RunReason.FailureCondition, RunPhase.Execution, RunOrigin.Condition));
+            }
             foreach (var fact in facts) QueuePending(fact);
-            if (IsTrue(passed)) goalVerified = true;
+            if (IsTrue(passed)) { goalObservations = initial.Success?.TraceObservationIds ?? []; goalVerified = true; }
             var wakes = new[] { failed?.NextEvaluationAt, passed?.NextEvaluationAt }.Where(value => value.HasValue).ToArray();
             nextConditionEvaluationAt = wakes.Length == 0 ? null : wakes.Min();
         }
@@ -513,7 +519,7 @@ public sealed class RunSession
                     var value = StartCondition(pair.Item1, boundary.InitialObservation.CapturedAt)
                         ?.EvaluateAt(pair.Item2, boundary.InitialObservation.CapturedAt);
                     AddError(retained, value);
-                    if (pair.Item3 && IsTrue(value)) retained.Add(new(RunReason.FailureCondition, RunPhase.Preparation, RunOrigin.Condition));
+                    if (pair.Item3 && IsTrue(value)) RetainInterruptedFailure(retained, pair.Item2);
                 }
             }
             catch (Exception exception)
@@ -549,8 +555,7 @@ public sealed class RunSession
                     retained.Add(new(RunReason.InvalidContract, RunPhase.Preparation, RunOrigin.Contract));
                 else if (value?.Evaluation.Error == EvaluationError.ObservationContractViolation)
                     retained.Add(new(RunReason.ObservationContractViolation, RunPhase.Preparation, RunOrigin.Contract));
-                if (pair.Item3 && IsTrue(value))
-                    retained.Add(new(RunReason.FailureCondition, RunPhase.Preparation, RunOrigin.Condition));
+                if (pair.Item3 && IsTrue(value)) RetainInterruptedFailure(retained, pair.Item2);
             }
         }
         catch (Exception exception)
@@ -566,6 +571,16 @@ public sealed class RunSession
             { RecordException(failure); retained.Add(failure.Cause with { Phase = RunPhase.Preparation }); }
         }
         return retained;
+    }
+    private void RetainInterruptedFailure(List<RunEvent> retained, ConditionObservationUnit evidence)
+    {
+        lock (arbitrationGate)
+        {
+            // The validation worker may finish after the emergency owner has
+            // already settled. Only the first certified witness is eligible.
+            if (State == ExecutionState.Preparing) failureObservations ??= evidence.TraceObservationIds;
+        }
+        retained.Add(new(RunReason.FailureCondition, RunPhase.Preparation, RunOrigin.Condition));
     }
     // The adapter can still reject the Plan or block before returning this certificate.
     // Retain only violations. Interruption must not run comparisons in the cleanup budget.
@@ -1008,7 +1023,11 @@ public sealed class RunSession
                 if (!PublishActiveEvidence(cycle, () =>
                 {
                     AddError(failed);
-                    if (IsTrue(failed)) cycle.Add(new(RunReason.FailureCondition, Phase, RunOrigin.Condition));
+                    if (IsTrue(failed))
+                    {
+                        failureObservations ??= captured.Failure?.TraceObservationIds ?? [];
+                        cycle.Add(new(RunReason.FailureCondition, Phase, RunOrigin.Condition));
+                    }
                 })) return Primary;
                 var passed = EvaluateCondition(successSession, captured.Success);
                 if (AbandonedEvaluation || State is ExecutionState.Completing or ExecutionState.Finished) return Primary;
@@ -1018,9 +1037,18 @@ public sealed class RunSession
                     var wakes = new[] { failed?.NextEvaluationAt, passed?.NextEvaluationAt }.Where(x => x.HasValue).ToArray();
                     nextConditionEvaluationAt = wakes.Length == 0 ? null : wakes.Min();
                     AddError(passed);
-                    if (IsTrue(passed)) goalVerified = true;
+                    // Keep the first witness while waiting for an in-flight action.
+                    // A later observation or a timer-only cycle is not that witness.
+                    if (IsTrue(passed) && !goalVerified)
+                    {
+                        goalObservations = captured.Success?.TraceObservationIds ?? [];
+                        goalVerified = true;
+                    }
                     if (passed?.Completion == ConditionCompletion.Expired && !goalVerified)
+                    {
+                        impossibleObservations ??= captured.Success?.TraceObservationIds ?? [];
                         cycle.Add(new(RunReason.GoalImpossible, Phase, RunOrigin.Condition));
+                    }
                     if (currentEvaluation.Value is { } frame) frame.Evidence = cycle.ToArray();
                 }
                 EvaluateCheckpoints(captured.Checkpoints, captured.At, now, initial: false);
@@ -1311,7 +1339,16 @@ public sealed class RunSession
     {
         Require(ExecutionState.Completing);
         return new(Primary!, Array.AsReadOnly(events.ToArray()), Array.AsReadOnly(exceptions.ToArray()))
-            { Checkpoints = frozenCheckpoints, GoalVerified = success is null ? null : frozenGoalVerified };
+            {
+                Checkpoints = frozenCheckpoints, GoalVerified = success is null ? null : frozenGoalVerified,
+                DecisionObservationIds = Primary!.Cause.Reason switch
+                {
+                    RunReason.GoalSatisfied => goalObservations,
+                    RunReason.FailureCondition => failureObservations ?? [],
+                    RunReason.GoalImpossible => impossibleObservations ?? [],
+                    _ => []
+                }
+            };
     }
     private RunPhase Phase => State is ExecutionState.Created or ExecutionState.Preparing ? RunPhase.Preparation : RunPhase.Execution;
     private void Require(ExecutionState expected) { if (State != expected) throw new InvalidOperationException("RunStateInvalid"); }

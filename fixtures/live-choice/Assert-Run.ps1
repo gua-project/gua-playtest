@@ -42,6 +42,18 @@ if ($facts[0].kind -cne 'start' -or $facts[0].first -isnot [long] -or $facts[0].
     @($d.live.turns.decisionRequestId | Sort-Object -Unique).Count -ne 3) {
     throw 'Missing, repeated or manually triggered actions.'
 }
+if ($d.PSObject.Properties['video'] -and $d.video.state -in 'Saved','Partial') {
+    # The runtime may batch two requests for one frame. Match the actual
+    # published frame number, not a request ID or the engine's tick.
+    $frames = @($d.live.turns.frameSequence)
+    if (@($frames | Sort-Object -Unique).Count -ne 3 -or $views[0].frameSequence -in $frames) {
+        throw 'Ambiguous decision frame.'
+    }
+    $views = @($views[0]) + @($views | Where-Object { $_.frameSequence -in $frames })
+    for ($i=0; $i -lt $frames.Count; $i++) {
+        if ($views[$i+1].frameSequence -ne $frames[$i]) { throw 'Missing or reordered decision screenshot.' }
+    }
+}
 & "$PSScriptRoot/Assert-Frames.ps1" -Views $views
 $first = @('left','right')[$facts[0].first]
 $cursor = 0

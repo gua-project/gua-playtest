@@ -14,9 +14,10 @@ public sealed partial class DashboardIndex
 {
     // The list, Cloud summary and Plan reader never materialize this private evidence.
     private sealed record ReviewSource(string Directory, DashboardRun Run, RunIdentity? Identity, string? CopyHash,
-        CheckpointLabel[]? Labels, ReviewReceipt Receipt, string? BuildSha256);
+        CheckpointLabel[]? Labels, ReviewReceipt Receipt, string? BuildSha256, string? VideoRequest);
     private readonly record struct ReviewReceipt(JsonElement? Checkpoints, bool? GoalVerified, bool GoalUnreadable)
     {
+        internal JsonElement? Video { get; init; }
         internal static ReviewReceipt Read(JsonElement completion, ResultDocument? result, bool goalWithoutSuccessCondition)
         {
             JsonElement? points = completion.TryGetProperty("checkpoints", out var saved) ? saved.Clone() : null;

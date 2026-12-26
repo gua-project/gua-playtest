@@ -196,9 +196,12 @@ public sealed class SingleUiCursorLossTests
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
-    public async Task A_new_epoch_cannot_supply_a_goal_for_the_prepared_run(bool click, bool scoped)
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    public async Task A_new_epoch_cannot_supply_a_goal_for_the_prepared_run(bool click, bool scoped, bool longRun = false)
     {
         using var host = new GuaRuntime();
+        if (longRun) host.SetObservationProfile(GuaObservationProfile.Player);
         void Publish(bool ready)
         {
             host.BeginFrame("title");
@@ -209,20 +212,42 @@ public sealed class SingleUiCursorLossTests
         using var port = new TcpListener(IPAddress.Loopback, 0);
         port.Start(); int number = ((IPEndPoint)port.LocalEndpoint).Port; port.Stop();
         Assert.True(host.StartInspectorBridge(number));
-        var clock = new MonotonicClock();
+        IClock clock = longRun ? new FakeClock() : new MonotonicClock();
         var condition = PreparedCondition.Create(JsonNode.Parse("""
             {"kind":"assertion","read":{"target":{"source":"ui","selector":{"id":{"value":"start"}}},
               "region":"standard","field":"state.checked","valueType":{"type":"bool"}},
              "quantifier":"one","operator":"equals","expected":{"type":"bool","value":true}}
             """)!.AsObject(), new(100, 1024));
         int snapshots = 0;
-        var connection = new GuaObservationConnection(new(host.InspectorBridgeUrl), "fixture-build", "Debug", clock,
-            condition, null, 100, 65536, TimeSpan.FromSeconds(2), () => { }, (_, _) => snapshots++, click, null, scoped);
+        var connection = new GuaObservationConnection(new(host.InspectorBridgeUrl), "fixture-build", longRun ? "Player" : "Debug", clock,
+            condition, null, 100, 65536, TimeSpan.FromSeconds(2), () => { }, (_, _) => snapshots++, click, null, scoped)
+            { LocalPlayer = longRun };
+        BridgeObservations Channel() => (BridgeObservations)typeof(GuaObservationConnection)
+            .GetField("currentObservations", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(connection)!;
         try
         {
             var initial = await connection.SynchronizeAsync("first", default);
             Assert.Equal(TruthValue.False, condition.Start(clock, TimeSpan.Zero)
                 .EvaluateAt(initial.Observation.Success, initial.Observation.CapturedAt).Evaluation.Truth);
+            if (longRun)
+            {
+                var original = Channel();
+                await clock.DelayAsync(TimeSpan.FromSeconds(19), default);
+                await connection.CaptureAsync(default);
+                Assert.Same(original, Channel());
+                await clock.DelayAsync(TimeSpan.FromSeconds(1), default);
+                await connection.CaptureAsync(default);
+                if (click) Assert.Same(original, Channel());
+                else
+                {
+                    Assert.NotSame(original, Channel());
+                    Assert.Throws<ObjectDisposedException>(() => original.Identify());
+                }
+                await clock.DelayAsync(TimeSpan.FromSeconds(20), default);
+            }
+            var retained = connection.LastIdentity!;
+            Assert.True(initial.CapturedIdentity.Capabilities.SetEquals(retained.Capabilities));
+            Assert.Equal(initial.CapturedIdentity with { Capabilities = retained.Capabilities }, retained);
             using var control = new GuaWebSocketContext(host.InspectorBridgeUrl);
             control.Reset();
             Publish(true);
@@ -230,8 +255,8 @@ public sealed class SingleUiCursorLossTests
             var error = await Assert.ThrowsAsync<Gua.Playtest.Runner.Execution.RunFailureException>(
                 () => connection.CaptureAsync(default).AsTask());
             Assert.Equal(Gua.Playtest.Runner.Execution.RunOrigin.Host, error.Cause.Origin);
-            Assert.Equal(initial.CapturedIdentity, connection.LastIdentity);
-            Assert.Equal(1, snapshots);
+            Assert.Same(retained, connection.LastIdentity);
+            Assert.Equal(longRun ? 3 : 1, snapshots);
         }
         finally { Assert.True(await connection.ReleaseAsync(default)); }
     }

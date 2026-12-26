@@ -18,6 +18,77 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed partial class GuaRunArtifactsTests
 {
+    private sealed class GoalBeforeReceipt(ActionClock clock, ManualResetEventSlim observed) : IRunObservationFeed
+    {
+        internal GuardedUiReceipt? Latest;
+        public ValueTask<RunObservation> CaptureAsync(CancellationToken token)
+            => ValueTask.FromResult(new RunObservation(clock.Elapsed, RunTests.Unit(Latest is null ? "false" : "true"), new([])));
+        public ValueTask WaitForChangeAsync(CancellationToken token)
+        {
+            if (Latest?.Stage == "Enqueued") observed.Set();
+            return clock.WaitForChangeAsync(token);
+        }
+    }
+
+    // CI observed the Goal while a private completion was still enqueued.
+    // Keep the exact original result boundary independent of host scheduling.
+    [Theory]
+    [InlineData(999, RunReason.GoalSatisfied)]
+    [InlineData(1000, RunReason.ActionUnconfirmed)]
+    public async Task Private_click_needs_a_timely_completion_even_after_goal(int resultAt, RunReason expected)
+    {
+        using var host = new GuaRuntime();
+        var wait = TimeSpan.FromSeconds(5);
+        using var source = new BridgeObservations(Serve(host), GuaObservationProfile.Debug, wait, 100, 65536);
+        await using var capture = new GuaRunArtifacts(Store(), Metadata, Limits, Options(), Redactor);
+        using var click = source.CreateGuardedUiClick(capture.Dispatch.Click);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var recording = new GuardedClickRecording(click, "load", t => !t.Contains("private-completion-marker", StringComparison.Ordinal),
+            document => document.Clone(), 65536, 1000, 65536, deadline.Token);
+        var clock = new ActionClock { Frozen = true };
+        var run = new RunSession(new(TimeSpan.FromSeconds(2), wait, wait, wait, wait,
+            TimeSpan.FromMilliseconds(1000), 2, 2, 1, 100), clock, clock, RunTests.Condition());
+        run.BeginPreparation();
+        run.BeginRunning();
+        using var observed = new ManualResetEventSlim();
+        var feed = new GoalBeforeReceipt(clock, observed);
+        ulong? requestId = null;
+        await GuardedActionDriver.ExecuteAsync(run, clock, feed, capture.Dispatch.Click, before =>
+        {
+            var sent = recording.Start(before, wait, deadline.Token);
+            Assert.True(host.TryConsumeAction(GuaActionType.Click, "load", out var request));
+            requestId = request.RequestId;
+            host.EmitActionResult(request with { Sensitive = true, Value = "private-completion-marker" }, true);
+            return sent;
+        }, () =>
+        {
+            observed.Wait(deadline.Token);
+            var reply = click.Poll();
+            clock.Reach(TimeSpan.FromMilliseconds(resultAt));
+            return reply;
+        }, receipt =>
+        {
+            capture.RetainClick(receipt, ref feed.Latest);
+            recording.ObserveReceipt(receipt);
+        }, () => { }, deadline.Token, waitForGoal: true);
+        var snapshot = run.CapturePrimary();
+        capture.CloseActionWaits(snapshot, ref feed.Latest);
+        Assert.True(await recording.ReleaseAsync(deadline.Token));
+        Assert.True(observed.IsSet);
+        Assert.True(run.GoalVerified);
+        Assert.Equal(expected, snapshot.Primary.Cause.Reason);
+        Assert.Equal(resultAt == 1000, snapshot.Events.Any(e => e.Reason == RunReason.WaitExpired));
+        Assert.Equal(1, run.Budget.Snapshot.Actions);
+        Assert.NotNull(requestId);
+        Assert.Equal(requestId, feed.Latest!.RequestId);
+        Assert.True(feed.Latest.Succeeded);
+        Assert.Equal("HostCompleted", feed.Latest.Stage);
+        Assert.Equal(resultAt == 1000 ? "TimedOut" : "Succeeded", feed.Latest.Status);
+        Assert.True(recording.Freeze().CaptureFailed);
+        Assert.Null(recording.Freeze().Recording);
+        Assert.False(host.TryConsumeAction(GuaActionType.Click, "load", out _));
+    }
+
     // Hold the result until the monitor is watching the enqueued request.
     // Only a confirmed response can arm the final observation opportunity.
     private sealed class InputWindow(ActionClock clock, int goalAt, ManualResetEventSlim polling) : IRunObservationFeed

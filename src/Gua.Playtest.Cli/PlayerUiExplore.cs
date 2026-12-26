@@ -38,6 +38,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
     private readonly JsonObject[] reads;
     private readonly Dictionary<string, JsonObject> clicks;
     internal LivePlannerAdapter? Live { get; }
+    internal Action<string, TimeSpan, JsonObject>? PublicObserver { get; init; }
     private GuardedUiClick? click;
     private volatile bool settling;
     private ProjectedPlannerState? latest;
@@ -171,6 +172,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         var observation = ProjectPublic(id, snapshot, reads);
         verify();
         recordPublic(id, snapshot);
+        PublicObserver?.Invoke(id, capturedAt, observation);
         return new(new(id, observation, definitions, reads.Select(x => (JsonObject)x.DeepClone()).ToArray(), program?.Waits ?? []), capturedAt);
     }
 

@@ -169,7 +169,8 @@ internal sealed partial class PlayerUiExplore
         var raw = action["kind"]!.GetValue<string>() == "raw";
         var target = (raw ? action["input"]!["target"] : action["actionId"])!.GetValue<string>();
         var id = Guid.NewGuid().ToString("N");
-        var dispatch = judgement().Dispatch.Input;
+        var progress = judgement().Dispatch;
+        var dispatch = progress.Input;
         void Receive(GuardedInputReceipt receipt)
         {
             recordInput!(receipt.AwaitConfirmation());
@@ -191,6 +192,7 @@ internal sealed partial class PlayerUiExplore
                     var source = latest!.Observation["sources"]![0]!;
                     if (source["sourceId"]!.GetValue<string>() != pressing.SourceId || source["sessionEpoch"]!.GetValue<ulong>() != pressing.SessionEpoch)
                         throw new InvalidOperationException("ExplorePublicIdentityMismatch");
+                    progress.InputDecisionId = DecisionReference!.DecisionRequestId;
                     var result = pressing.SendProjected(id, raw ? GameInputVerb.PhysicalKey : GameInputVerb.Press, target,
                         JsonSerializer.SerializeToElement(latest.ActionDefinitions), () => { verify(); before(); }, token, dispatch);
                     Receive(result);

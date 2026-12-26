@@ -210,9 +210,19 @@ public sealed class ScriptedExploreRuntimeTests
             var approvals = trace.Events.Where(e => e.Type == "planner.reference").ToArray();
             Assert.Equal(expectedClicks, decisions.GetArrayLength());
             Assert.Equal(expectedClicks, approvals.Length);
+            var observations = primary.RootElement.GetProperty("observations").EnumerateArray().ToArray();
+            var witnesses = observations.Where(o => o.GetProperty("boundary").GetString() == "PrimaryDecision").ToArray();
+            Assert.Equal(result.RootElement.GetProperty("code").GetString() == "GoalSatisfied", witnesses.Length > 0);
+            Assert.DoesNotContain(observations, o => o.GetProperty("boundary").GetString() == "AfterCleanup");
+            Assert.Equal(expectedClicks > 0, primary.RootElement.TryGetProperty("dispatches", out var attempts));
             if (expectedClicks == 1)
             {
                 var proposal = details.GetProperty("plannerDecision");
+                var attempt = Assert.Single(attempts.EnumerateArray());
+                Assert.Equal(1, attempt.GetProperty("number").GetInt32());
+                Assert.Equal(details.GetProperty("click").GetProperty("actionExecutionId").GetString(), attempt.GetProperty("actionExecutionId").GetString());
+                Assert.Equal(decisions[0].GetProperty("decisionId").GetString(), attempt.GetProperty("decisionId").GetString());
+                Assert.DoesNotContain(witnesses, w => w.GetProperty("observationId").GetString() == decisions[0].GetProperty("observationId").GetString());
                 Assert.Equal(proposal.GetProperty("decisionRequestId").GetString(), approvals[0].Data.GetProperty("decisionId").GetString());
                 Assert.Equal(decisions[0].GetProperty("observationId").GetString(), approvals[0].Data.GetProperty("observationId").GetString());
             }

@@ -95,11 +95,17 @@ claimed. This lane uses no model, authentication reference, or model budget.
 
 The Windows `ui-click-host-private-event` integration test uses a five-second
 request timeout for the SDK, including the initial synchronized snapshot. Its
-Preparing limit remains five seconds and Running remains capped at two seconds.
+Preparing limit remains five seconds. The private receipt gets the two-second
+Running window, still bounded by the original Running deadline.
 It requires a completed synchronization, one correlated successful click,
 GoalSatisfied, CaptureFailed with no saved Recording, and exit 11. The private
 completion marker must stay out of the command output and saved artifacts.
 The delayed and late Goal cases retain their one-second request timeout.
+`Private_click_needs_a_timely_completion_even_after_goal` uses a real guarded
+click and private host reply with a controlled Runner clock. After observing
+the Goal, confirmation at 999 ms succeeds. At the original 1000 ms result
+deadline it is too late and ActionUnconfirmed wins. Both cases require one
+dispatch, a matching request ID, CaptureFailed and no saved Recording.
 
 Preparing checks actual WebSocket readiness before handing a connection to
 HostPreparation. A read-only connect/handshake cancellation not caused by the

@@ -18,12 +18,21 @@ public partial class Choice : Node
     private int correct;
     private StreamWriter? facts;
     private bool dispatched;
+    private bool longEnding;
+    private bool interruptVideo;
+    private bool captureDisabled;
+    private ulong? finaleStart;
+    private readonly ColorRect progress = new() { Position = new(48, 400), Color = new(1, .82f, .38f) };
     private int Star => correct < 2 ? first : 1 - first;
 
     public override void _Ready()
     {
         string Env(string name) => System.Environment.GetEnvironmentVariable(name) ?? throw new InvalidOperationException(name);
-        first = OS.GetCmdlineUserArgs() switch
+        var arguments = OS.GetCmdlineUserArgs();
+        interruptVideo = arguments is [.., "interrupt-video"];
+        if (interruptVideo) arguments = arguments[..^1];
+        longEnding = arguments is [.., "long-ending"];
+        first = (longEnding ? arguments[..^1] : arguments) switch
         {
             ["first-left"] => 0,
             ["first-right"] => 1,
@@ -34,6 +43,7 @@ public partial class Choice : Node
             FileMode.CreateNew, System.IO.FileAccess.Write, FileShare.Read)) { AutoFlush = true };
         title.AddThemeFontSizeOverride("font_size", 38);
         AddChild(title);
+        if (longEnding) AddChild(progress);
         for (int i = 0; i < buttons.Length; ++i)
         {
             var button = buttons[i];
@@ -46,6 +56,11 @@ public partial class Choice : Node
             {
                 if (!dispatched) Log(new { kind = "manual", side });
                 if (correct < 3 && Star == side) ++correct;
+                if (correct == 3 && longEnding && finaleStart is null)
+                {
+                    finaleStart = Time.GetTicksMsec();
+                    Log(new { kind = "finale-start", at = finaleStart });
+                }
                 UpdateBoard();
             };
             AddChild(button);
@@ -80,12 +95,26 @@ public partial class Choice : Node
         for (int i = 0; i < buttons.Length; ++i)
             host.RegisterNode(new(ids[i], "button", buttons[i].Text, new(48 + 368 * i, 158, 336, 205), Enabled: !buttons[i].Disabled));
         // The host-only counter is an authorized judgement read, never a Planner read.
-        host.RegisterNode(new("score", "text", "Count", new(0, 0, 1, 1), Text: correct.ToString(CultureInfo.InvariantCulture)));
+        host.RegisterNode(new("score", "text", "Count", new(0, 0, 1, 1),
+            Text: finaleStart.HasValue ? "celebrating" : correct.ToString(CultureInfo.InvariantCulture)));
         host.EndFrame();
     }
 
     public override void _Process(double delta)
     {
+        if (finaleStart is { } start)
+        {
+            var now = Time.GetTicksMsec();
+            var ratio = Math.Min(1, (now - start) / 22000f);
+            progress.Size = new(704 * ratio, 12);
+            title.Text = $"Star parade   {ratio:P0}";
+            if (ratio >= 1)
+            {
+                finaleStart = null;
+                UpdateBoard();
+                Log(new { kind = "finale-end", at = now });
+            }
+        }
         for (int i = 0; i < buttons.Length; ++i)
         {
             if (!host.TryConsumeAction(GuaActionType.Click, ids[i], out var click)) continue;
@@ -100,6 +129,11 @@ public partial class Choice : Node
         Publish();
         if (host.TryConsumeScreenshotRequest(out var request))
         {
+            if (captureDisabled)
+            {
+                host.TryCompleteScreenshot(request, GuaScreenshotAvailability.RenderingDisabled);
+                return;
+            }
             // Wait until the current board is drawn, including after a click.
             RenderingServer.FramePostDraw += Capture;
             void Capture()
@@ -110,8 +144,18 @@ public partial class Choice : Node
                 var pixels = image.SavePngToBuffer();
                 host.TryCompleteScreenshot(request, GuaScreenshotAvailability.Available,
                     "data:image/png;base64," + Convert.ToBase64String(pixels), image.GetWidth(), image.GetHeight());
-                Log(new { kind = "frame", correct, tick = Engine.GetProcessFrames(),
+                using var tree = JsonDocument.Parse(host.GetPlayerUiTreeJson());
+                var frameSequence = tree.RootElement.GetProperty("frameSequence").GetUInt64();
+                Log(new { kind = "frame", frameSequence, correct, tick = Engine.GetProcessFrames(),
                     sha256 = Convert.ToHexString(SHA256.HashData(pixels)) });
+                if (interruptVideo && correct > 0)
+                {
+                    // Lose access to the Player viewport only. Input, ordinary
+                    // observations and Checkpoints must remain operational.
+                    interruptVideo = false;
+                    captureDisabled = true;
+                    Log(new { kind = "capture-disabled", correct });
+                }
             }
         }
     }

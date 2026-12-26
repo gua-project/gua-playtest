@@ -880,11 +880,42 @@ public sealed class CliEntryTests
         Assert.Equal("NoisyChildIsolated", document.RootElement.GetProperty("code").GetString());
     }
 
-    private static async Task<(int Exit, string Output, string Error)> Probe(params string[] args)
+    [Fact]
+    public async Task Video_tool_timeout_interrupts_a_silent_pipe_and_releases_the_owned_process()
+    {
+        var root = PrivateRoot();
+        var pid = Path.Combine(root.FullName, "process-id");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var (dotnet, dll) = ProbePaths();
+        var operation = FfmpegVideoEncoder.ExecuteAsync(dotnet, root.FullName, 0, timeout.Token, dll, "build-child", pid);
+        try
+        {
+            while (!File.Exists(pid) && !operation.IsCompleted) await Task.Delay(10, timeout.Token);
+            if (operation.IsCompleted) await operation;
+            using var child = Process.GetProcessById(int.Parse(File.ReadAllText(pid)));
+            Assert.False(child.HasExited);
+            timeout.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation.WaitAsync(TimeSpan.FromSeconds(8)));
+            Assert.True(child.HasExited);
+        }
+        finally
+        {
+            timeout.Cancel();
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static (string Dotnet, string Dll) ProbePaths()
     {
         var dotnet = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"));
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
         var dll = Path.Combine(Repository, "tests", "Gua.Playtest.ProcessProbe", "bin", configuration, "net10.0", "Gua.Playtest.ProcessProbe.dll");
+        return (dotnet, dll);
+    }
+
+    private static async Task<(int Exit, string Output, string Error)> Probe(params string[] args)
+    {
+        var (dotnet, dll) = ProbePaths();
         var start = new ProcessStartInfo(dotnet) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Repository };
         start.ArgumentList.Add(dll); foreach (var argument in args) start.ArgumentList.Add(argument);
         using var process = Process.Start(start)!;

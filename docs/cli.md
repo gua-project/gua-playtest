@@ -73,6 +73,12 @@ replay --allow-root <existing-directory> --plan <file> --environment <file>
 録画がある場合は映像を埋め込みます。共通 Trace Viewer は別に開きます。
 `--trace` と `--run` は併用できません。保存済みの判定は読み取りの成功・失敗で変わりません。
 
+### プレイ映像を残す
+
+Windows で直接起動する Player の実行引数に `--record-video C:\tools\ffmpeg\bin\ffmpeg.exe --allow-root C:\tools\ffmpeg\bin` を加えます。同じディレクトリの ffprobe も使用します。実行中の画面共有、操作 Recording、ローカル動画、QA 共有の指定は独立です。
+
+保存後に `report --run <Run のディレクトリ> --allow-root <親> --json --video-frames 0..2` で先頭 3 フレームの PTS、Run 時刻、操作・イベント・公開状態と時差を確認できます。全編は `--video-frames all` です。録画がない場合も通常の `report --run` で結果を読めます。録画の制約、単体 HTML、動画と基本文書の確認・承認手順は [自動録画](run-video.md) を参照してください。
+
 ### QA 用の項目を選ぶ
 
 通常出力や HTML は非公開のローカル資料です。共有の対象と秘密値を確認した上で、同じ Run の ID と共有する各チェックポイントの ID を指定します。
@@ -361,6 +367,8 @@ Scenario・Plan・入力権限の制限、Run 結果と Trace の保存規則は
 ## プレイテストパイプライン
 
 `gua-playtest pipeline --config <絶対パス> --json` は、承認済みのローカル JSON から1回の実行を開始する。Cloud 登録や資格情報は不要。Windows のヘッドレス Runner では同じ引数配列を profiles.json のプロファイル ID に登録する。Cloud が選ぶのは ID だけで、ビルドコマンド・接続先・成果物の場所は手元で決める。
+
+パイプラインの `run` では `--record-video` を指定できない。ローカルで収録するときは [録画対応の実行コマンド](run-video.md) を直接使う。
 
 | mode | 起動までの工程 |
 | --- | --- |

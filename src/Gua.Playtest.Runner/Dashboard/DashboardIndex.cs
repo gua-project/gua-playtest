@@ -120,9 +120,9 @@ public sealed partial class DashboardIndex
                     token.ThrowIfCancellationRequested();
                     examined++;
                     var directory = entries.Current;
-                    // Gua may keep an unfinished native Trace next to its Run. Count
-                    // the entry, but never open the private staging tree as a Run.
-                    if (IsGuaStaging(Path.GetFileName(directory))) continue;
+                    // Trace and video can leave private staging trees next to a Run.
+                    // Charge the entry without opening the temporary directory.
+                    if (IsStaging(Path.GetFileName(directory))) continue;
                     if ((File.GetAttributes(directory) & FileAttributes.Directory) == 0) continue;
                     if (runs.Count == limits.MaxRuns || remaining <= 0) { truncated = true; break; }
                     runs.Add(await ReadRunAsync(directory, RunKey(directory), token));
@@ -137,11 +137,11 @@ public sealed partial class DashboardIndex
         return new("Ready", scenarios, runs, warnings, truncated || remaining < 0);
     }
 
-    private static bool IsGuaStaging(string name)
+    private static bool IsStaging(string name)
     {
-        const string prefix = ".gua-pending-";
-        return name.Length == prefix.Length + 32 && name.StartsWith(prefix, StringComparison.Ordinal) &&
+        bool Matches(string prefix) => name.Length == prefix.Length + 32 && name.StartsWith(prefix, StringComparison.Ordinal) &&
             Guid.TryParseExact(name.AsSpan(prefix.Length), "N", out _);
+        return Matches(".gua-pending-") || Matches(RunArtifactStore.VideoEncodingPrefix);
     }
 
     public static IReadOnlyList<DashboardSelection> Select(DashboardSnapshot snapshot, string buildId, string environmentSha256)
@@ -200,6 +200,7 @@ public sealed partial class DashboardIndex
         CheckpointLabel[]? labels = null;
         string? scenarioCopyHash = null;
         string? buildSha256 = null;
+        string? videoRequest = null;
         var metadataState = "Ready";
         try
         {
@@ -233,6 +234,8 @@ public sealed partial class DashboardIndex
                         buildSha256 = buildSettingSeen ? string.Empty : value.GetString();
                         buildSettingSeen = true;
                     }
+                    if (Text(setting, "name") == "recordVideo")
+                        videoRequest = videoRequest is null ? value.GetString() ?? "" : "";
                 }
                 // Sensitive setting/version values are explicitly null in legitimate sanitized storage.
                 foreach (var version in versions.EnumerateObject())
@@ -337,7 +340,7 @@ public sealed partial class DashboardIndex
         var entry = new DashboardRun(key, displayedRunId, identity?.ScenarioId ?? scenarioId, identity?.DefinitionVersion, identity?.ScenarioSha256,
             identity?.BuildId, identity?.EnvironmentSha256, started, state, result, details)
             { Review = identity is null ? null : review };
-        if (includeDetails) reviews.Add(key, new(directory, entry, identity, scenarioCopyHash, labels, reviewReceipt, buildSha256));
+        if (includeDetails) reviews.Add(key, new(directory, entry, identity, scenarioCopyHash, labels, reviewReceipt, buildSha256, videoRequest));
         return entry;
     }
 
@@ -424,7 +427,10 @@ public sealed partial class DashboardIndex
                     details.Add(new(receipt.Kind.ToString(), e is FileNotFoundException or DirectoryNotFoundException ? "Missing" : "Unreadable"));
                 }
             }
-            reviewReceipt = ReviewReceipt.Read(completion, result, goalWithoutSuccessCondition);
+            reviewReceipt = ReviewReceipt.Read(completion, result, goalWithoutSuccessCondition) with
+            {
+                Video = completion.TryGetProperty("video", out var video) ? video.Clone() : null
+            };
             return details;
         }
         catch (Exception e) when (ReadFailure(e))

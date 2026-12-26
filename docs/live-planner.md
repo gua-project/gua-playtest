@@ -99,7 +99,7 @@ if ($runExit -eq 0) { ./fixtures/live-choice/Assert-Run.ps1 -OutputDirectory $ou
 
 試行 4〜8、10〜13 ではそれぞれ 3 回の明示要求、3 組の承認とホスト完了、3 回の結果送信を確認しました。判断用の最初の 2 枚の PNG の SHA-256 は一致し、3 枚目では変化しました。試行 1 は画像ハッシュ記録の追加前です。`details.live.turns` の `decisionRequestId` と `basedOnObservationId` で、Trace の `runner.explore-ui-click` にある `decisionReference` と対応付けられます。`runMilliseconds` は Running 起点で、turn では判断開始、クリック記録では Runner が応答を取り込んだ時刻です。ゲームの `tick`、Gua の `frameSequence`、動画の PTS は別の値です。
 
-`--share-video` はローカル録画・Cloud 共有を有効にしません。この経路で保存するのは操作の Trace です。再生用の Gua Recording は生成しません。検証したベースには [#99 の動画収録](https://github.com/gua-project/gua-playtest/issues/99) がなく、録画有効時の動画と履歴の照合は未検証です。
+`--share-video` はローカル録画・Cloud 共有を有効にしません。Live の操作は Trace に記録し、再生用の Gua Recording は生成しません。映像も残す場合は [自動録画](run-video.md) を別途指定します。上記の試行に録画はありません。録画を有効にした成功、キャンセル、別ビルドの [試験記録](run-evidence.md) を分けて掲載しています。
 
 リアルタイムアクションは実験対象です。[配送ロボットの実験](https://zenn.dev/test_myname/articles/live-1-2-sample) にある荷物を持っているかの見落としは状態の認識、ジャンプや停止のずれは入力のタイミングとして分けて調べる必要があります。操作の遅れだけでホスト側の取りこぼしとは断定できません。ここで確認したのは静止できる選択式の画面です。毎フレームの判断、キーの長押し、精密なタイミングを要する操作、一般のゲームでの成功率は保証しません。
 

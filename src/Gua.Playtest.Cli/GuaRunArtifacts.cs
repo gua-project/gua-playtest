@@ -22,6 +22,7 @@ internal sealed class RunDispatchProgress
     internal GuardedDispatchProgress<GuardedUiReceipt> Click { get; } = new();
     internal PlayerUiExplore.ProposalReference? ClickProposal { get; set; }
     internal GuardedDispatchProgress<GuardedInputReceipt> Input { get; } = new();
+    internal string? InputDecisionId { get; set; }
 }
 
 internal sealed record ReplayTraceSource(string PlanSha256, string RecordingSha256)
@@ -50,6 +51,9 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
     private readonly int maxReferences;
     private readonly List<ObservationReference> observations = [];
     private readonly List<DecisionReference> decisions = [];
+    private readonly List<DispatchReference> dispatches = [];
+    private readonly PersistenceRedactor redactor;
+    internal DispatchReference[] Dispatches { get { lock (gate) return dispatches.ToArray(); } }
     private readonly Dictionary<string, string> observationIds = new(StringComparer.Ordinal);
     private readonly GuaRunArtifactWriter writer;
     private PrimaryResult? primary;
@@ -57,6 +61,34 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
     public PersistenceResult PreparationPersistence { get; }
     public string RunId => store.RunId;
     public GuaRunTrace Trace => writer.Trace;
+    internal static Dictionary<string, string> UsedVersions() => new()
+    {
+        ["Gua.Playtest.Cli"] = CliApplication.Version,
+        ["Gua.Testing"] = PackageCompatibility.PackageVersion,
+        ["Gua.Testing.Recording"] = PackageCompatibility.PackageVersion,
+        ["dotnet"] = Environment.Version.ToString()
+    };
+
+    internal static EffectiveSetting[] Settings(string driver, EffectiveSetting build, string runtimeHash,
+        ResourceLimits limits, EnvironmentDocument environment, bool live = false, bool recordVideo = false)
+    {
+        // effective-runtime already carries every effective limit, including
+        // those taken verbatim from Environment. Record the exceptions to that
+        // provenance here without charging every duplicate against MaxItems.
+        return [
+            new("driver", driver, "explicit-command"), new("clock", "real", "explicit-command"), build,
+            new("effectiveEnvironmentSha256", runtimeHash, "explicit-runtime-configuration"),
+            new("profile", environment.Profile, "environment"),
+            new("traceCaptureMode", environment.Trace.CaptureMode, "environment"),
+            new("traceSavePolicy", environment.Trace.SavePolicy, "environment"),
+            new("limits", "effective-runtime.limits", "environment"),
+            new("maxDurationMilliseconds", FormattableString.Invariant($"{limits.MaxDurationMilliseconds}"), "scenario-environment-minimum"),
+            new("maxActions", FormattableString.Invariant($"{limits.MaxActions}"), "scenario-environment-minimum"),
+            new("maxDecisions", FormattableString.Invariant($"{limits.MaxDecisions}"),
+                live ? "environment-live-provider-minimum" : "environment"),
+            new("recordVideo", recordVideo ? "true" : "false", recordVideo ? "explicit-command" : "default-off")
+        ];
+    }
     /// <summary>Storage failure evidence only; never changes the Run's primary outcome.</summary>
     public void MarkCaptureFailure() { lock (gate) captureFailed = true; }
 
@@ -75,7 +107,7 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(store); ArgumentNullException.ThrowIfNull(recordingRedactor);
         if (metadata.Profile != options.Profile) throw new ArgumentException("ArtifactProfileMismatch");
-        this.store = store; maxReferences = limits.MaxItems;
+        this.store = store; maxReferences = limits.MaxItems; redactor = recordingRedactor;
         writer = new(store.DirectoryPath, options, limits.MaxFileBytes, limits.MaxRunBytes,
             limits.MaxItems, text => recordingRedactor.Redact(text) == text,
             bytes => SafeRecordingEncoding(recordingRedactor, bytes),
@@ -128,6 +160,7 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
     {
         if (Dispatch.Click.Take() is not { } click) return null;
         var attempt = click with { RunId = RunId };
+        RememberDispatch(click.ActionExecutionId, click.ActionId, Dispatch.ClickProposal?.DecisionRequestId, click.NodeId);
         if (Dispatch.ClickProposal is not { } proposal) return attempt;
         try
         {
@@ -141,6 +174,34 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
         }
         catch (Exception) { captureFailed = true; }
         return attempt;
+    }
+
+    internal GuardedInputReceipt? TakeInputAttempt()
+    {
+        lock (gate)
+        {
+            if (primary is not null || completionAttempted || Dispatch.Input.Take() is not { } input) return null;
+            RememberDispatch(input.ActionExecutionId, input.ActionId, Dispatch.InputDecisionId);
+            return input;
+        }
+    }
+
+    private long dispatchNumber;
+    private void RememberDispatch(string? executionId, string? actionId, string? decisionId, string? targetId = null)
+    {
+        var number = ++dispatchNumber;
+        if (dispatches.Count >= maxReferences || executionId is not { Length: > 0 and <= 128 } ||
+            actionId is not { Length: > 0 and <= 128 } || redactor.Redact(executionId) != executionId ||
+            redactor.Redact(actionId) != actionId || redactor.Redact(decisionId ?? "") != (decisionId ?? "") ||
+            redactor.IsSensitiveField("actionExecutionId") || redactor.IsSensitiveField("actionId") ||
+            decisionId is not null && redactor.IsSensitiveField("decisionId"))
+        {
+            captureFailed = true;
+            return;
+        }
+        var target = targetId is { Length: > 0 and <= 128 } && !redactor.IsSensitiveField("targetId") &&
+            !redactor.IsSensitiveField("nodeId") && redactor.Redact(targetId) == targetId ? targetId : null;
+        dispatches.Add(new(number, executionId, actionId, decisionId, target));
     }
 
     // The transport receipt is immutable. Close the wait in a different event,
@@ -162,7 +223,7 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
                 if (lastClick is null || lastClick.ActionExecutionId != click.ActionExecutionId) lastClick = click;
                 if (click.ReplayStep is { } index && replay?.Record(this, index, click) != true) captureFailed = true;
             }
-            if (inputs is not null && Dispatch.Input.Take() is { } input) inputs[input.ActionExecutionId] = input;
+            if (inputs is not null && TakeInputAttempt() is { } input) inputs[input.ActionExecutionId] = input;
             bool aborted = !snapshot.Events.Any(e => e.Reason is RunReason.WaitExpired or RunReason.MaxDuration or RunReason.PreparationTimeout)
                 && snapshot.Primary.Cause.Reason is not (RunReason.PreparationTimeout or RunReason.MaxDuration or RunReason.WaitExpired);
             void RecordEnd<T>(T receipt)
@@ -266,6 +327,11 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
         }
     }
 
+    internal string? ObservationId(string logicalId)
+    {
+        lock (gate) return observationIds.GetValueOrDefault(logicalId);
+    }
+
     public bool RecordPlannerDecision(string step, PlannerDecisionReference reference, string? approvedActionId = null)
     {
         lock (gate)
@@ -274,6 +340,12 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
                 !Enum.IsDefined(reference.Code) || !observationIds.TryGetValue(reference.BasedOnObservationId, out var observation) ||
                 observations.Count + decisions.Count >= maxReferences)
                 throw new InvalidOperationException("TraceDecisionReferenceInvalid");
+            if (!SafeReference("decisionId", reference.DecisionRequestId) ||
+                approvedActionId is not null && !SafeReference("actionId", approvedActionId))
+            {
+                captureFailed = true;
+                return false;
+            }
             var value = new DecisionReference(reference.DecisionRequestId, observation, approvedActionId, reference.Code.ToString());
             decisions.Add(value);
             var accepted = Trace.RecordStructural(step, "planner.reference", JsonSerializer.SerializeToElement(new
@@ -282,7 +354,10 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
         }
     }
 
-    // Close the bounded script history at the same boundary as the action waits.
+    private bool SafeReference(string key, string id) =>
+        CheckpointLabel.ValidId(id) && !redactor.IsSensitiveField(key) && redactor.Redact(id) == id;
+
+    // Close the bounded Planner history at the same boundary as the action waits.
     // An already published click has one approval reference. Never create a
     // second decision for its final outcome or copy arbitrary proposal payloads.
     internal void RecordExploreFeedback(IReadOnlyList<PlannerDecisionReference> feedback, long omitted)
@@ -292,6 +367,7 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
             var recorded = decisions.Select(item => item.DecisionId).ToHashSet(StringComparer.Ordinal);
             foreach (var group in feedback.GroupBy(item => item.DecisionRequestId, StringComparer.Ordinal))
             {
+                if (!SafeReference("decisionId", group.Key)) { captureFailed = true; continue; }
                 var step = Trace.BeginStep(GuaTraceStepKind.Mark, "Planner decision feedback");
                 if (string.IsNullOrEmpty(step)) { captureFailed = true; return; }
                 if (recorded.Add(group.Key)) captureFailed |= !RecordPlannerDecision(step, group.Last());
@@ -323,8 +399,11 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
                         phase = primary.Cause.Phase.ToString(), origin = primary.Cause.Origin.ToString() }));
                 Trace.EndStep(step, Map(primary.Status));
                 ArtifactTimingDiagnostics.Mark(store, "artifact.primary.trace-returned", timingOperation);
-                var persistence = store.ConfirmPrimary(snapshot,
-                    observations.Where(x => x.Boundary != ObservationBoundary.AfterCleanup).ToArray(), decisions.ToArray(), token);
+                var witnesses = snapshot.DecisionObservationIds.ToHashSet(StringComparer.Ordinal);
+                var references = observations.Where(x => x.Boundary != ObservationBoundary.AfterCleanup)
+                    .Select(x => witnesses.Contains(x.ObservationId) ? x with { Boundary = ObservationBoundary.PrimaryDecision } : x)
+                    .ToArray();
+                var persistence = store.ConfirmWithDispatches(snapshot, references, decisions.ToArray(), dispatches.ToArray(), token);
                 ArtifactTimingDiagnostics.Mark(store, "artifact.primary.store-returned", timingOperation, detail: persistence.Saved ? 1 : 0);
                 return ValueTask.FromResult(persistence.Saved);
             }
@@ -357,13 +436,12 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
             captureFailed |= !Trace.RecordStructural(step, "runner.postprocessing", JsonSerializer.SerializeToElement(new
                 { complete = original.PostProcessingComplete, reasons = original.PostProcessing.Select(x => x.Reason.ToString()).ToArray() }));
             Trace.EndStep(step, original.PostProcessingComplete ? GuaTraceOutcome.Passed : GuaTraceOutcome.Failed);
+            if (captureFailed) Trace.MarkCaptureFailure();
         }
         var bundles = await writer.CompleteAsync(recording, recordingCaptureFailed, proposed =>
             store.CanPublishArtifacts(original, [Receipt(ArtifactKind.Trace, proposed.Trace), Receipt(ArtifactKind.Recording, proposed.Recording)],
                 cleanup, finishedAt)).ConfigureAwait(false);
-        var trace = captureFailed && bundles.Trace.State is GuaArtifactState.Saved or GuaArtifactState.OmittedOnSuccess
-            ? new ArtifactReceipt(ArtifactKind.Trace, ArtifactState.CaptureFailed) : Receipt(ArtifactKind.Trace, bundles.Trace);
-        ArtifactReceipt[] receipts = [trace, Receipt(ArtifactKind.Recording, bundles.Recording)];
+        ArtifactReceipt[] receipts = [Receipt(ArtifactKind.Trace, bundles.Trace), Receipt(ArtifactKind.Recording, bundles.Recording)];
         return new(replay is null ? store.Complete(original, receipts, cleanup, finishedAt, token) :
             store.CompleteReplay(replay, receipts, cleanup, finishedAt, token), receipts);
     }
