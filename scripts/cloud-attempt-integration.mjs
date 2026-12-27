@@ -1,8 +1,8 @@
 // 試験用のローカル D1 に読み書きする Windows 向け統合テスト。
 // Wrangler でローカル Worker を起動し、D1 にマイグレーションを適用する。
 // 会員画面にログインするため、テスト会員とセッションを SQL で登録する。
-// 会員画面から Job を依頼し、実際の Runner がゲームを実行して Run を送信する。
-// 最後に job_attempts と external_runs を読み、元の Attempt に保存された Run ID を照合する。
+// 会員画面と署名付きラベルイベントから Job を依頼し、実 Runner がゲームを実行して Run を送信する。
+// claim、会員向け Job 詳細、D1 と保存した Run を照合する。
 // 実行には Cloud 側にインストールした Wrangler と、信頼済みの localhost 用 TLS 証明書が必要。
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -17,7 +17,14 @@ import { setTimeout as delay } from "node:timers/promises";
 const settings = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const { cloud, cli, qa = "gua-qa", legacyCli, pipeline, device, repository, commitSha, pfx, playwright, state } = settings;
 const webhookSecret = randomUUID();
-const outputRoot = pipeline.run[pipeline.run.indexOf("--output-root") + 1];
+// A value passed to --argument can itself look like a Runner option.
+function valueIndex(option) {
+  const { run } = pipeline;
+  for (let i = 1; i < run.length; i += run[i] === "--allow-candidate" ? 1 : 2)
+    if (run[i] === option) return i + 1;
+  assert.fail("Missing pipeline option " + option);
+}
+const outputRoot = pipeline.run[valueIndex("--output-root")];
 const { GUA_TEST_PFX_PASSWORD: passphrase, ...childEnv } = process.env;
 mkdirSync(state); // Refuse to reuse another run's profiles or evidence.
 process.chdir(cloud);
@@ -52,7 +59,14 @@ try {
   await worker.applyD1Migrations("DB");
   const db = (await worker.getEnv()).DB;
   let origin, interrupted = false;
-  const submissions = [], unexpected = [];
+  const interrupt = new Set();
+  if (settings.interruptAfterUpload) interrupt.add("manual");
+  if (settings.interruptAutomatic) {
+    assert.ok(settings.automaticCommits, "interruptAutomatic requires automaticCommits");
+    interrupt.add("automatic");
+  }
+  const expectedRetries = interrupt.size;
+  const claims = [], submissions = [], unexpected = [];
   const seen = new Set();
   function checkRunnerRequest(req, body) {
     const route = req.url.split("/runner/")[1]?.split("?")[0];
@@ -83,9 +97,13 @@ try {
       try { checkRunnerRequest(req, body); }
       catch { unexpected.push("unexpected Runner request or payload"); res.writeHead(400); res.end(); return; }
       const response = await worker.fetch(origin + req.url, { method: req.method, headers: req.headers, body: body.length ? body : undefined });
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (req.url.endsWith("/runner/claim") && response.status === 200)
+        claims.push({ advertised: JSON.parse(body), assignment: JSON.parse(bytes) });
       if (req.url.endsWith("/runner/runs")) {
-        submissions.push({ digest: createHash("sha256").update(body).digest("hex"), status: response.status });
-        if (settings.interruptAfterUpload && !interrupted && response.status === 201) {
+        const { runId, trigger } = JSON.parse(body);
+        submissions.push({ runId, digest: createHash("sha256").update(body).digest("hex"), status: response.status });
+        if (response.status === 201 && interrupt.delete(trigger)) {
           interrupted = true;
           runner.child.kill();
           res.destroy();
@@ -93,7 +111,7 @@ try {
         }
       }
       res.writeHead(response.status, Object.fromEntries(response.headers));
-      res.end(Buffer.from(await response.arrayBuffer()));
+      res.end(bytes);
     } catch { res.writeHead(502); res.end(); }
   });
   server.listen(0, "127.0.0.1");
@@ -112,8 +130,10 @@ try {
   const org = await create("organizations", { name: "Runner integration" });
   const project = await create("organizations/" + org.id + "/projects", { name: "Windows" });
   if (settings.automaticCommits) {
+    assert.ok(Array.isArray(settings.automaticCommits));
     assert.equal(new Set(settings.automaticCommits).size, 2);
     assert.equal(settings.automaticCommits.length, 2);
+    for (const sha of settings.automaticCommits) assert.match(sha, /^[a-f0-9]{40}$/);
     assert.ok(pipeline.source.trustedRef.startsWith("refs/heads/"));
     // Only the local database has this test link. No GitHub App installation or external webhook.
     const rule = { repository, profileId: "smoke", refs: [pipeline.source.trustedRef], events: ["label"], label: "playtest" };
@@ -173,7 +193,8 @@ try {
   write("pipeline.json", { ...pipeline, source: null });
   await unchanged("ProfileBuildSourceInvalid");
   const run = [...pipeline.run];
-  const envIndex = run.indexOf("--environment") + 1;
+  const envIndex = valueIndex("--environment");
+  const environmentPath = run[envIndex], environmentBytes = readFileSync(environmentPath);
   run[envIndex] = relative(process.cwd(), run[envIndex]);
   assert.ok(readFileSync(run[envIndex]).length > 0);
   write("pipeline.json", { ...pipeline, run });
@@ -184,6 +205,31 @@ try {
   assert.equal(JSON.parse(stale.stdout).code, "PipelineProfileInvalid");
   writeFileSync(file, original);
   assert.deepEqual(readFileSync(file), original);
+  const buildState = JSON.parse(readFileSync(pipeline.buildConfig, "utf8").replace(/^\uFEFF/, "")).stateDirectory;
+  const priorBuilds = new Set(readdirSync(buildState));
+  const previous = new Set(readdirSync(pipeline.source.root));
+  const profileIds = Object.keys(JSON.parse(completeRegistry)).sort();
+  async function verifyBuild(saved, sha) {
+    const checkout = readdirSync(pipeline.source.root).filter(dir => dir.startsWith("checkout-") && !previous.has(dir));
+    assert.equal(checkout.length, 0, "QA must release the temporary checkout");
+    const builds = readdirSync(buildState).filter(name => /^[0-9a-f]{32}$/.test(name) && !priorBuilds.has(name));
+    assert.equal(builds.length, 1, "one build per Job, even after restart");
+    priorBuilds.add(builds[0]);
+    const directory = join(buildState, builds[0]);
+    const receipt = JSON.parse(readFileSync(join(directory, "product.json"), "utf8"));
+    assert.equal(receipt.product.commitSha.toLowerCase(), sha);
+    const product = join(directory, pipeline.mode === "build-deploy-test" ? "deployed" : "output", pipeline.product);
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(product)) hash.update(chunk);
+    const productSha256 = hash.digest("hex");
+    assert.equal(receipt.product.sha256.toLowerCase(), productSha256);
+    assert.equal(saved.identity.buildId, "sha256-" + productSha256);
+    assert.equal(saved.settings.find(s => s.name === "gameExecutableSha256")?.value, productSha256);
+    assert.equal(saved.inputs.find(input => input.name === "environment")?.document.buildId, saved.identity.buildId);
+    assert.deepEqual(readFileSync(file), original);
+    assert.deepEqual(readFileSync(environmentPath), environmentBytes);
+    assert.deepEqual(readFileSync(registry), completeRegistry);
+  }
   const start = () => command([...headless, "--json"]);
   runner = start();
   const onlineDeadline = Date.now() + 30_000;
@@ -212,100 +258,127 @@ try {
   const reply = await response;
   assert.equal(reply.status(), 201);
   const { jobId } = await reply.json();
-  const deadline = Date.now() + 300_000;
-  let attempt, restarted = false;
-  do {
-    const rows = await db.prepare("SELECT id, outcome, run_id FROM job_attempts WHERE job_id=?").bind(jobId).all();
-    assert.ok(rows.results.length <= 1);
-    attempt = rows.results[0];
-    if (interrupted && !restarted) {
-      await runner.done;
-      runner = start();
-      restarted = true;
-    }
-    if (!attempt?.outcome) await delay(500);
-  } while (!attempt?.outcome && Date.now() < deadline);
-  assert.equal(attempt?.outcome, "CliExit0");
-  const rows = await db.prepare("SELECT run_id, metadata FROM external_runs WHERE project=? AND runner_id=?").bind(project.id, reg.id).all();
-  assert.equal(rows.results.length, 1);
-  const row = rows.results[0], metadata = JSON.parse(row.metadata);
-  assert.equal(row.run_id, attempt.run_id);
-  const local = JSON.parse(readFileSync(join(outputRoot, attempt.run_id, "result.json"), "utf8"));
-  assert.equal(local.runId, attempt.run_id);
-  assert.equal(local.reason, "GoalSatisfied");
-  assert.equal(metadata.cli.exitCode, 0);
-  assert.equal(metadata.result.reason, "GoalSatisfied");
-  assert.equal(metadata.trigger, "manual");
-  assert.equal(metadata.commitSha, commitSha);
-  if (settings.interruptAfterUpload) {
-    assert.ok(restarted);
-    assert.deepEqual(submissions.map(item => item.status), [201, 200]);
-    assert.equal(submissions[0].digest, submissions[1].digest);
+  const jobs = "organizations/" + org.id + "/projects/" + project.id + "/jobs";
+  const runs = new Set();
+  async function waitForAttempt(jobId, whileBusy) {
+    const deadline = Date.now() + 300_000;
+    let attempt, restarted = false;
+    do {
+      const rows = await db.prepare("SELECT id, outcome, run_id FROM job_attempts WHERE job_id=?").bind(jobId).all();
+      assert.ok(rows.results.length <= 1, "duplicate Attempt for " + jobId);
+      attempt = rows.results[0];
+      if (interrupted) {
+        await runner.done;
+        runner = start();
+        restarted = true;
+        interrupted = false;
+      }
+      if (attempt && !attempt.outcome && whileBusy) {
+        await whileBusy();
+        whileBusy = null;
+      }
+      if (!attempt?.outcome) await delay(500);
+    } while (!attempt?.outcome && Date.now() < deadline);
+    assert.equal(attempt?.outcome, "CliExit0");
+    return { attempt, restarted };
   }
-  console.log(JSON.stringify({ restarted, jobId, attemptId: attempt.id, runId: row.run_id, outcome: attempt.outcome, commitSha }));
+
+  // Compare what the runner actually received with the event and the member's Job history.
+  async function verifyAssignment(jobId, attempt, sha, deliveryId) {
+    const assigned = claims.filter(c => c.assignment.jobId === jobId);
+    assert.ok(assigned.length > 0);
+    for (const { advertised, assignment } of assigned) {
+      assert.equal(advertised.supportsGitHubSource, settings.automaticCommits ? true : undefined);
+      assert.deepEqual([...advertised.profileIds].sort(), profileIds);
+      assert.equal(assignment.profileId, "smoke");
+      assert.equal(assignment.attemptId, attempt.id);
+      assert.equal(assignment.trigger, deliveryId ? "automatic" : undefined);
+      assert.deepEqual(assignment.source, deliveryId ? { repository, ref: pipeline.source.trustedRef, commitSha: sha } : undefined);
+    }
+    const detail = await worker.fetch(origin + "/api/v1/" + jobs + "/" + jobId,
+      { headers: { Cookie: "__Host-gua_session=" + session } });
+    assert.equal(detail.status, 200);
+    const job = await detail.json();
+    assert.equal(job.id, jobId);
+    assert.equal(job.state, "finished");
+    assert.equal(job.profileId, "smoke");
+    assert.equal(job.trigger, deliveryId ? "automatic" : "manual");
+    assert.equal(job.deliveryId, deliveryId);
+    assert.equal(job.repository, repository);
+    assert.equal(job.sourceRef, deliveryId ? pipeline.source.trustedRef : undefined);
+    assert.equal(job.commitSha, sha);
+    assert.equal(job.attempts.length, 1);
+    assert.equal(job.attempts[0].id, attempt.id);
+    assert.equal(job.attempts[0].runnerId, reg.id);
+    assert.equal(job.attempts[0].runId, attempt.run_id);
+    assert.equal(job.attempts[0].outcome, attempt.outcome);
+    return job;
+  }
+
+  async function verifyJob(jobId, sha, deliveryId, whileBusy) {
+    const { attempt, restarted } = await waitForAttempt(jobId, whileBusy);
+    const job = await verifyAssignment(jobId, attempt, sha, deliveryId);
+    const runId = attempt.run_id;
+    assert.ok(runId && !runs.has(runId));
+    runs.add(runId);
+    const rows = await db.prepare("SELECT run_id, metadata FROM external_runs WHERE project=? AND runner_id=?").bind(project.id, reg.id).all();
+    assert.deepEqual(rows.results.map(row => row.run_id).sort(), [...runs].sort());
+    const result = JSON.parse(rows.results.find(row => row.run_id === runId).metadata);
+    const read = name => JSON.parse(readFileSync(join(outputRoot, runId, name + ".json"), "utf8"));
+    const local = read("result"), saved = read("run"), transfer = read("transfer");
+    assert.equal(local.runId, runId);
+    assert.equal(local.reason, "GoalSatisfied");
+    assert.equal(saved.runId, runId);
+    assert.equal(transfer.runId, runId);
+    assert.equal(transfer.status, "Submitted");
+    assert.equal(result.runId, runId);
+    assert.equal(result.cli.exitCode, 0);
+    assert.equal(result.result.reason, local.reason);
+    assert.equal(result.trigger, job.trigger);
+    assert.equal(result.commitSha, sha);
+    assert.equal(result.buildId, saved.identity.buildId);
+    assert.equal(result.environmentSha256, saved.identity.environmentSha256);
+    await verifyBuild(saved, sha);
+    if (!deliveryId) assert.equal(result.buildId, "sha256-" + pipeline.run[valueIndex("--executable-sha256")].toLowerCase());
+    const sent = submissions.filter(item => item.runId === runId);
+    assert.deepEqual(sent.map(item => item.status), restarted ? [201, 200] : [201]);
+    if (restarted) assert.equal(sent[0].digest, sent[1].digest);
+    console.log(JSON.stringify({ restarted, jobId, attemptId: attempt.id, runId, outcome: attempt.outcome,
+      trigger: job.trigger, commitSha: sha, buildId: result.buildId, deliveryId, ref: job.sourceRef,
+      sha: deliveryId ? sha : undefined }));
+    return result.buildId;
+  }
+  await verifyJob(jobId, commitSha);
   if (settings.automaticCommits) {
-    const environmentPath = pipeline.run[pipeline.run.indexOf("--environment") + 1];
-    const environmentBytes = readFileSync(environmentPath);
-    const buildState = JSON.parse(readFileSync(pipeline.buildConfig, "utf8").replace(/^\uFEFF/, "")).stateDirectory;
     const buildIds = new Set();
     let queuedWhileBusy = false;
     for (const sha of settings.automaticCommits) {
-      const priorBuilds = new Set(readdirSync(buildState));
-      const previous = new Set(readdirSync(pipeline.source.root));
+      const deliveryId = randomUUID();
+      const base = pipeline.source.trustedRef === "refs/heads/main" ? "release" : "main";
       const body = JSON.stringify({ installation: { id: 12 }, repository: { id: 34, full_name: repository },
-        action: "labeled", label: { name: "playtest" }, pull_request: { base: { ref: "main", repo: { id: 34 } }, head: {
+        action: "labeled", label: { name: "playtest" }, pull_request: { base: { ref: base, repo: { id: 34 } }, head: {
           repo: { id: 34 }, ref: pipeline.source.trustedRef.slice("refs/heads/".length), sha } } });
       const event = await worker.fetch(origin + "/api/v1/webhooks/github", { method: "POST", body, headers: {
-        "X-GitHub-Event": "pull_request", "X-GitHub-Delivery": randomUUID(),
+        "X-GitHub-Event": "pull_request", "X-GitHub-Delivery": deliveryId,
         "X-Hub-Signature-256": "sha256=" + createHmac("sha256", webhookSecret).update(body).digest("hex") } });
       assert.equal(event.status, 201);
       const { jobId } = await event.json();
-      const until = Date.now() + 300_000;
-      let attempt;
-      do {
-        attempt = await db.prepare("SELECT id, outcome, run_id FROM job_attempts WHERE job_id=?").bind(jobId).first();
-        if (attempt && !attempt.outcome && !queuedWhileBusy) {
-          const jobs = "organizations/" + org.id + "/projects/" + project.id + "/jobs";
-          const manual = await create(jobs, { requestId: randomUUID(), profileId: "second", repository, commitSha });
-          const cancel = await worker.fetch(origin + "/api/v1/" + jobs + "/" + manual.jobId + "/cancel", {
-            method: "POST", headers: { Cookie: "__Host-gua_session=" + session, Origin: origin, "X-CSRF-Token": digest("csrf:" + session) } });
-          assert.equal(cancel.status, 204);
-          queuedWhileBusy = true;
-        }
-        if (!attempt?.outcome) await delay(500);
-      } while (!attempt?.outcome && Date.now() < until);
-      assert.equal(attempt?.outcome, "CliExit0");
-      const row = await db.prepare("SELECT metadata FROM external_runs WHERE project=? AND runner_id=? AND run_id=?")
-        .bind(project.id, reg.id, attempt.run_id).first();
-      const result = JSON.parse(row.metadata);
-      assert.equal(result.trigger, "automatic");
-      assert.equal(result.commitSha, sha);
-      assert.equal(result.result.reason, "GoalSatisfied");
-      const checkout = readdirSync(pipeline.source.root).filter(dir => dir.startsWith("checkout-") && !previous.has(dir));
-      assert.equal(checkout.length, 0, "QA must release the temporary checkout");
-      const builds = readdirSync(buildState).filter(name => /^[0-9a-f]{32}$/.test(name) && !priorBuilds.has(name));
-      assert.equal(builds.length, 1);
-      const receipt = JSON.parse(readFileSync(join(buildState, builds[0], "product.json"), "utf8"));
-      assert.equal(receipt.product.commitSha, sha);
-      const product = join(buildState, builds[0], pipeline.mode === "build-deploy-test" ? "deployed" : "output", pipeline.product);
-      const hash = createHash("sha256");
-      for await (const chunk of createReadStream(product)) hash.update(chunk);
-      const productSha256 = hash.digest("hex");
-      assert.equal(receipt.product.sha256.toLowerCase(), productSha256);
-      const savedRun = JSON.parse(readFileSync(join(outputRoot, attempt.run_id, "run.json"), "utf8"));
-      assert.equal(savedRun.identity.buildId, "sha256-" + productSha256);
-      assert.equal(savedRun.settings.find(s => s.name === "gameExecutableSha256")?.value, productSha256);
-      assert.equal(result.buildId, savedRun.identity.buildId);
-      buildIds.add(result.buildId);
-      assert.deepEqual(readFileSync(file), original);
-      assert.deepEqual(readFileSync(environmentPath), environmentBytes);
-      assert.deepEqual(readFileSync(registry), completeRegistry);
-      console.log(JSON.stringify({ jobId, attemptId: attempt.id, runId: attempt.run_id, sha, buildId: result.buildId, trigger: result.trigger }));
+      const buildId = await verifyJob(jobId, sha, deliveryId, async () => {
+        if (queuedWhileBusy) return;
+        const queued = await create(jobs, { requestId: randomUUID(), profileId: "second", repository, commitSha });
+        const cancel = await worker.fetch(origin + "/api/v1/" + jobs + "/" + queued.jobId + "/cancel", {
+          method: "POST", headers: { Cookie: "__Host-gua_session=" + session, Origin: origin, "X-CSRF-Token": digest("csrf:" + session) } });
+        assert.equal(cancel.status, 204);
+        queuedWhileBusy = true;
+      });
+      buildIds.add(buildId);
     }
     assert.ok(queuedWhileBusy, "manual-only profile remained available during an automatic attempt");
     assert.equal(buildIds.size, 2, "Use a fixture whose two commits produce different executable bytes");
   }
   assert.deepEqual(unexpected, []);
+  assert.equal(interrupt.size, 0);
+  assert.equal(submissions.length, runs.size + expectedRetries);
   assert.deepEqual([...seen].sort(), ["claim", "complete", "heartbeat", "runs", "self", "token"]);
   console.log(JSON.stringify({ runnerRequests: [...seen].sort(), submittedRuns: submissions.length }));
 } finally {

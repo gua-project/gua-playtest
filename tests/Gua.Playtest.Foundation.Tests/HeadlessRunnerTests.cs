@@ -80,7 +80,11 @@ public sealed class HeadlessRunnerTests : IDisposable
             File.WriteAllBytes(product, bytes);
             var expected = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
             var run = registered.ToList();
-            Assert.Equal("sha256-" + expected, await PipelineCommand.BindProductAsync(run, product, state, default));
+            // A different EXE after the build receipt must not acquire a new valid identity.
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                PipelineCommand.BindProductAsync(run, product, state, default, originalHash));
+            Assert.Equal(registered, run);
+            Assert.Equal("sha256-" + expected, await PipelineCommand.BindProductAsync(run, product, state, default, expected.ToUpperInvariant()));
             Assert.Equal(expected, run[^1]);
             Assert.Equal("--environment", run[6]);
             Assert.NotEqual(template, run[4]);
@@ -88,6 +92,25 @@ public sealed class HeadlessRunnerTests : IDisposable
             Assert.Equal("sha256-" + expected, environment.RootElement.GetProperty("buildId").GetString());
             Assert.Equal(original, File.ReadAllText(template));
         }
+    }
+
+    [Fact]
+    public void AutomaticSummaryMustKeepTheAssignedCommitAndTrigger()
+    {
+        var policy = new CloudDeliveryPolicy(true, "https://cloud.example", "project", "runner", state, "device", "Windows",
+            "manual", "sha256-" + new string('a', 64), "scenario", "v1");
+        var sha = new string('b', 40);
+        var job = new JobAttempt(Assignment with { Trigger = "automatic", Source = new("owner/game", "refs/heads/qa", sha) },
+            Guid.NewGuid().ToString("N"));
+        var build = policy with { Trigger = "automatic", BuildId = "sha256-" + new string('c', 64) };
+        void Check(CloudDeliveryPolicy projection, string commit) =>
+            CloudDelivery.CheckSummary(QaSubmission.Parse(CloudClientFixture.Summary(job.RunId, projection, commit)),
+                policy, job.RunId, job, 0);
+
+        Check(build, sha);
+        Assert.Throws<InvalidDataException>(() => Check(build, new string('d', 40)));
+        Assert.Throws<InvalidDataException>(() => Check(build with { Trigger = "manual" }, sha));
+        Assert.Throws<InvalidDataException>(() => Check(build with { BuildId = "unverified" }, sha));
     }
 
     [Fact]
@@ -123,6 +146,7 @@ public sealed class HeadlessRunnerTests : IDisposable
 
     [Theory]
     [InlineData("accepted")]
+    [InlineData("automatic")]
     [InlineData("mismatch")]
     [InlineData("lost")]
     [InlineData("corrupt")]
@@ -137,7 +161,16 @@ public sealed class HeadlessRunnerTests : IDisposable
         string file = Path.Combine(state, "policy.json");
         File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(policy, CloudDeliveryPolicy.Json));
         var runId = Guid.NewGuid().ToString("N");
-        var payload = CloudClientFixture.Summary(runId, policy, new string('a', 40));
+        var sha = new string('a', 40);
+        var assignment = Assignment;
+        var projection = policy;
+        if (disposition == "automatic")
+        {
+            assignment = Assignment with { Trigger = "automatic", Source = new("owner/game", "refs/heads/qa", sha),
+                BaselineBranch = "main", Baselines = [] };
+            projection = policy with { Trigger = "automatic", BuildId = "sha256-" + new string('b', 64) };
+        }
+        var payload = CloudClientFixture.Summary(runId, projection, sha);
         var sent = new List<byte[]>();
         var completions = new List<string>();
         bool expired = false;
@@ -159,7 +192,7 @@ public sealed class HeadlessRunnerTests : IDisposable
         var dir = Directory.CreateDirectory(Path.Combine(state, jobs.RegistrationKey));
         var delivery = new AttemptDelivery(jobs, submit, Endpoint, "runner", state);
         await Assert.ThrowsAsync<HttpRequestException>(() =>
-            delivery.SubmitAsync(new(Assignment, runId), new(policy, file, payload), 0, default));
+            delivery.SubmitAsync(new(assignment, runId), new(policy, file, payload), 0, default));
         Assert.Empty(completions);
         var restarted = Runner(jobs, (_, _) => throw new InvalidOperationException("game ran twice"), submissions: submit);
         expired = disposition == "lost";
@@ -171,7 +204,7 @@ public sealed class HeadlessRunnerTests : IDisposable
                 // A genuine QA acknowledgement for identical bytes in a different lease.
                 var foreign = Path.Combine(state, "other");
                 var submission = new QaSubmission(policy, file, submit, foreign, runId, null, QaRunReport.Hash(payload),
-                    new(Assignment with { AttemptId = "B" }, runId), 0);
+                    new(assignment with { AttemptId = "B" }, runId), 0);
                 await submission.PrepareAsync(QaSubmission.Parse(payload), false, default);
                 await submission.SendAsync(default);
                 File.Copy(Path.Combine(foreign, "summary-outbox", runId + ".json"),
