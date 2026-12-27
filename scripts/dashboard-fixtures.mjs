@@ -52,7 +52,13 @@ export function syntheticRun(runs, sample, dest) {
     if (status !== 'Unsettled') write(file('result'),{...result,runId});
   }
   change('Unsettled');
-  return {runId,folder,change,archive};
+  // The standalone WebM fixture represents a historical #26 Run. New Runs
+  // explicitly declining recording must ignore even a well-formed extra movie.
+  function asLegacyVideoRun() {
+    assert.equal(header.settings.find(s => s.name === 'recordVideo')?.value,'false');
+    write(file('run'),{...header,runId,settings:header.settings.filter(s => s.name !== 'recordVideo')});
+  }
+  return {runId,folder,change,archive,asLegacyVideoRun};
 }
 
 export function addVideo({folder,runId,archive}, report) {

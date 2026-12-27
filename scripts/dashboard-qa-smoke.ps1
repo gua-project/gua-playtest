@@ -25,26 +25,16 @@ foreach ($case in $cases) {
         throw 'Unexpected shared fields'
     }
     $qa = [Gua.Reporting.LocalReport]::new($root, $case.runId)
-    $files = [Collections.Generic.List[Gua.Reporting.ArtifactReference]]::new()
-    foreach ($kind in 'run','primary','completion','result') {
+    foreach ($kind in 'run','primary','completion','result','artifacts','envelope') {
         $name = "$kind.json"
-        $target = Join-Path $qa.DirectoryPath $name
-        Copy-Item -LiteralPath (Join-Path $source $name) -Destination $target
-        $files.Add([Gua.Reporting.ArtifactReference]::new($case.runId,"playtest-$kind",$name,
-            (Get-Item -LiteralPath $target).Length,(Get-FileHash -LiteralPath $target).Hash.ToLowerInvariant()))
+        Copy-Item -LiteralPath (Join-Path $source $name) -Destination (Join-Path $qa.DirectoryPath $name)
     }
-    $header = Get-Content (Join-Path $source 'run.json') -Raw | ConvertFrom-Json -DateKind String
-    $result = Get-Content (Join-Path $source 'result.json') -Raw | ConvertFrom-Json -DateKind String
-    $envInfo = [Gua.Reporting.ReportEnvironment]::new('sample',[Guid]::NewGuid(),'windows',$case.build.Substring(7))
-    $envelope = [Gua.Reporting.ReportEnvelope]::new($case.runId, 'playtest', $envInfo, $null, $header.startedAt, $result.finishedAt,
-        $case.status, [int]($case.status -eq 'Failed'), $files, $null, $null, $null, $null)
     $cancel = [Threading.CancellationToken]::None
-    $qa.SaveAsync($envelope, $cancel).GetAwaiter().GetResult() | Out-Null
     $doc = [Text.Json.JsonDocument]::Parse([string]$raw)
     try {
         $progress = $doc.RootElement.GetProperty('details').GetProperty('playtestProgress')
         $qa.ValidatePlaytestProgressAsync($progress, $cancel).GetAwaiter().GetResult() | Out-Null
-        $progress.GetRawText() | Set-Content -LiteralPath (Join-Path $qa.DirectoryPath 'progress.json')
+        $progress.GetRawText() | Set-Content -LiteralPath (Join-Path $qa.DirectoryPath 'playtest-progress.json')
     } finally { $doc.Dispose() }
     Write-Output "QA validated $($case.runId) $($case.status) loading,ready"
 }

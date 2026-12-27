@@ -24,7 +24,8 @@ internal sealed class HeadlessRunner(RunnerCloudClient jobs, RunnerCloudClient s
             && target == candidate.CredentialTarget;
     }
 
-    internal sealed record AttemptUpload(CloudDeliveryPolicy Policy, string PolicyPath, byte[] Payload);
+    internal sealed record AttemptUpload(CloudDeliveryPolicy Policy, string PolicyPath, byte[] Payload,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] QaRunSource? Source = null);
     private readonly AttemptDelivery delivery = new(jobs, submissions, endpoint, runnerId, state);
     private readonly string target = endpoint.CredentialTarget;
 

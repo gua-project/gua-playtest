@@ -1,4 +1,5 @@
 using Gua.Cloud.Client;
+using Gua.Reporting.Cloud;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -18,14 +19,215 @@ public sealed class CloudOutboxTests : IDisposable
     private string PolicyPath => Path.Combine(root, "policy.json");
     private void Configure(CloudDeliveryPolicy policy) =>
         File.WriteAllBytes(PolicyPath, JsonSerializer.SerializeToUtf8Bytes(policy, CloudDeliveryPolicy.Json));
+    private string SeedLegacy(byte[] payload, DateTimeOffset nextAttempt, int attempts = 0)
+    {
+        Directory.CreateDirectory(Policy.DirectoryPath);
+        var path = Path.Combine(Policy.DirectoryPath, id + ".pending");
+        File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            payload, sha256 = Convert.ToHexStringLower(SHA256.HashData(payload)), attempts, nextAttempt
+        }, CloudDeliveryPolicy.Json));
+        return path;
+    }
+
+    [Fact]
+    public async Task PoliciesAndHeadlessReceiptsWithoutNewFieldsKeepTheirOriginalBytes()
+    {
+        var old = new
+        {
+            Policy.Enabled, Policy.Origin, Policy.Project, Policy.RunnerId, Policy.StateDirectory, Policy.DeviceId,
+            Policy.DeviceOs, Policy.Trigger, Policy.BuildId, Policy.ScenarioId, Policy.DefinitionVersion
+        };
+        var serialized = JsonSerializer.SerializeToUtf8Bytes(old, CloudDeliveryPolicy.Json);
+        File.WriteAllBytes(PolicyPath, serialized);
+        var restored = await CloudDeliveryPolicy.LoadAsync(PolicyPath, default);
+        Assert.Equal(Path.Combine(root, Convert.ToHexStringLower(SHA256.HashData(serialized))), restored.DirectoryPath);
+        var payload = CloudClientFixture.Summary(id, Policy, new string('a', 40));
+        var before = JsonSerializer.SerializeToUtf8Bytes(new { policy = old, policyPath = PolicyPath, payload }, CloudDeliveryPolicy.Json);
+        var upload = JsonSerializer.Deserialize<HeadlessRunner.AttemptUpload>(before, CloudDeliveryPolicy.Json)!;
+        Assert.Null(upload.Source);
+        Assert.Equal(before, JsonSerializer.SerializeToUtf8Bytes(upload, CloudDeliveryPolicy.Json));
+    }
+
+    [Fact]
+    public async Task LegacyQueueMigratesBeforeItsDueTimeAndReplaysTheFrozenBodyOnlyOnce()
+    {
+        Configure(Policy);
+        var clock = new Clock();
+        using var service = new Service(id) { Offline = false, LoseReply = false };
+        using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
+        var bytes = CloudClientFixture.Summary(id, Policy);
+        var old = SeedLegacy(bytes, clock.Now.AddSeconds(8), 3);
+        var backup = File.ReadAllBytes(old);
+        CloudOutbox Reopen() => new(Policy, PolicyPath, client, clock);
+        var qa = new RunOutbox(Policy.DirectoryPath);
+        Assert.False(await Reopen().FlushAsync(default));
+        Assert.Equal(0, service.Calls);
+        Assert.Equal(id, Assert.Single(qa.PendingSummaryIds(client.RegistrationKey)));
+        Assert.False(File.Exists(old));
+        // Simulate termination between QA's create-only publication and retiring the old entry.
+        File.WriteAllBytes(old, backup);
+        clock.Now += TimeSpan.FromSeconds(8);
+        Assert.True(await Reopen().FlushAsync(default));
+        Assert.Empty(qa.PendingSummaryIds(client.RegistrationKey));
+        Assert.False(File.Exists(old));
+        File.WriteAllBytes(old, backup);
+        Assert.True(await Reopen().FlushAsync(default));
+        Assert.Equal(bytes, Assert.Single(service.Requests));
+        Assert.False(File.Exists(old));
+    }
+
+    [Fact]
+    public async Task DuplicateImportDoesNotDiscardLegacyBytesIfQaCannotConfirmTheFrozenBody()
+    {
+        Configure(Policy);
+        var clock = new Clock();
+        using var service = new Service(id) { Offline = false, LoseReply = false };
+        using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
+        var bytes = CloudClientFixture.Summary(id, Policy);
+        var legacy = SeedLegacy(bytes, clock.Now.AddSeconds(2), 1);
+        var saved = File.ReadAllBytes(legacy);
+        var outbox = new CloudOutbox(Policy, PolicyPath, client, clock);
+        Assert.False(await outbox.FlushAsync(default));
+        var entry = Path.Combine(Policy.DirectoryPath, "summary-outbox", id + ".json");
+        var durable = File.ReadAllBytes(entry);
+        File.WriteAllBytes(legacy, saved);
+        File.WriteAllText(entry, "{}");
+        clock.Now += TimeSpan.FromSeconds(2);
+        Assert.False(await outbox.FlushAsync(default));
+        Assert.Equal(saved, File.ReadAllBytes(legacy));
+        Assert.Equal(0, service.Calls);
+
+        File.WriteAllBytes(entry, durable);
+        clock.Now += TimeSpan.FromMinutes(1);
+        Assert.True(await outbox.FlushAsync(default));
+        Assert.False(File.Exists(legacy));
+        var other = System.Text.Json.Nodes.JsonNode.Parse(bytes)!;
+        other["scenarioSha256"] = new string('c', 64);
+        SeedLegacy(JsonSerializer.SerializeToUtf8Bytes(other), DateTimeOffset.MinValue);
+        Assert.False(await outbox.FlushAsync(default));
+        Assert.True(File.Exists(legacy));
+        Assert.Equal(bytes, Assert.Single(service.Requests));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AcknowledgementForAnotherProjectionOrPolicyCannotRetireTheOriginal(bool differentPolicy)
+    {
+        Configure(Policy);
+        var clock = new Clock();
+        using var service = new Service(id) { Offline = false, LoseReply = false };
+        using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
+        var bytes = CloudClientFixture.Summary(id, Policy);
+        var legacy = SeedLegacy(bytes, clock.Now.AddSeconds(2), 1);
+        var saved = File.ReadAllBytes(legacy);
+        var outbox = new CloudOutbox(Policy, PolicyPath, client, clock);
+        Assert.False(await outbox.FlushAsync(default));
+        var target = Path.Combine(Policy.DirectoryPath, "summary-outbox", id + ".json");
+        var original = File.ReadAllBytes(target);
+
+        // Restore only QA's genuine acknowledged file from a different backup.
+        // It has the same registration and Run ID, and a valid QA summary hash.
+        var other = differentPolicy ? Policy with { OrganizationId = "other" } : Policy;
+        var body = System.Text.Json.Nodes.JsonNode.Parse(bytes)!;
+        if (!differentPolicy) body["scenarioSha256"] = new string('c', 64);
+        var foreignBytes = JsonSerializer.SerializeToUtf8Bytes(body);
+        var foreignState = Path.Combine(root, "other");
+        Configure(other);
+        var submission = new QaSubmission(other, PolicyPath, client, foreignState, id, null, QaRunReport.Hash(foreignBytes));
+        await submission.PrepareAsync(QaSubmission.Parse(foreignBytes), false, default);
+        await submission.SendAsync(default);
+        Assert.Equal(foreignBytes, Assert.Single(service.Requests));
+        Configure(Policy);
+        File.Copy(Path.Combine(foreignState, "summary-outbox", id + ".json"), target, true);
+        File.WriteAllBytes(legacy, saved);
+        clock.Now += TimeSpan.FromSeconds(2);
+
+        Assert.False(await outbox.FlushAsync(default));
+        Assert.Equal(saved, File.ReadAllBytes(legacy));
+        Assert.True(File.Exists(Path.Combine(Policy.DirectoryPath, id + ".retry")));
+        Assert.DoesNotContain("Submitted", File.ReadAllText(Path.Combine(Policy.DirectoryPath, "runs", id, "transfer.json")));
+        Assert.Single(service.Requests);
+        File.WriteAllBytes(target, original);
+        clock.Now += TimeSpan.FromMinutes(1);
+        Assert.True(await outbox.FlushAsync(default));
+        Assert.False(File.Exists(legacy));
+        Assert.Equal(2, service.Requests.Count);
+        Assert.Equal(bytes, service.Requests[1]);
+    }
+
+    [Fact]
+    public async Task OversizeQaStorageIsRejectedEvenWhenTheJsonAndDigestAreStillValid()
+    {
+        Configure(Policy);
+        using var service = new Service(id) { Offline = false, LoseReply = false };
+        using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
+        var outbox = new CloudOutbox(Policy, PolicyPath, client, new Clock());
+        var bytes = CloudClientFixture.Summary(id, Policy);
+        await outbox.EnqueueAsync(id, bytes, null, default);
+        var entry = Path.Combine(Policy.DirectoryPath, "summary-outbox", id + ".json");
+        File.AppendAllText(entry, new string(' ', 65536));
+        Assert.False(await outbox.FlushAsync(default));
+        Assert.Equal(0, service.Calls);
+        Assert.True(File.Exists(Path.Combine(Policy.DirectoryPath, id + ".retry")));
+    }
+
+    [Fact]
+    public async Task RestartsCannotRebindARetryOrLoseTheAcknowledgement()
+    {
+        Configure(Policy);
+        var clock = new Clock();
+        using var service = new Service(id) { Offline = false, LoseReply = false };
+        using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
+        var bytes = CloudClientFixture.Summary(id, Policy);
+        var outbox = new CloudOutbox(Policy, PolicyPath, client, clock);
+        await outbox.EnqueueAsync(id, bytes, null, default);
+        var retry = Path.Combine(Policy.DirectoryPath, id + ".retry");
+        var metadata = File.ReadAllBytes(retry);
+        Assert.DoesNotContain(Convert.ToBase64String(bytes), Encoding.UTF8.GetString(metadata));
+        var corrupt = System.Text.Json.Nodes.JsonNode.Parse(metadata)!;
+        corrupt["entry"]!["sha256"] = new string('9', 64);
+        File.WriteAllText(retry, corrupt.ToJsonString());
+        Assert.False(await outbox.FlushAsync(default));
+        Assert.Equal(0, service.Calls);
+        File.Delete(retry);
+        Assert.False(await outbox.FlushAsync(default));
+        Assert.Equal(0, service.Calls);
+        File.WriteAllBytes(retry, metadata);
+        Assert.True(await outbox.FlushAsync(default));
+
+        // Process loss between QA's durable acknowledgement and the local receipt.
+        var transfer = Path.Combine(Policy.DirectoryPath, "runs", id, "transfer.json");
+        File.Delete(transfer);
+        File.WriteAllBytes(retry, metadata);
+        Assert.True(await new CloudOutbox(Policy, PolicyPath, client, clock).FlushAsync(default));
+        Assert.Contains("Submitted", File.ReadAllText(transfer));
+        Assert.Equal(bytes, Assert.Single(service.Requests));
+        Assert.False(File.Exists(retry));
+    }
+
+    [Theory]
+    [InlineData("../outside", "ProfileOrganizationInvalid")]
+    [InlineData("org?project=p", "ProfileOrganizationInvalid")]
+    [InlineData("team-1_2", "ProfileOriginOrProjectInvalid")]
+    public async Task ProfileOrganizationIsAnIdentifierAndNeverAnArbitraryLink(string organization, string code)
+    {
+        using var output = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync(["profile", "add", "runner", "--pipeline", "unused",
+            "--origin", "invalid", "--project", Policy.Project, "--device", "lab", "--organization-id", organization,
+            "--github-source", "--json"], output));
+        Assert.Contains(code, output.ToString());
+    }
+
     public void Dispose() => Directory.Delete(root, true);
-    private sealed class Clock : TimeProvider
+    internal sealed class Clock : TimeProvider
     {
         internal DateTimeOffset Now = DateTimeOffset.UtcNow;
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
-    private sealed class Service(string id) : HttpMessageHandler
+    internal sealed class Service(string id, string project = "outbox") : HttpMessageHandler
     {
         internal readonly List<byte[]> Requests = [];
         internal int Calls;
@@ -40,13 +242,13 @@ public sealed class CloudOutboxTests : IDisposable
             Assert.Equal("https", request.RequestUri!.Scheme);
             if (Offline) throw new HttpRequestException();
             await Task.Delay(Latency, token);
-            if (request.RequestUri.PathAndQuery == "/api/v1/projects/outbox/runner/token?scope=runs:write")
+            if (request.RequestUri.PathAndQuery == $"/api/v1/projects/{project}/runner/token?scope=runs:write")
             {
                 Assert.Equal("credential", request.Headers.Authorization?.Parameter);
                 OnExchange?.Invoke();
                 return CloudClientFixture.Grant("runs:write", expired: ExpiredGrant);
             }
-            Assert.Equal("/api/v1/projects/outbox/runner/runs", request.RequestUri.AbsolutePath);
+            Assert.Equal($"/api/v1/projects/{project}/runner/runs", request.RequestUri.AbsolutePath);
             Assert.Equal("short-lived", request.Headers.Authorization?.Parameter);
             Requests.Add(await request.Content!.ReadAsByteArrayAsync(token));
             if (LoseReply) { LoseReply = false; throw new HttpRequestException(); }
@@ -64,7 +266,7 @@ public sealed class CloudOutboxTests : IDisposable
         using var service = new Service(id) { Offline = false, LoseReply = false, Latency = TimeSpan.FromSeconds(4.2) };
         using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
         var box = new CloudOutbox(Policy, PolicyPath, client, TimeProvider.System);
-        box.Enqueue(id, CloudClientFixture.Summary(id, Policy));
+        await box.EnqueueAsync(id, CloudClientFixture.Summary(id, Policy), null, default);
         using (await CloudRegistration.LockAsync(target, default, ".attempt"))
         {
             Assert.False(await box.FlushAsync(default));
@@ -113,18 +315,18 @@ public sealed class CloudOutboxTests : IDisposable
         using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
         var box = new CloudOutbox(Policy, PolicyPath, client, clock);
         var bytes = CloudClientFixture.Summary(id, Policy);
-        box.Enqueue(id, bytes);
+        await box.EnqueueAsync(id, bytes, null, default);
         Assert.False(await box.FlushAsync(default));
         Assert.Equal(1, service.Calls);
         Assert.Empty(service.Requests);
-        Assert.Single(Directory.GetFiles(Policy.DirectoryPath, "*.pending"));
+        Assert.Equal(id, Assert.Single(new RunOutbox(Policy.DirectoryPath).PendingSummaryIds(client.RegistrationKey)));
 
         service.ExpiredGrant = false;
         clock.Now += TimeSpan.FromSeconds(2);
         Assert.True(await box.FlushAsync(default));
         Assert.Equal(3, service.Calls);
         Assert.Equal(bytes, Assert.Single(service.Requests));
-        Assert.Empty(Directory.GetFiles(Policy.DirectoryPath, "*.pending"));
+        Assert.Empty(new RunOutbox(Policy.DirectoryPath).PendingSummaryIds(client.RegistrationKey));
     }
 
     [Fact]
@@ -136,7 +338,7 @@ public sealed class CloudOutboxTests : IDisposable
         Configure(Policy);
         CloudOutbox Open() => new(Policy, PolicyPath, client, clock);
         var bytes = CloudClientFixture.Summary(id, Policy);
-        Open().Enqueue(id, bytes);
+        await Open().EnqueueAsync(id, bytes, null, default);
         Assert.False(await Open().FlushAsync(default));
         service.Offline = false;
         Assert.False(await Open().FlushAsync(default));
@@ -149,7 +351,7 @@ public sealed class CloudOutboxTests : IDisposable
         Assert.True(await Open().FlushAsync(default));
         Assert.Equal(2, service.Requests.Count);
         Assert.All(service.Requests, request => Assert.Equal(bytes, request));
-        Assert.Empty(Directory.GetFiles(Policy.DirectoryPath, "*.pending"));
+        Assert.Empty(new RunOutbox(Policy.DirectoryPath).PendingSummaryIds(client.RegistrationKey));
     }
 
     [Theory]
@@ -172,8 +374,12 @@ public sealed class CloudOutboxTests : IDisposable
         else if (field == "exit") body["cli"]!["exitCode"] = 10;
         else if (field == "version") body["schemaVersion"] = "1";
         else body[field] = "C:/Private/game.exe";
-        box.Enqueue(id, JsonSerializer.SerializeToUtf8Bytes(body));
+        var malformed = JsonSerializer.SerializeToUtf8Bytes(body);
+        var error = await Record.ExceptionAsync(() => box.EnqueueAsync(id, malformed, null, default));
+        Assert.True(error is InvalidDataException or JsonException);
+        var original = SeedLegacy(malformed, DateTimeOffset.MinValue);
         Assert.False(await box.FlushAsync(default));
+        Assert.True(File.Exists(original));
         Assert.Equal(0, service.Calls);
         Assert.Empty(service.Requests);
     }
@@ -185,8 +391,7 @@ public sealed class CloudOutboxTests : IDisposable
         using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
         Configure(Policy);
         var box = new CloudOutbox(Policy, PolicyPath, client, TimeProvider.System);
-        box.Enqueue(id, CloudClientFixture.Summary(id, Policy));
-        var file = Assert.Single(Directory.GetFiles(Policy.DirectoryPath, "*.pending"));
+        var file = SeedLegacy(CloudClientFixture.Summary(id, Policy), DateTimeOffset.MinValue);
         var disabled = Policy with { Enabled = false };
         var config = Path.Combine(root, "disabled.json");
         File.WriteAllBytes(config, JsonSerializer.SerializeToUtf8Bytes(disabled, CloudDeliveryPolicy.Json));
@@ -214,7 +419,7 @@ public sealed class CloudOutboxTests : IDisposable
         using var client = CloudClientFixture.Open(service, root, project: Policy.Project);
         var box = new CloudOutbox(Policy, PolicyPath, client, TimeProvider.System);
         foreach (var runId in new[] { id, Guid.NewGuid().ToString("N") })
-            box.Enqueue(runId, CloudClientFixture.Summary(runId, Policy));
+            await box.EnqueueAsync(runId, CloudClientFixture.Summary(runId, Policy), null, default);
         void Disable() => Configure(Policy with { Enabled = false });
         if (duringExchange) service.OnExchange = () =>
         {
@@ -225,7 +430,7 @@ public sealed class CloudOutboxTests : IDisposable
         Assert.False(await box.FlushAsync(default));
         Assert.Empty(service.Requests);
         Assert.Equal(duringExchange ? 2 : 0, service.Calls);
-        Assert.Equal(2, Directory.GetFiles(Policy.DirectoryPath, "*.pending").Length);
+        Assert.Equal(2, new RunOutbox(Policy.DirectoryPath).PendingSummaryIds(client.RegistrationKey).Count());
     }
 
     [Fact]

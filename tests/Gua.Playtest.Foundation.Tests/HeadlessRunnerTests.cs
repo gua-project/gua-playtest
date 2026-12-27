@@ -12,7 +12,10 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed class HeadlessRunnerTests : IDisposable
 {
-    readonly string state = Directory.CreateTempSubdirectory().FullName;
+    // The macOS temporary directory can have a symlinked ancestor. Use the same
+    // private, link-free fixture root as CloudOutboxTests for normal submissions.
+    private readonly string state = Directory.CreateDirectory(
+        Path.Combine(AppContext.BaseDirectory, "headless-" + Guid.NewGuid().ToString("N"))).FullName;
     public void Dispose() => Directory.Delete(state, true);
 
     private static readonly RunnerEndpoint Endpoint = new("https://cloud.example", "project");
@@ -87,12 +90,44 @@ public sealed class HeadlessRunnerTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task NeitherStandaloneNorAttemptQueuesWriteThroughALinkedStateDirectory()
+    {
+        var target = Directory.CreateDirectory(Path.Combine(state, "target"));
+        var link = Path.Combine(state, "alias");
+        await CliEntryTests.CreateDirectoryLink(link, target.FullName);
+        try
+        {
+            var policy = new CloudDeliveryPolicy(true, "https://cloud.example", "project", "runner", link,
+                "device", "Windows", "manual", "build", "scenario", "v1");
+            var file = Path.Combine(state, "policy.json");
+            File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(policy, CloudDeliveryPolicy.Json));
+            using var client = CloudClientFixture.Open(new Service((_, _, _) =>
+                throw new InvalidOperationException("Unexpected request")), state);
+            var id = Guid.NewGuid().ToString("N");
+            var standalone = new CloudOutbox(policy, file, client, TimeProvider.System);
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                standalone.EnqueueAsync(id, CloudClientFixture.Summary(id, policy), null, default));
+            Assert.Equal("LinkedArtifactPath", error.Message);
+
+            var payload = CloudClientFixture.Summary(id, policy, new string('a', 40));
+            var attempt = new QaSubmission(policy, file, client, Path.Combine(link, "attempt-runs"), id, null,
+                QaRunReport.Hash(payload), new(Assignment, id), 0);
+            error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                attempt.PrepareAsync(QaSubmission.Parse(payload), false, default));
+            Assert.Equal("LinkedArtifactPath", error.Message);
+            Assert.Empty(target.EnumerateFileSystemInfos());
+        }
+        finally { Directory.Delete(link); }
+    }
+
     [Theory]
     [InlineData("accepted")]
     [InlineData("mismatch")]
     [InlineData("lost")]
     [InlineData("corrupt")]
     [InlineData("rebind")]
+    [InlineData("foreign-ack")]
     [InlineData("exit")]
     [InlineData("disabled")]
     public async Task RegisteredRunnerRecoversOnlyOriginalAttempt(string disposition)
@@ -128,11 +163,22 @@ public sealed class HeadlessRunnerTests : IDisposable
         Assert.Empty(completions);
         var restarted = Runner(jobs, (_, _) => throw new InvalidOperationException("game ran twice"), submissions: submit);
         expired = disposition == "lost";
-        if (disposition is "disabled" or "corrupt" or "rebind" or "exit")
+        if (disposition is "disabled" or "corrupt" or "rebind" or "exit" or "foreign-ack")
         {
-            if (disposition != "disabled")
+            var pending = Path.Combine(dir.FullName, "playtest-upload.json");
+            if (disposition == "foreign-ack")
             {
-                var pending = Path.Combine(dir.FullName, "playtest-upload.json");
+                // A genuine QA acknowledgement for identical bytes in a different lease.
+                var foreign = Path.Combine(state, "other");
+                var submission = new QaSubmission(policy, file, submit, foreign, runId, null, QaRunReport.Hash(payload),
+                    new(Assignment with { AttemptId = "B" }, runId), 0);
+                await submission.PrepareAsync(QaSubmission.Parse(payload), false, default);
+                await submission.SendAsync(default);
+                File.Copy(Path.Combine(foreign, "summary-outbox", runId + ".json"),
+                    Path.Combine(dir.FullName, "attempt-runs", "summary-outbox", runId + ".json"), true);
+            }
+            else if (disposition != "disabled")
+            {
                 var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(pending))!;
                 if (disposition == "rebind") json["job"]!["assignment"]!["attemptId"] = "different";
                 else if (disposition == "exit") json["exit"] = 1;
@@ -141,7 +187,8 @@ public sealed class HeadlessRunnerTests : IDisposable
             }
             else File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(policy with { Enabled = false }, CloudDeliveryPolicy.Json));
             await Assert.ThrowsAsync<InvalidDataException>(() => restarted.PollAsync(default));
-            Assert.Single(sent);
+            Assert.True(File.Exists(pending));
+            Assert.Equal(disposition == "foreign-ack" ? 2 : 1, sent.Count);
             Assert.Empty(completions);
             return;
         }
@@ -275,7 +322,7 @@ public sealed class HeadlessRunnerTests : IDisposable
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Created) { Content = JsonContent.Create(new { runId }) });
         }), Path.Combine(state, "standalone"));
         var outbox = new CloudOutbox(policy, file, submit, TimeProvider.System);
-        outbox.Enqueue(runId, CloudClientFixture.Summary(runId, policy));
+        await outbox.EnqueueAsync(runId, CloudClientFixture.Summary(runId, policy), null, default);
         var phases = new List<string>();
         var overlaps = new List<string>();
         using var jobs = Jobs(async (path, _, ct) =>
@@ -295,10 +342,11 @@ public sealed class HeadlessRunnerTests : IDisposable
         Assert.Equal("complete", phases.Last());
         Assert.Empty(overlaps);
         Assert.Equal(0, sent);
-        Assert.Single(Directory.GetFiles(policy.DirectoryPath, "*.pending"));
+        var queue = new Gua.Reporting.Cloud.RunOutbox(policy.DirectoryPath);
+        Assert.Equal(runId, Assert.Single(queue.PendingSummaryIds(submit.RegistrationKey)));
         Assert.True(await outbox.FlushAsync(default));
         Assert.Equal(1, sent);
-        Assert.Empty(Directory.GetFiles(policy.DirectoryPath, "*.pending"));
+        Assert.Empty(queue.PendingSummaryIds(submit.RegistrationKey));
     }
 
     [Fact]

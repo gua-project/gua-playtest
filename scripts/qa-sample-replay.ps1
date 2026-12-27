@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$Godot,
     [Parameter(Mandatory)][string]$Sample,
     [Parameter(Mandatory)][string]$PluginDirectory,
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [string]$LegacySample
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Windows required' }
@@ -72,16 +73,43 @@ function Invoke-SampleRun([string]$Name, [string[]]$Command) {
         throw "$Name did not confirm the Goal and cleanup"
     }
     if (Get-Process -Id $info.ownedProcessId -ErrorAction SilentlyContinue) { throw "$Name left the game running" }
+    $report = Invoke-SampleCommand "$Name-report" @('report', '--run', $info.artifactDirectory, '--allow-root', $root)
+    if ($info.qaReport.state -cne 'Saved' -or $report.details.qaReport.state -cne 'Saved' -or
+        $report.details.qaReport.transfer -cne 'LocalOnly' -or $report.details.run.runId -cne $info.runId) {
+        throw "$Name did not produce a verifiable offline QA report"
+    }
     return $info
 }
-$click = Invoke-SampleRun 'click' @('click-run', '--scenario', $scenarioPath, '--target-id', 'start')
-$recordings = @(Get-ChildItem -LiteralPath $click.artifactDirectory -Recurse -Filter recording.json -File)
-if ($recordings.Count -ne 1) { throw 'Expected one official recording' }
 $managed = Join-Path $root 'plans'
-$candidate = Invoke-SampleCommand 'candidate' @('plan', 'create', '--managed-root', $managed, '--allow-root', $root,
-    '--scenario', $scenarioPath, '--recording', $recordings[0].FullName, '--timing', 'conditionSynchronized')
+if ($LegacySample) {
+    # A trusted output of a previous version of this script. Use its exact scenario
+    # bytes and frozen Recording, with a fresh game copy and save directory.
+    $inputRoot = (Resolve-Path -LiteralPath $LegacySample).Path
+    $prior = @(Get-ChildItem -LiteralPath (Join-Path $inputRoot 'click-runs') -Directory)
+    if ($prior.Count -ne 1) { throw 'Expected exactly one historical click Run' }
+    $run = $prior[0].FullName
+    $before = @(Get-ChildItem -LiteralPath $run -File -Recurse -Force | Get-FileHash)
+    $old = Invoke-SampleCommand 'legacy-report' @('report', '--run', $run, '--allow-root', $inputRoot)
+    $click = $old.details.run
+    if ($click.runId -cne $prior[0].Name -or $click.state -cne 'Passed' -or
+        $old.details.qaReport.state -cnotin @('NotRecorded', 'ManifestOnly')) { throw 'Legacy report mismatch' }
+    $scenarioPath = Join-Path $inputRoot 'scenario.json'
+    $source = @('--from-run', $run)
+} else {
+    $inputRoot = $root
+    $click = Invoke-SampleRun 'click' @('click-run', '--scenario', $scenarioPath, '--target-id', 'start')
+    $recordings = @(Get-ChildItem -LiteralPath $click.artifactDirectory -Recurse -Filter recording.json -File)
+    if ($recordings.Count -ne 1) { throw 'Expected one official recording' }
+    $source = @('--recording', $recordings[0].FullName)
+}
+$candidate = Invoke-SampleCommand 'candidate' (@('plan', 'create', '--managed-root', $managed, '--allow-root', $inputRoot,
+    '--scenario', $scenarioPath, '--timing', 'conditionSynchronized') + $source)
 $trial = Invoke-SampleRun 'trial' @('replay-run', '--managed-root', $managed, '--plan', $candidate.details.plan, '--allow-candidate')
 if ($trial.trialState -ne 'Saved' -or !$trial.progress.planCompleted -or $trial.acceptedAtStart -or $trial.runId -eq $click.runId) {
     throw 'Expected a new, complete candidate trial'
+}
+if ($LegacySample) {
+    $after = @(Get-ChildItem -LiteralPath $run -File -Recurse -Force | Get-FileHash)
+    if (Compare-Object $before $after -Property Path, Hash) { throw 'Historical Run was modified' }
 }
 [pscustomobject]@{ click = $click.runId; trial = $trial.runId; gameSha256 = $hash; output = $root }

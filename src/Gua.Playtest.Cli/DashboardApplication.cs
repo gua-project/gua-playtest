@@ -68,7 +68,7 @@ public static class DashboardApplication
                 else if (path.StartsWith("/api/runs/", StringComparison.Ordinal))
                 {
                     var detail = index.ReadReview(path["/api/runs/".Length..], includeVideo: false, token);
-                    body = JsonSerializer.SerializeToUtf8Bytes(LocalReport.Project(detail, dashboard: true), Json);
+                    body = JsonSerializer.SerializeToUtf8Bytes(LocalReport.Project(detail, dashboard: true, QaReportStatus.Read(detail, token)), Json);
                     response.ContentType = "application/json; charset=utf-8";
                 }
                 else if (path.StartsWith("/video/", StringComparison.Ordinal))

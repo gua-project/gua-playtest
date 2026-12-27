@@ -141,6 +141,10 @@ rows return the existing platform refusal before game composition. Retain exact
 tree, first failure artifacts and per-stage evidence. A passing local consumer
 cannot establish every #18/#26 browser or real-Runner acceptance condition.
 `pipeline --upload` and `cloud-flush` implement opt-in delivery of correlated
-result summaries using the Cloud Runner token and external Run APIs. See the
+result summaries using the Cloud Runner token and external Run APIs.
+[QA reporting](qa-reporting.md) owns the durable summary queue and transfer
+receipts. Playtest validates the permitted projection and policy on each send.
+The optional organization ID lets a local review link to the acknowledged
+Playtest Run. Opening a report performs no request to that origin. See the
 [Cloud delivery policy and outbox](cli.md#cloud-への結果送信と再送windows)
 for authorization, retry and recovery.

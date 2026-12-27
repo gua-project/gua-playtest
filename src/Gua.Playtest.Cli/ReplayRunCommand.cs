@@ -228,8 +228,9 @@ internal static class ReplayRunCommand
             }
             var exit = completion.ExitCode(outcome.Run);
             if (exit == 0 && replay.Completion == CompletionPolicy.AfterPlan && trialState != "Saved") exit = 11;
+            var qaReport = await QaRunReport.PublishAsync(store, exit);
             return await CommandOutput.WriteAsync(output, diagnostics, json, outcome.Run.Primary.Status.ToString(), outcome.Run.Primary.Cause.Reason.ToString(), exit,
-                new { runId = store.RunId, artifactDirectory = store.DirectoryPath, connection = connector.Status(outcome.Run.Primary.Cause.Reason), ownedProcessId = launcher.Process?.ProcessId,
+                new { runId = store.RunId, artifactDirectory = store.DirectoryPath, qaReport, connection = connector.Status(outcome.Run.Primary.Cause.Reason), ownedProcessId = launcher.Process?.ProcessId,
                     preparation = artifacts.PreparationSummary, setupClick = artifacts.SetupResult, currentRestorable = false,
                     phase = outcome.Run.Primary.Cause.Phase.ToString(), origin = outcome.Run.Primary.Cause.Origin.ToString(),
                     effectiveEnvironmentSha256 = runtimeHash, driver = driverName, click = lastClick,

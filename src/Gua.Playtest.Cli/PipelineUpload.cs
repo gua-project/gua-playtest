@@ -41,7 +41,7 @@ internal static class PipelineUpload
                 var projection = attempt.Source is null ? policy : policy with { BuildId = productBuildId ?? throw new InvalidDataException() };
                 var payload = await CloudDelivery.ProjectAsync(projection, start, document.RootElement, runExit,
                     sha.ToLowerInvariant(), attempt.Source is null ? "manual" : "automatic");
-                attempt.Pending = new(policy, file, payload);
+                attempt.Pending = new(policy, file, payload, QaRunSource.From(document.RootElement));
                 return runExit;
             }
         }
@@ -62,7 +62,9 @@ internal static class PipelineUpload
                 var payload = await CloudDelivery.ProjectAsync(policy, start, run, runExit);
                 using var client = CloudDelivery.Client(policy);
                 var outbox = new CloudOutbox(policy, policyPath, client, TimeProvider.System);
-                outbox.Enqueue(start.RunId, payload);
+                // The Run has settled. Finish the approved local handoff even if the
+                // caller interrupted delivery. The network step still observes cancellation.
+                await outbox.EnqueueAsync(start.RunId, payload, QaRunSource.From(run), CancellationToken.None);
                 delivery = await outbox.DeliverAsync(start.RunId, token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { delivery = "Interrupted"; }

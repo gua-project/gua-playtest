@@ -74,6 +74,8 @@ Windows で起動した Player では、通常の UI を読み取るだけの接
 
 ## QA へ渡す資料を選ぶ
 
+**録画を Cloud に共有する予定なら、実行時に Playtest の `--upload` を付けずに進めてください。** 録画の申告は QA での初回登録時に行います。サマリーだけを登録した Run には後から録画を追加できません。[登録方法の選択](qa-reporting.md#cloud-に登録する前に選ぶ) を確認してください。
+
 [Playtest と QA の分担](https://github.com/gua-project/gua-playtest/issues/92) に従い、CLI は確認とローカルへの書き出しまでを担当します。録画ごとに対象を確認します。上のサンプルでは `count-1` を進捗として選択しています。
 
 ```powershell
@@ -91,7 +93,15 @@ $dest = (New-Item -ItemType Directory -Path ./artifacts/approved).FullName
 & $cli @read @selection --qa-video $preview.approvalSha256 --approve-sharing $preview.runId --reviewed-for-secrets --qa-output-root $dest --allow-root $dest > "$dest/prepared.json"
 ```
 
-`$dest/<RunId>/artifacts.json` が QA の入力一覧です。`prepared.json` はコマンド応答で、`details.playtestProgress` が選択済みの進捗です。`PreparedForQA` でも転送は `NotSent` です。確認した資料を対応版の QA に渡した後のレポート作成、解析や送信の許可、キュー、再送は QA が担当します。元の Run の状態は変えません。
+`$dest/<RunId>/artifacts.json` が録画を承認したときの QA の入力一覧です。通常保存する [基本 4 文書の索引](qa-reporting.md) とは別に作成します。`prepared.json` はコマンド応答です。`--qa-checkpoint` を指定した場合だけ、選択済みの `details.playtestProgress` と同じ内容を `$dest/<RunId>/playtest-progress.json` にも保存します。`PreparedForQA` でも転送は `NotSent` です。確認した資料を対応版の QA に渡した後のレポート作成、解析や送信の許可、キュー、再送は QA が担当します。元の Run の状態は変えません。
+
+[QA #65](https://github.com/gua-project/gua-qa/issues/65) 対応版で収録後の区間を見積もる場合は、上記の `$dest` を新しい非公開ディレクトリ内の `runs` にします。たとえば `$state = (New-Item -ItemType Directory ./artifacts/qa-state).FullName`、`$dest = (New-Item -ItemType Directory "$state/runs").FullName` を書き出し前に実行します。選択したチェックポイントの前後 1 秒を確認する例です。
+
+```powershell
+gua-qa analyze --state-directory $state --run $preview.runId --events checkpoint --before-seconds 1 --after-seconds 1 --estimate
+```
+
+見積もりでは AI に素材を送信しません。`localHandoffOnly` は QA のローカル入力、`unmappedEvents` は対応フレームを特定できないイベントがあることを示します。実際の外部 AI 送信、別 Run との比較、Cloud への任意転送は QA 側で個別に指定します。Planner の許可や今回の書き出しは AI 送信への同意に使えません。
 
 長い演出の例を [検証した QA ソース](run-evidence.md) でローカル照合する場合は、次の任意試験を使います。新しい出力へ複製して QA の公開 API で読みます。PowerShell 7.6 と .NET 10 用の対応アセンブリが必要です。
 

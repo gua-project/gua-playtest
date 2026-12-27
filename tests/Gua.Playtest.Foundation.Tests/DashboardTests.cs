@@ -154,11 +154,36 @@ public sealed class DashboardTests : IDisposable
     [Fact]
     public async Task Missing_old_identity_stays_unknown_but_result_is_retained()
     {
-        Save(identity: false); var snapshot = await Index().ReadAsync();
+        var store = Save(identity: false);
+        var index = Index();
+        var snapshot = await index.ReadAsync();
         Assert.Null(snapshot.Runs[0].BuildId); Assert.Null(snapshot.Runs[0].ScenarioSha256);
         Assert.Equal(ResultStatus.Passed, snapshot.Runs[0].Result!.Status);
         Assert.Equal("Unrun", DashboardIndex.Select(snapshot, "buildA", EnvironmentHash)[0].State);
         Assert.Equal("s1", snapshot.Runs[0].ScenarioId);
+        var review = index.ReadReview(snapshot.Runs[0].Key, false, default);
+        Assert.Equal("Legacy", review.CheckpointState);
+        Assert.Equal("Unbound", review.Video.State);
+        var detail = JsonSerializer.SerializeToElement(LocalReport.Project(review, true, QaReportStatus.Read(review, default)),
+            JsonSerializerOptions.Web);
+        var storage = detail.GetProperty("storage");
+        Assert.Equal(store.RunId + "/", storage.GetProperty("directory").GetString());
+        Assert.Equal(1, storage.GetProperty("artifactRoot").GetInt32());
+        Assert.Equal("NotRecorded", detail.GetProperty("qaReport").GetProperty("state").GetString());
+        Assert.Equal("Unavailable", detail.GetProperty("video").GetProperty("sharing").GetString());
+        Assert.DoesNotContain(Path.GetFileName(root), detail.GetRawText());
+
+        using var output = new StringWriter();
+        var command = new[] { "report", "--run", store.DirectoryPath, "--allow-root", root };
+        Assert.Equal(0, await CliApplication.ExecuteAsync([.. command, "--json"], output));
+        var local = JsonSerializer.Deserialize<JsonElement>(output.ToString()).GetProperty("details");
+        Assert.Equal(store.RunId + "/", local.GetProperty("storage").GetProperty("directory").GetString());
+        Assert.Equal("NotRecorded", local.GetProperty("qaReport").GetProperty("state").GetString());
+        Assert.DoesNotContain(Path.GetFileName(root), output.ToString());
+        using var readable = new StringWriter();
+        Assert.Equal(0, await CliApplication.ExecuteAsync(command, readable));
+        Assert.Contains("保存先  " + store.RunId + "/", readable.ToString());
+        Assert.DoesNotContain(Path.GetFileName(root), readable.ToString());
     }
     [Fact]
     public async Task Unsettled_corrupt_read_failures_and_exit11_remain_distinct()
@@ -286,6 +311,11 @@ public sealed class DashboardTests : IDisposable
             var saved = Assert.Single(partial.Runs, r => r.RunId == latest.RunId);
             Assert.Equal("RunUnreadable", saved.State);
             Assert.Equal(ResultStatus.Failed, saved.Result!.Status);
+            var review = index.ReadReview(saved.Key, false, default);
+            Assert.Equal("RunUnreadable", review.CheckpointState);
+            Assert.Equal("Unbound", review.Video.State);
+            Assert.Equal(latest.DirectoryPath, review.DirectoryPath);
+            Assert.Equal(1, review.RootNumber);
             Assert.All(DashboardIndex.Select(partial, "buildA", EnvironmentHash), item =>
             {
                 Assert.Equal("IndexIncomplete", item.State);
@@ -1331,8 +1361,15 @@ public sealed class DashboardTests : IDisposable
     {
         const string secretPath = "private-customer-password"; var directory = Path.Combine(Artifacts, secretPath); Directory.CreateDirectory(directory);
         if (shape != "missing") File.WriteAllText(Path.Combine(directory, "run.json"), shape == "corrupt" ? "{broken" : "{\"kind\":\"other\",\"runId\":\"private-customer-password\"}");
-        var snapshot = await Index().ReadAsync(); var run = Assert.Single(snapshot.Runs);
+        var index = Index();
+        var snapshot = await index.ReadAsync(); var run = Assert.Single(snapshot.Runs);
         Assert.Equal("RunUnreadable", run.State); Assert.StartsWith("Unknown-", run.RunId); Assert.DoesNotContain(secretPath, JsonSerializer.Serialize(snapshot));
+        var review = index.ReadReview(run.Key, false, default);
+        var detail = JsonSerializer.SerializeToElement(LocalReport.Project(review, true, QaReportStatus.Read(review, default)),
+            JsonSerializerOptions.Web);
+        Assert.Equal(JsonValueKind.Null, detail.GetProperty("storage").GetProperty("directory").ValueKind);
+        Assert.Equal(JsonValueKind.Null, detail.GetProperty("storage").GetProperty("artifactRoot").ValueKind);
+        Assert.DoesNotContain(secretPath, detail.GetRawText());
     }
     [Theory]
     [InlineData(29, true)] [InlineData(30, false)]

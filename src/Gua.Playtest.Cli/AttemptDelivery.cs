@@ -21,13 +21,13 @@ internal sealed class AttemptDelivery(RunnerCloudClient jobs, RunnerCloudClient 
         var execution = job with { Assignment = job.Assignment with { BaselineBranch = null, Baselines = null } };
         var pending = new Pending(execution, upload, exit, Digest(execution, upload, exit, false), false);
         Save(pending, false);
-        return await SendAsync(pending, token);
+        return await SendAsync(pending, recovering: false, token);
     }
 
     private static string Digest(JobAttempt job, HeadlessRunner.AttemptUpload upload, int exit, bool accepted) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { job, upload, exit, accepted }, CloudDeliveryPolicy.Json)));
 
-    private async Task<JobResult> SendAsync(Pending pending, CancellationToken token)
+    private async Task<JobResult> SendAsync(Pending pending, bool recovering, CancellationToken token)
     {
         var (job, upload, exit, digest, accepted) = pending;
         if (job is not { Assignment: { } assignment } || !HeadlessRunner.Id(assignment.JobId)
@@ -45,7 +45,11 @@ internal sealed class AttemptDelivery(RunnerCloudClient jobs, RunnerCloudClient 
         {
             try
             {
-                await CloudDelivery.SendAsync(policy, upload.PolicyPath, submissions, job.RunId, upload.Payload, token, job, exit);
+                var queue = new QaSubmission(policy, upload.PolicyPath, submissions,
+                    Path.Combine(state, jobs.RegistrationKey, "attempt-runs"), job.RunId, upload.Source,
+                    Convert.ToHexStringLower(SHA256.HashData(upload.Payload)), job, exit);
+                await queue.PrepareAsync(summary.RootElement, recovering, token);
+                await queue.SendAsync(token);
             }
             catch (HttpRequestException e) when (e.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Conflict)
             {
@@ -70,7 +74,7 @@ internal sealed class AttemptDelivery(RunnerCloudClient jobs, RunnerCloudClient 
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
         try
         {
-            var result = await SendAsync(pending, deadline.Token);
+            var result = await SendAsync(pending, recovering: true, deadline.Token);
             var assignment = pending.Job.Assignment;
             string outcome = "CliExit" + result.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var body = result.RegisteredRunId == null ? JsonSerializer.SerializeToElement(new { outcome })

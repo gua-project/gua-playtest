@@ -108,7 +108,7 @@ public static class CliApplication
             help += "\ngua-playtest cloud-flush --config <absolute-cloud-policy> [--watch]";
             help += "\ngua-playtest build --config <local-json>";
             help += "\ngua-playtest source-prepare --repository <github-https-url.git> --trusted-ref <full-ref> --sha <commit> --root <private-directory> --checkout <name>";
-            help += "\ngua-playtest profile add <name> --pipeline <absolute-local-json> --origin <https-origin> --project <id> --device <id> [--github-source]";
+            help += "\ngua-playtest profile add <name> --pipeline <absolute-local-json> --origin <https-origin> --project <id> --device <id> [--organization-id <id>] [--github-source]";
             help += "\ngua-playtest headless [--connect --origin <https-origin> --project <id> --profiles <json> --state <private-directory>]";
             help += "\ngua-playtest cloud-auth forget --origin <https-origin> --project <id> (Windows)";
             help += "\ngua-playtest observe-run --scenario <file> --environment <file> --executable <game.exe> --executable-sha256 <hash> --working-directory <dir> --output-root <private-dir> --allow-root <root> (Windows, observation-only; see docs/observation-runtime.md)";

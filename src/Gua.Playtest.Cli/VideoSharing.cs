@@ -12,7 +12,13 @@ internal static class VideoSharing
     private const string Rejected = "VideoSharingRejected";
     private sealed record Reference(string RunId, string Kind, string Path, long Bytes, string Sha256,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ArtifactId);
-    private static readonly JsonDocumentOptions Strict = new() { AllowDuplicateProperties = false };
+
+    // A candidate still needs the same document and video binding checks for
+    // both the displayed sharing status and the actual preview.
+    internal static bool HasPreviewInputs(RunReview review) =>
+        review.Run is { Result: not null } run && Guid.TryParseExact(run.RunId, "N", out var id) && id.ToString("N") == run.RunId &&
+        review.Video is { ManifestSha256: not null, Binding: { Format: "mp4", Timeline: not null }, Timeline: not null } &&
+        CheckpointLabel.ValidId(run.ScenarioId) && CheckpointLabel.ValidId(run.DefinitionVersion) && CheckpointLabel.ValidId(run.BuildId);
 
     internal static async Task<int> ExecuteAsync(string directory, string[] roots, string requested, string? destination,
         string? approvedRun, bool reviewed, string[] ids, TextWriter output, TextWriter diagnostics, CancellationToken token)
@@ -25,48 +31,18 @@ internal static class VideoSharing
         var review = await DashboardIndex.ReadStoredReviewAsync(directory, roots, false, token);
         var video = review.Video;
         var run = review.Run;
-        if (run.Result is not { } result || !Guid.TryParseExact(run.RunId, "N", out var guid) ||
-            guid.ToString("N") != run.RunId || (!preview && approvedRun != run.RunId) ||
-            video.ManifestSha256 is null || video.Binding is not { Timeline: { } timeline } manifest ||
-            video.Timeline is not { } index || manifest.Format != "mp4" ||
-            !CheckpointLabel.ValidId(run.ScenarioId) || !CheckpointLabel.ValidId(run.DefinitionVersion) ||
-            !CheckpointLabel.ValidId(run.BuildId)) throw new InvalidDataException(Rejected);
+        if (!HasPreviewInputs(review) || !preview && approvedRun != run.RunId) throw new InvalidDataException(Rejected);
+        var manifest = video.Binding!;
         var progress = ids.Length == 0 ? null : CheckpointSharing.Prepare(review, ids, run.RunId);
-        var files = new List<Reference>();
-        foreach (var role in new[] { "run", "primary", "completion", "result" })
-        {
-            var name = role + ".json";
-            var bytes = Read(directory, name, token);
-            using var doc = JsonDocument.Parse(bytes, Strict);
-            var root = doc.RootElement;
-            if (root.GetProperty("runId").GetString() != run.RunId) throw new InvalidDataException(Rejected);
-            if (role == "primary")
-            {
-                var primary = root.GetProperty("result");
-                var cause = primary.GetProperty("cause");
-                if (root.GetProperty("kind").GetString() != "playtestPrimaryStorage" ||
-                    root.GetProperty("storageVersion").GetInt32() != 1 ||
-                    primary.GetProperty("status").GetString() != result.Status.ToString() ||
-                    cause.GetProperty("reason").GetString() != result.Reason || cause.GetProperty("phase").GetString() != result.Phase ||
-                    cause.GetProperty("origin").GetString() != result.Origin) throw new InvalidDataException(Rejected);
-            }
-            if (role == "completion")
-            {
-                var reasons = root.GetProperty("postProcessing").EnumerateArray().Select(p => p.GetProperty("reason").GetString()).Distinct();
-                if (!reasons.SequenceEqual(result.PostProcessing.Reasons) ||
-                    result.PostProcessing.Complete != reasons.All(reason => reason == "Cancelled") ||
-                    root.GetProperty("video").GetProperty("sha256").GetString() != video.ManifestSha256)
-                    throw new InvalidDataException(Rejected);
-            }
-            files.Add(new(run.RunId, "playtest-" + role, name, bytes.Length, VideoBundle.Hash(bytes), null));
-        }
+        var snapshot = QaRunReport.VerifyReview(review, token);
+        var files = snapshot.Files.Select(file => new Reference(file.RunId, file.Kind, file.Path, file.Bytes, file.Sha256, null)).ToList();
         void Asset(string role, string name, VideoAsset? asset)
         {
             if (asset is not null) files.Add(new(run.RunId, "playtest-" + role, "video/" + name,
                 asset.Bytes, asset.Sha256, asset.ArtifactId));
         }
-        Asset("video", "movie.mp4", index.Video);
-        Asset("timeline", "timeline.json", timeline);
+        Asset("video", "movie.mp4", video.Timeline!.Video);
+        Asset("timeline", "timeline.json", manifest.Timeline);
         Asset("actions", "actions.json", manifest.Actions);
         Asset("states", "states.json", manifest.States);
         var inventory = JsonSerializer.SerializeToUtf8Bytes(files, JsonSerializerOptions.Web);
@@ -95,6 +71,9 @@ internal static class VideoSharing
                 await WriteAsync(Path.Combine(staging, file.Path), data, token);
             }
             await WriteAsync(Path.Combine(staging, "artifacts.json"), inventory, token);
+            if (progress is not null)
+                await WriteAsync(Path.Combine(staging, "playtest-progress.json"),
+                    JsonSerializer.SerializeToUtf8Bytes(progress, JsonSerializerOptions.Web), token);
             token.ThrowIfCancellationRequested();
             Directory.Move(staging, target);
         }
@@ -106,14 +85,7 @@ internal static class VideoSharing
     private static byte[] Read(string directory, string name, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var path = Path.Combine(directory, name);
-        RunArtifactStore.CheckPath(path);
-        using var stream = FileIdentity.OpenRegular(path).Stream;
-        _ = FileIdentity.Read(stream.SafeFileHandle, singleLink: true);
-        if (stream.Length is < 1 or > 16 * 1024 * 1024) throw new InvalidDataException(Rejected);
-        var bytes = new byte[checked((int)stream.Length)];
-        stream.ReadExactly(bytes);
-        return bytes;
+        return QaRunReport.Read(directory, name, 16 * 1024 * 1024);
     }
 
     private static async Task WriteAsync(string path, byte[] bytes, CancellationToken token)

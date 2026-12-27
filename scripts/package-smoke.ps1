@@ -97,6 +97,9 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     $review = Assert-Cli $Command @('report','--allow-root',$directory,'--run',$explore.artifactDirectory,
         '--output',$reportPath) 0 'SavedRunRead' -PassThru
     if ($review.run.runId -cne $explore.runId -or !$review.goalVerified -or $review.checkpointState -cne 'Saved' -or
+        $review.qaReport.state -cne 'Saved' -or $review.qaReport.transfer -cne 'LocalOnly' -or
+        $review.qaReport.sharing -cne 'NotApproved' -or $review.qaReport.runUrl -or
+        $review.storage.directory -cne ($explore.runId + '/') -or
         $review.run.result.status -cne 'Passed' -or $review.video.state -cne 'NotRequested' -or
         $explore.video.state -cne 'NotRequested' -or $explore.video.transfer -cne 'NotSent' -or
         (Test-Path -LiteralPath (Join-Path $explore.artifactDirectory 'video')) -or
@@ -137,6 +140,19 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
             !$run.postProcessingComplete -or $run.scenarioSha256 -ne (Get-FileHash -LiteralPath $scenarioPath).Hash -or
             $run.recordingSha256 -ne (Get-FileHash -LiteralPath (Join-Path $explore.artifactDirectory 'recording/recording.json')).Hash) {
             throw 'Replay progress or pinned evidence mismatch'
+        }
+    }
+    foreach ($saved in @($turns,$explore,$trial,$adopted)) {
+        $manifest = Join-Path $saved.artifactDirectory 'artifacts.json'
+        $envelope = Get-Content -Raw -LiteralPath (Join-Path $saved.artifactDirectory 'envelope.json') | ConvertFrom-Json
+        if ($saved.qaReport.state -cne 'Saved' -or $saved.qaReport.manifestSha256 -ne (Get-FileHash -LiteralPath $manifest).Hash -or
+            $envelope.runId -cne $saved.runId -or $envelope.testType -cne 'playtest' -or $envelope.exitCode -ne 0 -or
+            $envelope.artifacts.Count -ne 4) { throw 'Missing QA Run or unexpected automatic attachment' }
+        foreach ($role in 'run','primary','completion','result') {
+            $file = Get-Item -LiteralPath (Join-Path $saved.artifactDirectory "$role.json")
+            $ref = $envelope.artifacts | Where-Object Kind -CEQ "playtest-$role"
+            if ($ref.path -cne $file.Name -or $ref.runId -cne $saved.runId -or $ref.bytes -ne $file.Length -or
+                $ref.sha256 -ne (Get-FileHash -LiteralPath $file.FullName).Hash) { throw "QA $role reference mismatch" }
         }
     }
     foreach ($phase in @('turns','explore','trial','adopted')) {

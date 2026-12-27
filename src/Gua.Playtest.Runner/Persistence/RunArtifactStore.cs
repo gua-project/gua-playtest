@@ -29,9 +29,23 @@ public sealed partial class RunArtifactStore
     private bool completedSuccessfully;
     private Gua.Playtest.Runner.Replay.ReplayOutcome? certifiedReplay;
     private bool replayBound;
-    private readonly Dictionary<string, string> publishedHashes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ArtifactFileReference> published = new(StringComparer.Ordinal);
     internal bool MatchesPublishedSummary(string name, byte[] bytes)
-        => publishedHashes.TryGetValue(name, out var expected) && expected == Hash(bytes);
+        => published.TryGetValue(name, out var expected) && expected.Bytes == bytes.Length && expected.Sha256 == Hash(bytes);
+    internal ArtifactFileReference PublishedSummary(string name) => published[name];
+
+    // The CLI publishes this optional index only after settlement and any Replay trial.
+    // Admit the common report and its mutable transfer status against the same byte budget.
+    // A refusal here must never invalidate the already settled Run or a trial.
+    internal void PublishReportManifest(byte[] manifest, int envelopeBytes, int transferBytes, int destinationBytes)
+    {
+        if (!published.ContainsKey("result.json") || manifest.Length > limits.MaxFileBytes ||
+            envelopeBytes > limits.MaxFileBytes || transferBytes > limits.MaxFileBytes || destinationBytes > limits.MaxFileBytes ||
+            usedBytes + manifest.Length + envelopeBytes + transferBytes + destinationBytes > limits.MaxRunBytes)
+            throw new InvalidDataException("ReportSizeExceeded");
+        Publish("artifacts.json", manifest, CancellationToken.None);
+        usedBytes += envelopeBytes + transferBytes + destinationBytes;
+    }
     internal RunIdentity? ReplayIdentity { get; private set; }
     internal int SummaryMaxBytes => limits.MaxFileBytes;
     internal void BindReplay(Gua.Playtest.Runner.Replay.ResolvedReplay replay)
@@ -368,7 +382,7 @@ public sealed partial class RunArtifactStore
                 (decision.ActionId is not null && !Token(decision.ActionId)) || !Token(decision.ReasonCode))
                 throw new InvalidDataException("ReferenceInvalid");
     }
-    private static bool StatusConsistent(PrimaryResult result) => result.Cause.Reason switch
+    internal static bool StatusConsistent(PrimaryResult result) => result.Cause.Reason switch
     {
         RunReason.InvalidContract or RunReason.ObservationContractViolation => result.Status == ResultStatus.Invalid,
         RunReason.Cancelled => result.Status == ResultStatus.Aborted,
@@ -418,7 +432,7 @@ public sealed partial class RunArtifactStore
             reference.FileName.AsSpan().Count('/') > 7) throw new InvalidDataException("ArtifactReceiptInvalid");
         var segments = reference.FileName.Split('/');
         if (segments.Length > 8 || segments.Any(x => !FileSegment(x)) ||
-            new[] { "run.json", "primary.json", "completion.json", "result.json", CheckpointArchive.FileName, "video" }.Contains(segments[0], StringComparer.OrdinalIgnoreCase) ||
+            ReservedName(segments[0]) ||
             reference.Bytes <= 0 || reference.Bytes > limits.MaxFileBytes || reference.Sha256 is null ||
             reference.Sha256.Length != 64 || reference.Sha256.Any(x => !(x is >= '0' and <= '9' or >= 'a' and <= 'f')) ||
             !associated.Add(reference.FileName)) throw new InvalidDataException("ArtifactReceiptInvalid");
@@ -632,7 +646,7 @@ public sealed partial class RunArtifactStore
             MarkPrimaryPublish("primary.move.start", timingOperation);
             File.Move(temporary, Path.Combine(DirectoryPath, name), overwrite: false);
             MarkPrimaryPublish("primary.move.returned", timingOperation);
-            publishedHashes.Add(name, Hash(bytes));
+            published.Add(name, new(name, bytes.Length, Hash(bytes)));
             usedBytes += bytes.Length;
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
@@ -661,6 +675,9 @@ public sealed partial class RunArtifactStore
         char.IsAsciiLetterOrDigit(value[0]) && value.All(x => char.IsAsciiLetterOrDigit(x) || x is '.' or '_' or '-');
     private static bool Sha256(string value) => value is not null && value.Length == 64 &&
         value.All(x => x is >= '0' and <= '9' or >= 'a' and <= 'f');
+    internal static bool ReservedName(string name) => name.ToLowerInvariant() is
+        "run.json" or "primary.json" or "completion.json" or "result.json" or "video" or
+        CheckpointArchive.FileName or "artifacts.json" or "envelope.json" or "transfer.json" or "sharing.json";
     private static bool FileSegment(string value) => Token(value) && value[^1] != '.';
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
     internal sealed class LimitedBuffer(int maximum) : MemoryStream

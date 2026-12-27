@@ -32,16 +32,25 @@ foreach ($name in 'artifacts.json','run.json','result.json','primary.json','comp
     'video/movie.mp4','video/timeline.json','video/actions.json','video/states.json') {
     Copy-Item -LiteralPath "$source/$name" -Destination "$copy/$name"
 }
-$device = [Gua.Reporting.ReportEnvironment]::new('sample', [Guid]::NewGuid(), 'Windows', $run.identity.buildId.Substring(7))
+$device = [Gua.Reporting.ReportEnvironment]::new('sample', [Guid]::Empty, 'Windows', $run.identity.buildId.Substring(7))
 $empty = [Collections.Generic.List[Gua.Reporting.ArtifactReference]]::new()
-$envelope = [Gua.Reporting.ReportEnvelope]::new($id, 'playtest', $device, $null, $run.startedAt, $result.finishedAt,
-    'passed', 0, $empty, $null, $null, $null, $null)
+$envelope = [Gua.Reporting.ReportEnvelope]::new($id, 'playtest', $device, [NullString]::Value, $run.startedAt, $result.finishedAt,
+    $result.status, 0, $empty, [NullString]::Value, [NullString]::Value, $null, $null)
 $token = [Threading.CancellationToken]::None
 $null = $report.SavePlaytestAsync($envelope, $token).GetAwaiter().GetResult()
+# PowerShell otherwise coerces null string constructor arguments to "".
+# The frozen summary must match the envelope's absent commit for this local sample.
+if ($null -ne $envelope.CommitSha -or $null -ne $envelope.JobId -or $null -ne $envelope.AttemptId) {
+    throw 'Unexpected source or job metadata.'
+}
 $doc = [Text.Json.JsonDocument]::Parse([string]$json)
 try {
     $progress = $doc.RootElement.GetProperty('details').GetProperty('playtestProgress')
-    $snapshot = $report.ReadPlaytestSnapshotAsync($progress, $token).GetAwaiter().GetResult()
+    $sidecar = [Text.Json.JsonDocument]::Parse([string](Get-Content -LiteralPath "$source/playtest-progress.json" -Raw))
+    try {
+        if (![Text.Json.JsonElement]::DeepEquals($progress, $sidecar.RootElement)) { throw 'Approved progress changed.' }
+        $snapshot = $report.ReadPlaytestSnapshotAsync($sidecar.RootElement, $token).GetAwaiter().GetResult()
+    } finally { $sidecar.Dispose() }
 } finally { $doc.Dispose() }
 $evidence = $report.ReadPlaytestEvidenceAsync($token).GetAwaiter().GetResult()
 $frames = $evidence.Timeline.Frames

@@ -304,7 +304,12 @@ public sealed partial class CheckpointReportTests
             Assert.Equal(entry.GetProperty("sha256").GetString(), Hash(data));
             Assert.Equal(entry.GetProperty("bytes").GetInt32(), data.Length);
         }
-        Assert.Equal(9, Directory.GetFiles(copy, "*", SearchOption.AllDirectories).Length);
+        Assert.Equal(10, Directory.GetFiles(copy, "*", SearchOption.AllDirectories).Length);
+        using var progress = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(copy, "playtest-progress.json")));
+        using var response = JsonDocument.Parse(prepared.Text);
+        Assert.True(JsonElement.DeepEquals(response.RootElement.GetProperty("details").GetProperty("playtestProgress"),
+            progress.RootElement));
+        Assert.Equal("A", Assert.Single(progress.RootElement.GetProperty("checkpoints").EnumerateArray()).GetProperty("id").GetString());
         Assert.Equal(2, (await Invoke(options)).Exit);
         Assert.Equal(original, File.ReadAllBytes(resultFile));
         Assert.False(File.Exists(Path.Combine(store.DirectoryPath, "artifacts.json")));
