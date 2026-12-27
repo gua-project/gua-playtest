@@ -12,7 +12,7 @@ internal static class SchemaCommand
         bool json, CancellationToken token)
     {
         bool init = args[0] == "init";
-        var (directory, editor, ai) = Parse(args);
+        var (directory, editor, ai, codex) = Parse(args);
         if (string.IsNullOrWhiteSpace(directory))
             return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", init ? "InvalidInitArguments" : "SchemaOutputRequired", 2);
 
@@ -42,6 +42,14 @@ internal static class SchemaCommand
                 files.Add("PLAYTEST.md", Resource("Init.PLAYTEST.md"));
                 if (ai) files.Add("AGENTS.md", Resource("Init.AGENTS.md"));
                 files.Add("playtest.json", Encode(new PlaytestProject(1, ["scenario.json", "environment.json"])));
+                if (codex)
+                {
+                    // Publish the discoverable entry only after its supporting files.
+                    const string skill = ".agents/skills/gua-playtest-scenario/";
+                    foreach (var file in new[] { "assets/weapon-shop.definitions.json", "assets/weapon-shop.typo.json",
+                        "assets/weapon-shop.scenario.json", "assets/treasure.yaml", "references/repair.md", "SKILL.md" })
+                        files.Add(skill + file, Resource("Init.Codex." + Path.GetFileName(file)));
+                }
             }
             else
             {
@@ -62,7 +70,13 @@ internal static class SchemaCommand
             {
                 token.ThrowIfCancellationRequested();
                 var path = ArtifactPathAuthority.LocalStorageRoot(Path.Combine(root, name));
-                if (!File.Exists(path) && !Directory.Exists(path)) missing.Add((path, contents));
+                if (!File.Exists(path) && !Directory.Exists(path))
+                {
+                    // An existing file can also block one of the nested skill directories.
+                    if (codex && HasFileParent(path))
+                        return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", "InitOutputConflict", 2);
+                    missing.Add((path, contents));
+                }
                 else if (!Matches(root, path, contents))
                     return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", init ? "InitOutputConflict" : "SchemaOutputConflict", 2);
             }
@@ -83,25 +97,37 @@ internal static class SchemaCommand
         { return await CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", init ? "InitFailed" : "SchemaExportFailed", 2); }
     }
 
-    private static (string? Directory, bool Editor, bool Ai) Parse(string[] args)
+    private static bool HasFileParent(string path)
     {
-        if (args is ["schema", "export", "--output", var path]) return (path, true, false);
+        for (var parent = Path.GetDirectoryName(path); parent is not null && !Directory.Exists(parent);
+            parent = Path.GetDirectoryName(parent))
+            if (File.Exists(parent)) return true;
+        return false;
+    }
+
+    private static (string? Directory, bool Editor, bool Ai, bool Codex) Parse(string[] args)
+    {
+        if (args is ["schema", "export", "--output", var path]) return (path, true, false, false);
         if (args[0] != "init") return default;
         string? directory = null;
-        bool editor = false, ai = false;
+        bool editor = false, ai = false, codex = false;
         for (int i = 1; i < args.Length; i++)
         {
             switch (args[i])
             {
                 case "--editor" when !editor: editor = true; break;
                 case "--ai" when !ai: ai = true; break;
+                case "--agent" when !codex && i + 1 < args.Length && args[i + 1] == "codex":
+                    codex = true;
+                    i++;
+                    break;
                 case "--output" when directory is null && i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal):
                     directory = args[++i];
                     break;
                 default: return default;
             }
         }
-        return (directory ?? ".", editor, ai);
+        return (directory ?? ".", editor, ai, codex);
     }
 
     private static byte[] Resource(string name)

@@ -8,6 +8,7 @@
 | --- | --- |
 | どのコマンドでゲームを起動できるか | [CLI のコマンド一覧](cli.md) |
 | ひな形を作り、ゲーム固有の ID と型を調べたい | [init とプロジェクト検証](authoring.md#init)、[inspect と公開カタログ](authoring.md#inspect) |
+| Codex で Scenario を作成し、ID や型の誤りを直したい | [公式 Skill の導入](authoring.md#codex-skill)、[武器購入の修正差分](../skills/gua-playtest-scenario/references/repair.md) |
 | JSON・YAML の補完を使い、ゲーム起動前に誤りを直したい | [スキーマの書き出し、validate と explain](authoring.md) |
 | 公開 ID、型、操作の引数、条件の矛盾を調べたい | [カタログ照合と lint](scenario-analysis.md) |
 | 旧 Runner の資格情報・端末名・ビルド設定を移行したい | [Gua QA への移行](qa-migration.md) |

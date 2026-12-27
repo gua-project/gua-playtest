@@ -97,6 +97,9 @@ gua-playtest validate --allow-root ./playtest ./playtest/scenario.json
 gua-playtest validate --json --allow-root ./playtest --project ./playtest/playtest.json
 ```
 
+Codex で Scenario を書く場合は `gua-playtest init --output ./playtest --agent codex` で
+[公式 Skill と武器購入の修正例](docs/authoring.md#codex-skill)を追加できる。導入はローカルで完結し、ゲームや AI は起動しない。
+
 [カタログ照合と lint](docs/scenario-analysis.md) は個別に選べる。リポジトリの購入例で公開 ID・型を照合し、条件の矛盾や重複を調べるには次を実行する。
 
 ```powershell

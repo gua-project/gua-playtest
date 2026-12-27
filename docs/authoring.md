@@ -21,6 +21,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 | `environment.json` | 共有用の例だけを管理します。個人の接続先を含むコピー、端末設定、鍵、Run 出力はローカルに置きます。 |
 | `*.schema.json`、`manifest.json`、`Gua.LICENSE` | ライセンスを含めて同じ版を管理するか、CLI を固定し別ディレクトリで再生成します。 |
 | `--editor` の `playtest.code-workspace`、`--ai` の `AGENTS.md` | それぞれ明示したときだけ生成します。チームで内容を合意した場合に共有します。既存のエディター設定は編集しません。 |
+| `--agent codex` の [Scenario 作成用 Skill](#codex-skill) | 必要に応じて参照資料・サンプルと一緒に管理します。 |
 
 自分が管理するローカルディレクトリを使い、生成中の外部変更は避けてください。リンク経由の出力は拒否します。生成予定の全ファイルを先に照合し、内容が異なる場合は `InitOutputConflict` で停止します。同じ内容なら不足分だけを追加します。ファイルごとに同じディレクトリの一時ファイルから新規公開するため、途中失敗で既に完成したファイルが残っても再実行できます。編集済みの場合は別の空ディレクトリに生成し、差分を確認します。
 
@@ -33,6 +34,44 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 `playtest.json` は UTF-8 JSON（64 KiB 以内）です。`files` はこのファイルを基準にした相対パスを 1〜256 件列挙します。`.` や `..` を正規化したパス文字列の重複は拒否します。対象を増やしたら一覧にも追加します。自動探索やワイルドカード展開はありません。設定・各対象・固定参照はすべてコマンドで指定した `--allow-root` の下に限ります。設定から許可範囲を追加できません。
 
 成功は `ProjectValid`、対象ゼロは `NoValidationTargets`、設定不正は `InvalidProject`、対象が一つでも不正なら `ProjectInvalid` です。失敗は終了 2、中断は 4 です。`details.count` と `failed` は対象数と失敗数、`results[].index` は一覧の添字（0 始まり）です。`--json --diagnostics` では各結果の `details` に単一文書と同じ診断が入ります。既定では各文書を静的に検証します。[`--catalog` での公開定義との照合と独立した lint](scenario-analysis.md)もオフラインで実行できます。実行時の権限は判定しません。
+
+## Codex Skill
+
+配布 CLI から Gua Playtest 公式の [`gua-playtest-scenario`](../skills/gua-playtest-scenario/SKILL.md) を導入できます。
+新規プロジェクトか、生成後まだ編集していないプロジェクトを指定してください。
+
+```powershell
+gua-playtest init --output ./shop --agent codex
+Set-Location ./shop
+gua-playtest validate --json --diagnostics --allow-root . --project playtest.json
+```
+
+`.agents/skills/gua-playtest-scenario/` に `SKILL.md`、`references/repair.md` と `assets/` ができます。
+導入はローカルのファイル生成だけです。ゲームや Codex の起動、外部送信、AI の認証・課金はありません。
+`--ai` は従来の `AGENTS.md` 用、`--editor` はエディター用です。各オプションは独立して併用できます。
+`--json` の `details.ai` は `--ai` の指定だけを表します。Skill の場所は出力先を基準に確認してください。
+生成対象に異なる内容があれば、既存の Skill も含めて上書きせず停止します。
+編集済みのプロジェクトでは別の空ディレクトリに生成し、差分を確認して、同名の Skill がなければフォルダー単位で取り込んでください。
+
+### 鉄の剣の購入を題材に試す
+
+Codex を使わずに [修正例](../skills/gua-playtest-scenario/references/repair.md) のコマンドを試せます。
+通常のひな形 `scenario.json` と `environment.json` はそのままです。Skill の資料や作業用コピーは
+`playtest.json` の一括検証に自動では入りません。対象ファイルを直接検証してください。
+
+Codex で試す場合は、外部サービスに共有できるファイルだけを置いた出力先で開き、
+[Skill の呼び出し方](https://developers.openai.com/codex/skills/)に従って、次のように依頼します。
+Codex 自体の利用条件や料金は別に確認してください。ゲーム実行時の Planner は使いません。
+
+> $gua-playtest-scenario を使って、sample-armory のショップで未購入の鉄の剣を一本購入する Scenario を新規作成してください。
+> 同梱の weapon-shop.definitions.json を使い、30 秒・50 操作以内、click のみとし、詳細診断と lint を確認してください。
+
+> $gua-playtest-scenario で、同梱の weapon-shop.typo.json を新しい作業用コピーに直してください。
+> 同じビルドの公開定義で型と ID を確認し、修正前の診断、差分、再検証結果を示してください。目的・期待値・制限は維持してください。
+
+実際のゲームでは対象ビルドの公開資料に置き換えます。[照合範囲](scenario-analysis.md)が足りない場合は未確認のまま残します。
+同梱の [宝箱の例](../fixtures/contracts/treasure.yaml) では [Checkpoint の非公開設定](scenario-checkpoints.md) も差分で確認できます。
+文書検証やカタログ照合の成功からゲーム内の達成は判断できません。
 
 ## inspect
 

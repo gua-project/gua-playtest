@@ -94,7 +94,7 @@ public static class CliApplication
             help += "\ngua-playtest report --run <saved-run-directory> --allow-root <root> --json --qa-video preview|<approved-sha256> [--qa-output-root <private-dir> --approve-sharing <run-id> --reviewed-for-secrets]";
             help += "\ngua-playtest explain <diagnostic-code>";
             help += "\ngua-playtest schema export --output <local-directory>";
-            help += "\ngua-playtest init [--output <local-directory>] [--editor] [--ai]";
+            help += "\ngua-playtest init [--output <local-directory>] [--editor] [--ai] [--agent codex]";
             help += "\ngua-playtest validate [--diagnostics] --allow-root <existing-directory> --project <playtest.json>";
             help += "\ngua-playtest validate --allow-root <root> --catalog <catalog.json> (--build-id <id> | --environment <file>) (<file> | --project <playtest.json>)";
             help += "\ngua-playtest lint --allow-root <root> [--environment <file>] [--suppress <rule>]... [--fail-on-warning] [--fix] <scenario> (read-only preview by default)";

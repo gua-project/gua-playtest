@@ -261,6 +261,28 @@ function Assert-PackagedAuthoring([string]$Command, [string]$Label) {
     $validate = @('validate','--allow-root',$projectDir,'--project',$config)
     $summary = Assert-Cli $Command $validate 0 'ProjectValid' -PassThru
     if ($summary.results.Count -ne 2 -or $summary.failed -ne 0) { throw 'Missing project validation results' }
+
+    # The optional Skill and its repair exercise must work from this installation alone.
+    $skill = Join-Path $projectDir '.agents/skills/gua-playtest-scenario'
+    if (Test-Path -LiteralPath $skill) { throw 'Skill installed without --agent codex' }
+    Assert-Cli $Command @('init','--output',$projectDir,'--agent','codex') 0 'ProjectInitialized'
+    foreach ($name in @('SKILL.md','references/repair.md','assets/treasure.yaml')) {
+        if (!(Test-Path -LiteralPath (Join-Path $skill $name) -PathType Leaf)) { throw "Missing Skill resource: $name" }
+    }
+    $armory = Join-Path $skill 'assets/weapon-shop.definitions.json'
+    Assert-Cli $Command @('inspect','--catalog',$armory) 0 'CatalogRead'
+    $verify = @('validate','--diagnostics','--allow-root',$projectDir,'--catalog',$armory,'--build-id','sample-armory')
+    $typo = Join-Path $skill 'assets/weapon-shop.typo.json'
+    $issues = Assert-Cli $Command ($verify + $typo) 2 'CatalogMismatch' -PassThru
+    if ($issues.count -ne 2 -or $issues.diagnostics[0].code -ne 'CatalogTypeMismatch' -or
+        $issues.diagnostics[1].code -ne 'CatalogIdMissing' -or $issues.diagnostics[1].suggestions[0] -cne 'ironSwordPurchaseCount') {
+        throw 'Missing public weapon purchase diagnostics'
+    }
+    $weapon = Join-Path $skill 'assets/weapon-shop.scenario.json'
+    $verified = Assert-Cli $Command ($verify + $weapon) 0 'CatalogMatched' -PassThru
+    if ($verified.coverage.matched -ne 3 -or $verified.runtimeVerified -ne $false) { throw 'Unexpected Skill coverage' }
+    Assert-Cli $Command @('lint','--fail-on-warning','--allow-root',$projectDir,$weapon) 0 'LintClean'
+
     # Use only the installed command, its initialized project and public sample data.
     $definitions = Join-Path $projectDir 'shop.definitions.json'
     Copy-Item -LiteralPath (Join-Path $root 'fixtures/authoring/shop.definitions.json') -Destination $definitions

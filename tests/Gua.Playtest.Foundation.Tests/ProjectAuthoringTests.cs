@@ -34,6 +34,7 @@ public sealed class ProjectAuthoringTests : IDisposable
         Assert.False(File.Exists(PathIn("AGENTS.md")));
         Assert.False(File.Exists(PathIn("playtest.code-workspace")));
         Assert.False(Directory.Exists(PathIn(".vscode")));
+        Assert.False(Directory.Exists(PathIn(".agents")));
         var scenario = PathIn("scenario.json");
         await Check(0, "Valid", ["validate", "--allow-root", root.FullName, scenario]);
         var valid = await Check(0, "ProjectValid", ["validate", "--allow-root", root.FullName, "--project", PathIn("playtest.json")]);
@@ -48,6 +49,7 @@ public sealed class ProjectAuthoringTests : IDisposable
         Assert.False(File.Exists(PathIn("AGENTS.md")));
         await Check(0, "ProjectInitialized", [.. init, "--ai"]);
         Assert.Contains("validate", File.ReadAllText(PathIn("AGENTS.md")));
+        Assert.False(Directory.Exists(PathIn(".agents")));
         File.Delete(scenario);
         File.WriteAllText(PathIn("AGENTS.md"), "PRIVATE edit");
         await Check(2, "InitOutputConflict", [.. init, "--ai"]);
@@ -59,6 +61,121 @@ public sealed class ProjectAuthoringTests : IDisposable
         await Check(2, "InitOutputConflict", [.. init, "--editor"]);
         Assert.Equal("PRIVATE editor", File.ReadAllText(PathIn("playtest.code-workspace")));
         await Check(2, "InvalidInitArguments", [.. init, "--ai", "--ai"]);
+    }
+
+    private const string Skill = ".agents/skills/gua-playtest-scenario/";
+
+    [Fact]
+    public async Task CodexSkillRequiresExplicitSelectionAndPreservesLocalChanges()
+    {
+        string[] init = ["init", "--output", root.FullName, "--agent"];
+        await Check(2, "InvalidInitArguments", init);
+        await Check(2, "InvalidInitArguments", [.. init, "PRIVATE"]);
+        await Check(2, "InvalidInitArguments", [.. init, "codex", "--agent", "codex"]);
+        Assert.Empty(root.GetFileSystemInfos());
+
+        string[] install = [.. init, "codex"];
+        await Check(0, "ProjectInitialized", install);
+        Assert.False(File.Exists(PathIn("AGENTS.md")));
+        Assert.False(File.Exists(PathIn("playtest.code-workspace")));
+        var entry = PathIn(Skill + "SKILL.md");
+        var guide = PathIn(Skill + "references/repair.md");
+        Assert.Equal(File.ReadAllBytes(Path.Combine(FixtureCase.Repository, "skills/gua-playtest-scenario/SKILL.md")),
+            File.ReadAllBytes(entry));
+        var original = File.ReadAllBytes(guide);
+        var stamp = File.GetLastWriteTimeUtc(entry);
+        var rerun = await Check(0, "ProjectInitialized", install);
+        Assert.Equal(0, (int)rerun["details"]!["created"]!);
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(entry));
+        File.Delete(guide);
+        File.WriteAllText(entry, "PRIVATE skill");
+        await Check(2, "InitOutputConflict", [.. install, "--ai"]);
+        Assert.Equal("PRIVATE skill", File.ReadAllText(entry));
+        Assert.False(File.Exists(guide));
+        Assert.False(File.Exists(PathIn("AGENTS.md")));
+        File.Delete(entry);
+        File.WriteAllText(guide, "PRIVATE guide");
+        await Check(2, "InitOutputConflict", install);
+        Assert.Equal("PRIVATE guide", File.ReadAllText(guide));
+        Assert.False(File.Exists(entry));
+        File.Delete(guide);
+        await Check(0, "ProjectInitialized", [.. install, "--editor", "--ai"]);
+        Assert.Equal(original, File.ReadAllBytes(guide));
+        Assert.True(File.Exists(entry));
+        Assert.True(File.Exists(PathIn("AGENTS.md")));
+        Assert.True(File.Exists(PathIn("playtest.code-workspace")));
+    }
+
+    [Fact]
+    public async Task CodexSkillPreflightsNestedDestinationsBeforePublishingTheProject()
+    {
+        var outside = root.CreateSubdirectory("outside");
+        var project = root.CreateSubdirectory("project");
+        var folder = project.CreateSubdirectory(Skill);
+        var assets = Path.Combine(folder.FullName, "assets");
+        string[] install = ["init", "--agent", "codex", "--output", project.FullName];
+        await CliEntryTests.CreateDirectoryLink(assets, outside.FullName);
+        try
+        {
+            await Check(2, "InitFailed", install);
+            Assert.Empty(outside.GetFileSystemInfos());
+            Assert.Empty(project.GetFiles());
+            Assert.False(File.Exists(Path.Combine(folder.FullName, "SKILL.md")));
+        }
+        finally { Directory.Delete(assets); }
+        File.WriteAllText(assets, "PRIVATE file");
+        await Check(2, "InitOutputConflict", install);
+        Assert.Equal("PRIVATE file", File.ReadAllText(assets));
+        Assert.Empty(project.GetFiles());
+        Assert.Empty(folder.GetDirectories());
+    }
+
+    [Fact]
+    public async Task CodexWeaponExampleRepairsOnlyThePublicIdAndItsDeclaredTypes()
+    {
+        await Check(0, "ProjectInitialized", ["init", "--agent", "codex", "--output", root.FullName]);
+        var definitions = PathIn(Skill + "assets/weapon-shop.definitions.json");
+        var bad = PathIn(Skill + "assets/weapon-shop.typo.json");
+        var good = PathIn(Skill + "assets/weapon-shop.scenario.json");
+        var source = File.ReadAllBytes(bad);
+        string[] validate = ["validate", "--diagnostics", "--allow-root", root.FullName];
+        string[] compare = [.. validate, "--catalog", definitions, "--build-id", "sample-armory"];
+        await Check(0, "CatalogRead", ["inspect", "--catalog", definitions]);
+        await Check(0, "Valid", [.. validate, bad]);
+        var report = (await Check(2, "CatalogMismatch", [.. compare, bad]))["details"]!;
+        var errors = report["diagnostics"]!.AsArray();
+        Assert.Equal(2, errors.Count);
+        Assert.Equal("CatalogTypeMismatch", (string?)errors[0]!["code"]);
+        Assert.Equal("/setup/read/valueType", (string?)errors[0]!["pointer"]);
+        Assert.Equal((14, 20), ((int)errors[0]!["start"]!["line"]!, (int)errors[0]!["start"]!["column"]!));
+        Assert.Equal("CatalogIdMissing", (string?)errors[1]!["code"]);
+        Assert.Equal("/goal/success/read/name", (string?)errors[1]!["pointer"]);
+        Assert.Equal((29, 17), ((int)errors[1]!["start"]!["line"]!, (int)errors[1]!["start"]!["column"]!));
+        Assert.Equal("ironSwordPurchaseCount", (string?)Assert.Single(errors[1]!["suggestions"]!.AsArray()));
+        Assert.Equal(source, File.ReadAllBytes(bad));
+
+        var repaired = JsonNode.Parse(source)!;
+        repaired["setup"]!["read"]!["valueType"]!["type"] = "integer";
+        repaired["setup"]!["expected"]!["type"] = "integer";
+        repaired["goal"]!["success"]!["read"]!["name"] = "ironSwordPurchaseCount";
+        Assert.True(JsonNode.DeepEquals(repaired, JsonNode.Parse(File.ReadAllBytes(good))));
+        foreach (var (condition, count) in new[] { (repaired["setup"]!, 0), (repaired["goal"]!["success"]!, 1) })
+        {
+            Assert.Equal("ironSwordPurchaseCount", (string?)condition["read"]!["name"]);
+            Assert.Equal("equals", (string?)condition["operator"]);
+            Assert.Equal(count, (int)condition["expected"]!["value"]!);
+        }
+        Assert.True(JsonNode.DeepEquals(repaired["constraints"], JsonNode.Parse("""
+            {"maxDurationMilliseconds":30000,"maxActions":50,"allowedActionIds":["click"]}
+            """)));
+        var result = (await Check(0, "CatalogMatched", [.. compare, good]))["details"]!;
+        Assert.Equal(3, (int)result["coverage"]!["matched"]!);
+        Assert.False((bool)result["runtimeVerified"]!);
+        await Check(0, "LintClean", ["lint", "--allow-root", root.FullName, "--fail-on-warning", good]);
+        var treasure = PathIn(Skill + "assets/treasure.yaml");
+        Assert.Equal(File.ReadAllBytes(Path.Combine(FixtureCase.Repository, "fixtures/contracts/treasure.yaml")),
+            File.ReadAllBytes(treasure));
+        await Check(0, "Valid", [.. validate, treasure]);
     }
 
     [Fact]

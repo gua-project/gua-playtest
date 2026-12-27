@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 2,
+  "buildId": "sample-armory",
+  "profile": "player",
+  "scope": "build",
+  "completeness": "complete",
+  "source": "public-definitions",
+  "declaredStates": [
+    { "source": "world", "runtimeId": "", "name": "ironSwordPurchaseCount", "type": "integer", "elementType": null, "enumType": null }
+  ],
+  "declaredUi": [
+    { "id": "buyIronSword", "actions": ["click"] }
+  ],
+  "objectIds": [],
+  "declaredActions": []
+}
