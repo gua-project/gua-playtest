@@ -1,0 +1,42 @@
+{
+  "kind": "scenario",
+  "schemaVersion": 1,
+  "scenarioId": "shop.buy-iron-sword",
+  "definitionVersion": "v1",
+  "name": "武器屋での購入",
+  "description": "鉄の剣の購入成立数を確認する。他の商品の購入や拾得は含めない。",
+  "setup": {
+    "kind": "assertion",
+    "read": {
+      "target": { "source": "world" },
+      "region": "property",
+      "name": "ironSwordPurchaseCount",
+      "valueType": { "type": "integer" }
+    },
+    "quantifier": "one",
+    "operator": "equals",
+    "expected": { "type": "integer", "value": 0 }
+  },
+  "goal": {
+    "name": "鉄の剣を一本購入",
+    "description": "開始時は購入数 0。購入が成立し、累計が 1 になったことを判定する。",
+    "objective": "ショップで鉄の剣を一本購入してください。",
+    "success": {
+      "kind": "assertion",
+      "read": {
+        "target": { "source": "world" },
+        "region": "property",
+        "name": "ironSwordPurchaseCount",
+        "valueType": { "type": "integer" }
+      },
+      "quantifier": "one",
+      "operator": "equals",
+      "expected": { "type": "integer", "value": 1 }
+    }
+  },
+  "constraints": {
+    "maxDurationMilliseconds": 30000,
+    "maxActions": 50,
+    "allowedActionIds": ["click"]
+  }
+}

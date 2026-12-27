@@ -40,6 +40,11 @@ try {
     if ($LASTEXITCODE -ne 2 -or $report.code -ne 'SchemaInvalid' -or $report.details.diagnostics.Count -ne 3) { throw 'Native-free diagnostics failed' }
     $init = & dotnet $dll init --json --output ./project | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $init.code -ne 'ProjectInitialized') { throw 'Native-free init failed' }
+    $install = & dotnet $dll init --json --output ./project --agent codex | ConvertFrom-Json
+    $skill = './project/.agents/skills/gua-playtest-scenario'
+    if ($LASTEXITCODE -ne 0 -or $install.code -ne 'ProjectInitialized' -or !(Test-Path -LiteralPath "$skill/SKILL.md" -PathType Leaf)) { throw 'Native-free Skill missing' }
+    $weapon = & dotnet $dll validate --json --diagnostics --allow-root ./project --catalog "$skill/assets/weapon-shop.definitions.json" --build-id sample-armory "$skill/assets/weapon-shop.scenario.json" | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $weapon.code -ne 'CatalogMatched' -or $weapon.details.runtimeVerified -ne $false) { throw 'Native-free Skill example failed' }
     $project = & dotnet $dll validate --json --allow-root ./project --project ./project/playtest.json | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $project.details.results.Count -ne 2) { throw 'Native-free project validation failed' }
     $catalog = & dotnet $dll inspect --json --catalog (Join-Path $root 'fixtures/authoring/shop.catalog.json') | ConvertFrom-Json
@@ -60,7 +65,7 @@ try {
     guaVersion = '1.4.1'
     nativeFilesRemoved = $native.Count
     authoring = @{ export=$manifest.code; diagnosticVersion=$report.details.version; errors=$report.details.diagnostics.Count
-        init=$init.code; project=$project.code; catalog=$catalog.code; analysis=$analysis.code; lint=$lint.code }
+        init=$init.code; skillExample=$weapon.code; project=$project.code; catalog=$catalog.code; analysis=$analysis.code; lint=$lint.code }
     tests = $checks
     scope = 'Actual published CLI with Gua native payload removed; static forms/paths only. No host, engine, Planner or Goal scoring.'
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $stage 'evidence.json') -Encoding utf8NoBOM

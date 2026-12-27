@@ -6,7 +6,7 @@
 
 | コマンド | ゲームへの接続と入力 | 結果の読み方 |
 | --- | --- | --- |
-| [`init`](authoring.md#init) | なし | 購入例、ローカルスキーマと一括検証の設定を生成します。 |
+| [`init`](authoring.md#init) | なし | 購入例、ローカルスキーマと一括検証の設定を生成します。`--agent codex` で [Codex Skill](authoring.md#codex-skill) を追加できます。 |
 | [`inspect`](authoring.md#inspect) | `--network-profile` で明示した起動済みゲームを読み取る。保存済みカタログは接続不要 | `--json` の `details` に Player 向けの公開情報が入ります。 |
 | [`validate`](authoring.md) | なし | 文書やスキーマを検証します。終了 0 は検証の成功です。`--json --diagnostics` で位置と候補を取得できます。 |
 | [`validate --catalog` と `lint`](scenario-analysis.md) | なし | 公開定義との照合、矛盾や重複の警告を別々に実行します。`lint --fix` のみ明示した Scenario を修正します。 |
@@ -35,7 +35,7 @@
 Windows でゲームを起動するコマンドの引数は、上の表から各手順を参照してください。
 
 ```text
-init [--output <local-directory>] [--editor] [--ai]
+init [--output <local-directory>] [--editor] [--ai] [--agent codex]
 inspect --network-profile <local-json> --export <new-catalog.json>
 inspect --catalog <catalog.json>
 validate [--diagnostics] --allow-root <existing-directory> --project <playtest.json>
