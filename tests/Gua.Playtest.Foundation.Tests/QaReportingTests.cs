@@ -186,6 +186,11 @@ public sealed partial class CheckpointReportTests
         Assert.Equal("Unavailable", incomplete.GetProperty("video").GetProperty("sharing").GetString());
     }
 
+    // The attempt lock is shared by origin and project, even across separate state directories.
+    private CloudDeliveryPolicy ReportPolicy(string runId, string? organizationId = null) =>
+        new(true, "https://cloud.example", $"report-{runId}", "runner", root, "lab", "Windows",
+            "manual", Build, "chests", "v1", organizationId);
+
     [Theory]
     [InlineData(0, 4)]
     [InlineData(11, 11)]
@@ -193,8 +198,7 @@ public sealed partial class CheckpointReportTests
     {
         var store = Save(collision: exit == 11, fail: exit == 11);
         var receipt = await QaRunReport.PublishAsync(store, exit);
-        var policy = new CloudDeliveryPolicy(true, "https://cloud.example", "outbox", "runner", root, "lab", "Windows",
-            "manual", Build, "chests", "v1");
+        var policy = ReportPolicy(store.RunId);
         var file = Path.Combine(root, "policy.json");
         File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(policy, CloudDeliveryPolicy.Json));
         var run = JsonSerializer.SerializeToElement(new { status = "Passed", code = "GoalSatisfied",
@@ -209,7 +213,7 @@ public sealed partial class CheckpointReportTests
             TextWriter.Null, true, new CancellationToken(canceled: true));
         Assert.Equal(expectedExit, observed);
         Assert.Contains("Interrupted", output.ToString());
-        using var service = new CloudOutboxTests.Service(store.RunId) { Offline = false, LoseReply = false };
+        using var service = new CloudOutboxTests.Service(store.RunId, policy.Project) { Offline = false, LoseReply = false };
         using var client = CloudClientFixture.Open(service, root, project: policy.Project);
         var queue = new RunOutbox(policy.DirectoryPath);
         Assert.Equal(store.RunId, Assert.Single(queue.PendingSummaryIds(client.RegistrationKey)));
@@ -226,8 +230,7 @@ public sealed partial class CheckpointReportTests
     {
         var store = Save(recording: Example);
         var receipt = await QaRunReport.PublishAsync(store, 0);
-        var policy = new CloudDeliveryPolicy(true, "https://cloud.example", "outbox", "runner", root, "lab", "Windows",
-            "manual", Build, "chests", "v1", "sample-org");
+        var policy = ReportPolicy(store.RunId, "sample-org");
         var file = Path.Combine(root, "policy.json");
         void Configure(CloudDeliveryPolicy value) => File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(value, CloudDeliveryPolicy.Json));
         Configure(policy);
@@ -236,7 +239,7 @@ public sealed partial class CheckpointReportTests
                 effectiveEnvironmentSha256 = EnvironmentHash, postProcessingComplete = true, qaReport = receipt } }, CloudDeliveryPolicy.Json);
         var body = await CloudDelivery.ProjectAsync(policy, new(store.RunId,
             new("chests", "v1", Hash(Scenario("宝箱回収")), Build, EnvironmentHash), new string('f',64)), run, 0);
-        using var service = new CloudOutboxTests.Service(store.RunId) { Offline = false };
+        using var service = new CloudOutboxTests.Service(store.RunId, policy.Project) { Offline = false };
         using var client = CloudClientFixture.Open(service, root, project: policy.Project);
         var clock = new CloudOutboxTests.Clock();
         var queue = new RunOutbox(policy.DirectoryPath);
@@ -274,7 +277,7 @@ public sealed partial class CheckpointReportTests
         var status = (await SavedDetails(store)).GetProperty("qaReport");
         Assert.Equal("SummaryOnly", status.GetProperty("sharing").GetString());
         Assert.Equal("Submitted", status.GetProperty("transfer").GetString());
-        Assert.Equal($"https://cloud.example/logs/sample-org/outbox/Playtest/{store.RunId}/", status.GetProperty("runUrl").GetString());
+        Assert.Equal($"https://cloud.example/logs/sample-org/report-{store.RunId}/Playtest/{store.RunId}/", status.GetProperty("runUrl").GetString());
         var text = await Report(false, "--allow-root", root, "--run", store.DirectoryPath);
         Assert.Equal(0, text.Exit);
         Assert.Contains("サマリー転送  Submitted", text.Text);

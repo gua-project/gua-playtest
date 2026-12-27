@@ -227,7 +227,7 @@ public sealed class CloudOutboxTests : IDisposable
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
-    internal sealed class Service(string id) : HttpMessageHandler
+    internal sealed class Service(string id, string project = "outbox") : HttpMessageHandler
     {
         internal readonly List<byte[]> Requests = [];
         internal int Calls;
@@ -242,13 +242,13 @@ public sealed class CloudOutboxTests : IDisposable
             Assert.Equal("https", request.RequestUri!.Scheme);
             if (Offline) throw new HttpRequestException();
             await Task.Delay(Latency, token);
-            if (request.RequestUri.PathAndQuery == "/api/v1/projects/outbox/runner/token?scope=runs:write")
+            if (request.RequestUri.PathAndQuery == $"/api/v1/projects/{project}/runner/token?scope=runs:write")
             {
                 Assert.Equal("credential", request.Headers.Authorization?.Parameter);
                 OnExchange?.Invoke();
                 return CloudClientFixture.Grant("runs:write", expired: ExpiredGrant);
             }
-            Assert.Equal("/api/v1/projects/outbox/runner/runs", request.RequestUri.AbsolutePath);
+            Assert.Equal($"/api/v1/projects/{project}/runner/runs", request.RequestUri.AbsolutePath);
             Assert.Equal("short-lived", request.Headers.Authorization?.Parameter);
             Requests.Add(await request.Content!.ReadAsByteArrayAsync(token));
             if (LoseReply) { LoseReply = false; throw new HttpRequestException(); }
