@@ -220,15 +220,32 @@ QA の `CloudJobWorker` は heartbeat 成功後に最大1件を実行する。HT
 
 ### PR ラベルから Windows の自動 Job を実行する
 
-固定 SHA で動作確認した Windows EXE 用 pipeline を用意する。上記の資格情報を保存し、自動 Job を許可する名前を一度登録する。
+初回は [Windows の登録資格情報](#cloud-runner-の資格情報windows) を保存し、[パイプラインの例](#プレイテストパイプライン) に次の `source` を追加する。`trustedRef` は **PR の head ブランチ** だ。取得したコードのビルド・実行を許せるブランチだけを指定する。`root` はリポジトリ外に用意した作業ディレクトリに置き換える。
+
+~~~json
+{
+  "source": {
+    "repository": "https://github.com/owner/game",
+    "trustedRef": "refs/heads/playtest",
+    "sha": "<手動 Job 用の固定コミット SHA 40桁>",
+    "root": "C:\\Runner\\source"
+  }
+}
+~~~
+
+固定の `source.sha` と EXE ハッシュで動作を確認してから、次のように自動 Job を許可する名前を一度登録する。
 
 ~~~powershell
 gua-playtest profile add pr-smoke --pipeline C:\Runner\pipeline.json --origin $origin --project $project --device lab-a --github-source
 ~~~
 
-表示された headless コマンドを起動する。Gua Cloud の GitHub トリガーに同じプロファイル名、リポジトリ、PR の head ブランチ（例 `refs/heads/playtest`）、イベント `label` とラベル名を設定する。Cloud の能力申告は Runner 単位なので、同じプロジェクト内で同名の自動プロファイルを公開する各 Runner に同じ許可を設定する。手動専用の名前への自動割当は ProfileRejected で終了する。そのブランチを pipeline の `source.trustedRef` に指定しておく。開発者が PR にラベルを付けると、Runner はイベント時の head SHA が現在の承認 ref から到達可能であることを確認し、その SHA を checkout する。force-push 等で到達不能になった場合はビルド前に終了する。[Cloud のトリガー設定](https://github.com/gua-project/gua-cloud/blob/main/docs/github-triggers.md)
+1. 表示された `headless --connect` コマンドで起動し、Gua Cloud で Runner がオンラインになり `pr-smoke` が公開されたことを確認する。能力申告は Runner 単位なので、同じプロジェクトで同名の自動プロファイルを公開する各 Runner に同じ許可を設定する。手動専用の名前への自動割当は `ProfileRejected` で終了する。
+2. [Cloud の GitHub 自動トリガー](https://github.com/gua-project/gua-cloud/blob/main/docs/github-triggers.md) に同じリポジトリ（`owner/repo`）、プロファイル名、head の ref、イベント `label` とラベル名を設定する。ref は大文字小文字も一致させる。fork からの PR は対象外。
+3. 対象 PR にラベルを付ける。Runner はラベル付与時の head SHA が現在の承認 ref から到達可能であることを確認し、その SHA を checkout する。後からブランチにコミットを追加しても対象は変わらない。force-push 等で到達不能になった場合はビルド前に終了する。
 
-自動 Job では生成した EXE の SHA-256 を起動前に照合し、試行専用の Environment に `sha256-<hash>` を記録する。元の Environment と pipeline は次の Job でも再利用する。会員画面で元の Job の Attempt と Run ID、対象 SHA、起動種別 `automatic` を確認できる。手動 Job は同じプロファイルでも登録済みの固定 SHA と EXE ハッシュを使う。
+自動 Job では生成した EXE の SHA-256 を起動前に照合し、Attempt 専用の Environment に `sha256-<hash>` を記録する。コミットごとの `pipeline.json`・`environment.json` の編集や再登録は不要だ。手動 Job は同じプロファイルでも登録済みの固定 SHA と EXE ハッシュを使う。
+
+会員画面の Runner 実行履歴で元の Job の詳細を開き、コミットを確認して、該当する試行の「Playtest の結果を開く」を選ぶ。[統合試験](cloud-attempt-integration.md) では、会員向け Job 詳細 API の起動種別 `automatic`、Attempt ID、Run ID を照合し、再起動後も同じ試行に結果が紐付くことを検査する。
 
 ## GitHub ソースの準備
 
