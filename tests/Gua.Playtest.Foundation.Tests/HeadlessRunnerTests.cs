@@ -12,7 +12,10 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed class HeadlessRunnerTests : IDisposable
 {
-    readonly string state = Directory.CreateTempSubdirectory().FullName;
+    // The macOS temporary directory can have a symlinked ancestor. Use the same
+    // private, link-free fixture root as CloudOutboxTests for normal submissions.
+    private readonly string state = Directory.CreateDirectory(
+        Path.Combine(AppContext.BaseDirectory, "headless-" + Guid.NewGuid().ToString("N"))).FullName;
     public void Dispose() => Directory.Delete(state, true);
 
     private static readonly RunnerEndpoint Endpoint = new("https://cloud.example", "project");
@@ -85,6 +88,37 @@ public sealed class HeadlessRunnerTests : IDisposable
             Assert.Equal("sha256-" + expected, environment.RootElement.GetProperty("buildId").GetString());
             Assert.Equal(original, File.ReadAllText(template));
         }
+    }
+
+    [Fact]
+    public async Task NeitherStandaloneNorAttemptQueuesWriteThroughALinkedStateDirectory()
+    {
+        var target = Directory.CreateDirectory(Path.Combine(state, "target"));
+        var link = Path.Combine(state, "alias");
+        await CliEntryTests.CreateDirectoryLink(link, target.FullName);
+        try
+        {
+            var policy = new CloudDeliveryPolicy(true, "https://cloud.example", "project", "runner", link,
+                "device", "Windows", "manual", "build", "scenario", "v1");
+            var file = Path.Combine(state, "policy.json");
+            File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(policy, CloudDeliveryPolicy.Json));
+            using var client = CloudClientFixture.Open(new Service((_, _, _) =>
+                throw new InvalidOperationException("Unexpected request")), state);
+            var id = Guid.NewGuid().ToString("N");
+            var standalone = new CloudOutbox(policy, file, client, TimeProvider.System);
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                standalone.EnqueueAsync(id, CloudClientFixture.Summary(id, policy), null, default));
+            Assert.Equal("LinkedArtifactPath", error.Message);
+
+            var payload = CloudClientFixture.Summary(id, policy, new string('a', 40));
+            var attempt = new QaSubmission(policy, file, client, Path.Combine(link, "attempt-runs"), id, null,
+                QaRunReport.Hash(payload), new(Assignment, id), 0);
+            error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                attempt.PrepareAsync(QaSubmission.Parse(payload), false, default));
+            Assert.Equal("LinkedArtifactPath", error.Message);
+            Assert.Empty(target.EnumerateFileSystemInfos());
+        }
+        finally { Directory.Delete(link); }
     }
 
     [Theory]
