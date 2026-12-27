@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Gua.Playtest.Core;
 using Gua.Playtest.Core.Contracts;
+using Gua.Playtest.Runner.Conditions;
 using Gua.Playtest.Runner.Execution;
 
 namespace Gua.Playtest.Runner.Planning;
@@ -257,14 +258,18 @@ public sealed class PlannerGate
             return FailHost(exception);
         }
     }
-    private static bool PublicLeaves(JsonNode condition, JsonObject[] reads) => condition["kind"]!.GetValue<string>() switch
+    private static bool PublicLeaves(JsonNode condition, JsonObject[] reads)
     {
-        "all" or "any" => condition["conditions"]!.AsArray().All(child => PublicLeaves(child!, reads)),
-        "time" => PublicLeaves(condition["condition"]!, reads),
-        "assertion" => reads.Any(read => JsonNode.DeepEquals(read, condition["read"])),
-        "targets" => reads.Any(read => JsonNode.DeepEquals(read["target"], condition["target"])),
-        _ => false
-    };
+        switch (condition["kind"]!.GetValue<string>())
+        {
+            case "all" or "any": return condition["conditions"]!.AsArray().All(child => PublicLeaves(child!, reads));
+            case "time": return PublicLeaves(condition["condition"]!, reads);
+            case "assertion" or "targets":
+                var requiredRead = ConditionLeafRequest.RequiredRead(condition.AsObject());
+                return reads.Any(read => JsonNode.DeepEquals(read, requiredRead));
+            default: return false;
+        }
+    }
     internal PlannerFeedbackCode FailHost(Exception exception)
     {
         run.RecordException(exception); shared.UnsafeToContinue = true;

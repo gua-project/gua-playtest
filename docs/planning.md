@@ -77,8 +77,10 @@ PlannerTimeout, with no advertised retry; timeout evidence stays in the arbiter.
 The pinned schema has exactly execute(single/timed), observe, finite wait or
 finish. Unknown fields, multiple kinds, internal commands, confirmed/owner,
 shell/URL/file requests and reset/cleanup inputs are refused. Observe reads and
-wait conditions must match the independently approved public scope. A proposed
-wait or goalClaimed finish does not grade the Goal. Finish receives one finite
+wait conditions must match the independently approved public scope. Each
+`targets` leaf needs the same selector's `standard` / `id` string read used
+by the host. A public `visible` field alone does not authorize that search.
+A proposed wait or goalClaimed finish does not grade the Goal. Finish receives one finite
 final observation opportunity; the driver then reports execution complete to
 the existing machine arbiter.
 
