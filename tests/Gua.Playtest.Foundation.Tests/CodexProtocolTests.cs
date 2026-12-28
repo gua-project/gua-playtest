@@ -279,13 +279,32 @@ public sealed class CodexProtocolTests
         Assert.Equal(CodexReplyStatus.Completed, second.Status); Assert.Null(second.Usage);
     }
     [Theory]
-    [InlineData(3, CodexReplyStatus.OutputInvalid)]
-    [InlineData(4, CodexReplyStatus.Completed)]
-    public async Task PreparationReusesVerifiedThreadAndCountsSetupAgainstFirstTurn(int maximum, CodexReplyStatus status)
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task PreparationRefusesAnImpossibleFirstTurnWithoutSendingInput(int maximum)
     {
         var transport = Started();
-        transport.Add(Completed(Decision()));
         var backend = Backend(transport, limits: new(10000, maximum, TimeSpan.FromSeconds(5)));
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => backend.PrepareAsync(default));
+        Assert.Equal("CodexInsufficientMessageBudget", failure.Message);
+        Assert.Equal(CodexReplyStatus.OutputInvalid, (await backend.DecideAsync(Input(), default)).Status);
+        Assert.DoesNotContain(transport.Writes, x => x.Contains("turn/start") || x.Contains("public objective"));
+
+        var lazy = Started();
+        var reply = await Backend(lazy, limits: new(10000, maximum, TimeSpan.FromSeconds(5))).DecideAsync(Input(), default);
+        Assert.Equal(CodexReplyStatus.OutputInvalid, reply.Status);
+        Assert.DoesNotContain(lazy.Writes, x => x.Contains("turn/start") || x.Contains("public objective"));
+    }
+
+    [Theory]
+    [InlineData(true, CodexReplyStatus.OutputInvalid)]
+    [InlineData(false, CodexReplyStatus.Completed)]
+    public async Task PreparationReusesVerifiedThreadAndCountsSetupAgainstFirstTurn(bool extraNotice, CodexReplyStatus status)
+    {
+        var transport = Started();
+        if (extraNotice) transport.Add("""{"method":"warning","params":{"message":"extra"}}""");
+        transport.Add(Completed(Decision()));
+        var backend = Backend(transport, limits: new(10000, 4, TimeSpan.FromSeconds(5)));
         await backend.PrepareAsync(default);
         Assert.DoesNotContain(transport.Writes, x => x.Contains("turn/start") || x.Contains("public objective"));
         Assert.Equal(status, (await backend.DecideAsync(Input(), default)).Status);

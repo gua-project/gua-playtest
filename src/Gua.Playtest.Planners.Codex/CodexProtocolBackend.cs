@@ -67,8 +67,21 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(limits.Timeout);
-        threadId ??= await StartThreadAsync(timeout.Token).ConfigureAwait(false);
-        timeout.Token.ThrowIfCancellationRequested();
+        try
+        {
+            threadId ??= await StartThreadAsync(timeout.Token).ConfigureAwait(false);
+            timeout.Token.ThrowIfCancellationRequested();
+            RequireTurnCapacity();
+        }
+        catch { closed = true; throw; }
+    }
+
+    private void RequireTurnCapacity()
+    {
+        // Even a full terminal view needs the turn/start reply and turn/completed.
+        // Never arm a model permit when the remaining budget cannot contain both.
+        if (limits.MaximumMessages - messages < 2)
+            throw new InvalidOperationException("CodexInsufficientMessageBudget");
     }
 
     private async Task<string> StartThreadAsync(CancellationToken token)
@@ -136,6 +149,7 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
             var publicInput = projected.ToJsonString();
             // Observation/game text is data in a user message, never developer/system instructions.
             threadId ??= await StartThreadAsync(token).ConfigureAwait(false);
+            RequireTurnCapacity();
             var usageBaseline = usageHighWater;
             var result = await RequestAsync("turn/start", new JsonObject
             {

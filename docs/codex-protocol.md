@@ -184,7 +184,10 @@ Opening stages a private, hash-checked copy and completes the bounded initialize
 and ephemeral thread checks before returning. Use the adapter as the host's
 `IPreparationPlannerCheck`. It checks local readiness and credential presence
 without a model request. Only a decision can contact the model. The first turn
-includes the setup messages in its message budget. Cancellation
+includes the setup messages in its message budget. A budget with fewer than
+two remaining messages cannot cover both the turn-start response and completion,
+so preparation fails before any turn is sent. Actual turns may need more messages.
+Cancellation
 interrupts an identified turn with a bounded `turn/interrupt` attempt. The owner
 then terminates its process, revokes the model request and removes the private
 socket and copy. An interruption failure cannot replace the caller cancellation.
