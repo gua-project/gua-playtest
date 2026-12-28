@@ -25,7 +25,7 @@ public interface ICodexProtocolTransport
 public sealed record CodexProtocolLimits(int MaximumFrameBytes, int MaximumMessages, TimeSpan Timeout);
 
 /// <summary>Version-specific 0.150.1 protocol conversion, with no process launcher, credentials,
-/// filesystem or game capabilities. Production composition remains unavailable pending OPEN-09.
+/// filesystem or game capabilities. The optional process owner enforces isolation separately.
 /// One instance belongs to one Run; faults/cancellation permanently close it.</summary>
 public sealed class CodexProtocolBackend : ICodexDecisionBackend
 {
@@ -68,6 +68,7 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
         // A second caller never reads or writes the current exchange.
         if (Interlocked.CompareExchange(ref active, 1, 0) != 0) return new(CodexReplyStatus.ConnectionFailure);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        string? interruptId = null;
         timeout.CancelAfter(limits.Timeout);
         var token = timeout.Token;
         try
@@ -135,6 +136,7 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
             ValidateTurn(startedTurn);
             if (startedTurn.GetProperty("status").GetString() != "inProgress") throw new ProtocolException();
             var turnId = Identifier(startedTurn.GetProperty("id"));
+            interruptId = turnId;
             CodexUsage? usage = null;
             JsonElement? terminalError = null;
             var completedItems = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
@@ -284,6 +286,11 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
         catch (OperationCanceledException)
         {
             closed = true;
+            if (transport is ICodexInterrupt live && threadId is not null && interruptId is not null)
+            {
+                try { await live.InterruptAsync(threadId, interruptId).WaitAsync(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false); }
+                catch { /* The owner always terminates this connection. Preserve the original cancellation. */ }
+            }
             if (cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
             return new(CodexReplyStatus.ConnectionFailure);
         }

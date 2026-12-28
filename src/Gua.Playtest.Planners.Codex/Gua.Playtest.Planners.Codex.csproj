@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup><InternalsVisibleTo Include="Gua.Playtest.Foundation.Tests" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../Gua.Playtest.Core/Gua.Playtest.Core.csproj" /></ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="protocol-0.150.1/thread-item.schema.json" LogicalName="Gua.Playtest.Codex.ThreadItem" />

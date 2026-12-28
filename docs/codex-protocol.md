@@ -23,11 +23,10 @@ cumulative component changes (including equal/decreasing totals) leave current
 and subsequent usage unavailable. Synthetic totals
 are not measured token charges; an unknown epoch cannot regain known usage.
 
-The protocol port is not a live provider. There is no process launcher, credential
-resolver, authentication operation or production factory here. The existing
-`CodexPlanner<TInput,TDecision>` still refuses invocation, and Replay does not
-require Codex. A caller-supplied protocol transport is an owned host port, not
-evidence that a connection has permission to launch Codex or reach a game.
+The [isolated provider](#isolated-app-server) owns the process, stdio and
+credential reference outside the converter. The generic unconfigured
+`CodexPlanner<TInput,TDecision>` still refuses invocation. Replay, validate and
+report have no dependency on a Codex installation or login.
 
 ## Exchange and limits
 
@@ -158,34 +157,100 @@ have `networkAccess`, without read roots. Profile configuration, effective
 restrictions, inherited tools and actual Windows enforcement still need separate
 verification. This converter does not enable experimental profile selection.
 
-Current [App Server documentation](https://learn.chatgpt.com/docs/app-server)
-describes named profiles for beta clients; [permissions documentation](https://learn.chatgpt.com/docs/permissions)
+Current [App Server documentation](https://developers.openai.com/codex/app-server/)
+describes named profiles for beta clients; [permissions documentation](https://developers.openai.com/codex/permissions/)
 distinguishes profiles from legacy sandbox settings. These current descriptions
 must be checked against the chosen binary; a schema field alone does not prove
 OS enforcement. The absence of read roots in the turn policy alone also does not
 prove that external isolation is the only solution.
 
-OPEN-09 remains unresolved. Acceptance must cover inherited config/environment,
-MCP/connectors, browser/computer-use, local Gua sockets and all other bypass paths,
-as well as source/save writes and private expected-value reads. Model service
-communication is distinct from command sandbox network access. The converter
-provides no authentication, game connection, CLI update or OS/global security
-configuration. The owner must select the supported version,
-permission/isolation strategy and authentication reference, then independently
-verify enforcement before production composition can open the provider.
+## Isolated App Server
+
+A trusted host can create one `CodexAppServer` per Run. It must own the binary
+path, model ID, deadline, public projection, redaction policy and both consents.
+Do not take those settings or the key from scenario or observation text.
+
+```csharp
+await using var server = await CodexAppServer.OpenAsync(runId, absoluteCodexBinary,
+    modelId, new CodexProtocolLimits(1048576, 512, TimeSpan.FromSeconds(30)),
+    redact, allowExternalApi, acceptCharges, cancellationToken);
+var planner = new CodexPlannerAdapter(server);
+```
+
+The host resolves only `GUA_PLAYTEST_CODEX_API_KEY` from its own environment.
+Actual inference transmits redacted data to OpenAI and can incur charges.
+Do not embed the key in a Plan, arguments, artifact or child environment.
+Opening stages a private, hash-checked copy. The first decision verifies
+initialize and thread settings before transmitting public text. Cancellation
+interrupts an identified turn with a bounded `turn/interrupt` attempt. The owner
+then terminates its process, revokes the model request and removes the private
+socket and copy. An interruption failure cannot replace the caller cancellation.
+Keep any explicit disposal error separate from the primary Run result.
+
+The only launch profile targets x86-64 Linux and the native musl `codex` from
+`@openai/codex@0.150.1-linux-x64` (SHA-256
+`abf1bb1643a79f73aa78ee627e111e02d4f8c98f25813a0cf6ce277709664386`).
+No updater, automatic download or fallback to a host Codex profile exists.
+The OS, supervisor, private temporary directory and installed system runtime
+are trusted. This requires working unprivileged user namespaces, executable
+temporary storage, `/usr/bin/bwrap` and Ubuntu's Python 3.14 system layout.
+A missing prerequisite, wrong executable, failed child startup or unsupported
+platform fails at open or first decision. No unrestricted retry is available.
+
+- Bubblewrap isolates mounts, PID, user, network, IPC and UTS namespaces, drops
+  capabilities and disables nested user namespaces. Only the checked executable,
+  Python runtime and required system libraries, a private socket, minimal devices,
+  fresh home and temporary storage are visible. The empty work directory is
+  read-only. A single executable link replaces any need for procfs. No project,
+  save, home configuration, host IPC endpoint, Gua port or desktop is mounted.
+- A loopback relay in that namespace serves only POST /v1/responses. Its private
+  socket can claim one permit per turn. The host checks the current redacted user
+  text and schema and reconstructs a new request to the fixed OpenAI Responses
+  endpoint using the [pinned custom provider](https://github.com/openai/codex/blob/rust-v0.150.1/codex-rs/model-provider-info/src/lib.rs).
+  Only this turn's public projection goes to the model. History, model overrides,
+  headers, tool definitions, previous response IDs and instructions from the
+  client are discarded. The host uses fixed instructions, no tools, no proxy
+  or redirects, store disabled and at most 2,048 output tokens. The relay and
+  response stream have separate 4 MiB bounds. HTTP 429 returns UsageLimit.
+  Server errors and raw diagnostics stay out of results.
+- The strict output schema allows a single UI click or focus by ID, a duration
+  wait or a finish report. Core validation and a subset check run on the returned
+  decision. Runner still owns permissions, fresh targets, budgets, clocks,
+  observation correlation, dispatch, terminal verdicts and input cleanup. The
+  existing decision code and Run/request/observation references supply compact
+  diagnostics. No reasoning text is required or saved by the provider.
+
+### Reproduce the isolated probe
+
+On the measured Ubuntu 26.04 x64 layout, set `GUA_CODEX_TEST_BINARY` to the
+absolute path of the separately installed native binary. Run
+`dotnet test tests/Gua.Playtest.Foundation.Tests -c Release --filter FullyQualifiedName~LinuxCodexTests`.
+The probe uses a synthetic HTTP handler and a dummy key. It never needs a paid
+account. An absent path or another OS skips these tests. Supplying a wrong path,
+wrong digest or unusable sandbox on Linux must fail them.
+
+[LinuxCodexTests](../tests/Gua.Playtest.Foundation.Tests/LinuxCodexTests.cs) exercises
+stdio, multiple turns, redaction, usage, interruption, typed upstream errors
+and denial of unauthorized model requests. An independent probe under the same
+mounts and namespaces checks host source/save/answer access, environment, TCP
+and Unix sockets against synthetic targets. The measured host is Ubuntu 26.04
+on WSL2 with bubblewrap 0.11.1 and Python 3.14.4. This establishes no Windows
+or macOS child support. OPEN-09/11 remain open for a paid model, real-game
+integration, actual Gua endpoints and each release platform. The default CLI
+does not connect a Planner to a game.
 
 ## Contract evidence
 
 `CodexProtocolTests` uses an in-memory fake protocol transport, not a model or game.
 It checks PLANNER-008's thread/turn conversion, PLANNER-009/FILE-006's pre-send
 secret handling and safe failure results, PLANNER-007/010's cancellation/late-result
-closure and failure classification, and BOUND-004/START-007's unavailable live
-provider. Existing `PlannerGateTests` own completed-proposal adoption and
+closure and failure classification, and BOUND-004/START-007's refusal of an
+unconfigured provider. Existing `PlannerGateTests` own completed-proposal adoption and
 release-before-backend-cancellation. Existing persistence tests own save-time
 redaction. Byte/frame/message/deadline bounds are explicit; no clock or scoring
-rule is replaced. Requirements PLANNER-008/009, PACK-004, FIX-006 and OPEN-09/11
-still require real provider/OS/Trace/package/game acceptance. Fake tests cannot
-close issue #13 or certify isolation.
+rule is replaced. PLANNER-008/009, PACK-004, FIX-006 and OPEN-09/11 still
+require release-specific checks. Do not infer model or game acceptance from
+protocol, package or isolated process results.
 
 The complete pinned item/started envelope (including its ThreadItem and int64
 startedAtMs) is validated before buffering and after the response. Recorded final

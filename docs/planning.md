@@ -197,6 +197,7 @@ These are deterministic native-free tests, not real Codex/game E2E evidence.
 The [acceptance map](planner-exploration.md#検証対応表) separates controller,
 transport and engine checks. The Windows command only dispatches guarded
 instantaneous actions. Ordered segments use the existing Gua scheduler with
-a separately approved ordered host. Real App Server integration still requires
-#13 and OPEN-09, including pre-send and persistence redaction, usage and failure
-mapping, OS-specific sandbox, network, approval and direct-Gua bypass tests.
+a separately approved ordered host. An explicit [Linux provider](codex-protocol.md#isolated-app-server) now
+implements the App Server side of #13. Its synthetic model tests exercise the
+real executable. Connecting an external model to an actual game remains gated
+by OPEN-09/11 for that OS, host and engine.

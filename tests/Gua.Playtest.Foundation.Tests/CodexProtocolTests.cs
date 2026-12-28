@@ -11,8 +11,14 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed class CodexProtocolTests
 {
-    private sealed class Transport : ICodexProtocolTransport
+    private sealed class Transport : ICodexProtocolTransport, ICodexInterrupt
     {
+        public readonly List<(string Thread, string Turn)> Interrupts = [];
+        public Task InterruptAsync(string threadId, string turnId)
+        {
+            Interrupts.Add((threadId, turnId));
+            return Task.FromException(new IOException("PRIVATE_INTERRUPT_FAILURE"));
+        }
         public readonly Queue<byte[]?> Frames = new();
         public readonly List<string> Writes = [];
         public Func<CancellationToken, ValueTask<byte[]?>>? Read;
@@ -1406,6 +1412,7 @@ public sealed class CodexProtocolTests
         var backend = Backend(transport);
         var exception = await Assert.ThrowsAsync<OperationCanceledException>(() => backend.DecideAsync(Input(), cancellation.Token).AsTask());
         Assert.Equal(cancellation.Token, exception.CancellationToken);
+        Assert.Equal(("thread-1", "turn-1"), Assert.Single(transport.Interrupts));
         var writes = transport.Writes.Count;
         Assert.Equal(CodexReplyStatus.OutputInvalid, (await backend.DecideAsync(Input("request-2"), default)).Status);
         Assert.Equal(writes, transport.Writes.Count);
@@ -1436,6 +1443,7 @@ public sealed class CodexProtocolTests
         var backend = Backend(transport, limits: new(10000, 100, TimeSpan.FromMilliseconds(20)));
         var reply = await backend.DecideAsync(Input(), default).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(CodexReplyStatus.ConnectionFailure, reply.Status);
+        Assert.Empty(transport.Interrupts);
         pending.SetException(new IOException("PRIVATE_LATE_FAULT"));
         Assert.Equal(CodexReplyStatus.OutputInvalid, (await backend.DecideAsync(Input("request-2"), default)).Status);
         Assert.Single(transport.Writes);
