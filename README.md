@@ -129,9 +129,9 @@ dotnet run --project src/Gua.Playtest.Cli -- explain InvalidChoice
 
 [Windows観測専用Run](docs/observation-runtime.md) の `observe-run` は、明示した配布EXEのhashとlistener所有権を確認し、既存Scenario判定・Gua Trace・所有cleanupへ接続する。入力やLLMを使わず、Explore／Replayの操作能力や全ゲーム受入を証明しない。
 
-依存関係は `Core ← Analysis / Runner / GuaIntegration / Planners.Codex / Planners.Live ← Cli`。Analysis は Core だけを参照し、CLI に同梱する。Core に engine/Codex package はない。Runner は `IStaticValidator`、clock/observation/planner/host の抽象窓口を使う。具体 Gua schema/native 連携は GuaIntegration。Codex module は #13 未実装を例外で明示し、認証や Codex 本体を同梱しない。Live の WebRTC と Delegation は Planners.Live に閉じ込める。Fake は tests にのみ存在する。
+依存関係は `Core ← Analysis / Runner / GuaIntegration / Planners.Codex / Planners.Live ← Cli`。Analysis は Core だけを参照し、CLI に同梱する。Core に engine/Codex package はない。Runner は `IStaticValidator`、clock/observation/planner/host の抽象窓口を使う。具体 Gua schema/native 連携は GuaIntegration。Codex module は明示的に構成した接続だけを許可し、認証情報や Codex 本体を同梱しない。Live の WebRTC と Delegation は Planners.Live に閉じ込める。Fake は tests にのみ存在する。
 
-Codex の [protocol converter](docs/codex-protocol.md) と CLI adapter は、相関済み完了応答・異常処理・送信前 redaction を扱う。実 provider の起動・認証・OS 隔離は OPEN-09 の確認まで利用不可で、Replay に Codex を要求しない。
+Codex の [protocol converter](docs/codex-protocol.md) と CLI adapter は、相関済み完了応答・異常処理・送信前 redaction を扱う。Linux x64 専用の [隔離接続](docs/codex-protocol.md#isolated-app-server) はホストが Run 単位で選ぶ。通常の CLI や Replay は起動・認証を行わない。実ゲーム接続と対応 OS の確定は OPEN-09/11 に残る。
 
 Trace writer/reader/詳細 Viewer は Gua の `GuaTraceSession` / `GuaTraceReader` / `GuaTraceReport` をそのまま使う。[Run 成果物](docs/artifacts.md) には Preparing からの記録、実効設定、判定の根拠と後処理、Trace・操作 Recording・任意の動画の保存状態が残る。検証範囲は [実行記録](docs/run-evidence.md) を参照する。
 

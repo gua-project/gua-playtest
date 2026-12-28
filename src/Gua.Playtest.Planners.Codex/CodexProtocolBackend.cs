@@ -25,7 +25,7 @@ public interface ICodexProtocolTransport
 public sealed record CodexProtocolLimits(int MaximumFrameBytes, int MaximumMessages, TimeSpan Timeout);
 
 /// <summary>Version-specific 0.150.1 protocol conversion, with no process launcher, credentials,
-/// filesystem or game capabilities. Production composition remains unavailable pending OPEN-09.
+/// filesystem or game capabilities. The optional process owner enforces isolation separately.
 /// One instance belongs to one Run; faults/cancellation permanently close it.</summary>
 public sealed class CodexProtocolBackend : ICodexDecisionBackend
 {
@@ -61,6 +61,60 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
         this.outputSchema = (JsonObject)outputSchema.DeepClone(); this.limits = limits;
     }
 
+    // Called once by the process owner before exposing this session. No game
+    // data, turn or model permit is needed for the host preparation check.
+    internal async Task PrepareAsync(CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(limits.Timeout);
+        try
+        {
+            threadId ??= await StartThreadAsync(timeout.Token).ConfigureAwait(false);
+            timeout.Token.ThrowIfCancellationRequested();
+            RequireTurnCapacity();
+        }
+        catch { closed = true; throw; }
+    }
+
+    private void RequireTurnCapacity()
+    {
+        // Even a full terminal view needs the turn/start reply and turn/completed.
+        // Never arm a model permit when the remaining budget cannot contain both.
+        if (limits.MaximumMessages - messages < 2)
+            throw new InvalidOperationException("CodexInsufficientMessageBudget");
+    }
+
+    private async Task<string> StartThreadAsync(CancellationToken token)
+    {
+        var initialized = await RequestAsync("initialize", new JsonObject
+        {
+            ["clientInfo"] = new JsonObject { ["name"] = "gua-playtest", ["version"] = "0.1.0" },
+            ["capabilities"] = new JsonObject { ["experimentalApi"] = false }
+        }, token).ConfigureAwait(false);
+        if (!initialized.TryGetProperty("userAgent", out var agent) || agent.ValueKind != JsonValueKind.String ||
+            !SupportedUserAgent(agent.GetString()!)) throw new BackendException();
+        foreach (var name in new[] { "codexHome", "platformFamily", "platformOs" })
+            if (!initialized.TryGetProperty(name, out var required) || required.ValueKind != JsonValueKind.String)
+                throw new ProtocolException();
+        await WriteAsync(new JsonObject { ["method"] = "initialized" }, token).ConfigureAwait(false);
+        var started = await RequestAsync("thread/start", new JsonObject
+        {
+            ["ephemeral"] = true, ["approvalPolicy"] = "never", ["sandbox"] = "read-only"
+        }, token).ConfigureAwait(false);
+        var createdThread = started.GetProperty("thread");
+        if (!createdThread.TryGetProperty("ephemeral", out var ephemeral) || ephemeral.ValueKind != JsonValueKind.True)
+            throw new BackendException();
+        if (!started.TryGetProperty("approvalPolicy", out var approval) || approval.ValueKind != JsonValueKind.String ||
+            approval.GetString() != "never" || !started.TryGetProperty("sandbox", out var sandbox) ||
+            sandbox.ValueKind != JsonValueKind.Object || !sandbox.TryGetProperty("type", out var sandboxType) ||
+            sandboxType.ValueKind != JsonValueKind.String || sandboxType.GetString() != "readOnly" ||
+            (sandbox.TryGetProperty("networkAccess", out var network) && network.ValueKind != JsonValueKind.False))
+            throw new BackendException();
+        if (!CodexItemSchema.ValidThreadStart(started)) throw new ProtocolException();
+        ValidateThread(createdThread);
+        return Identifier(createdThread.GetProperty("id"));
+    }
+
     public async ValueTask<CodexReply> DecideAsync(PlannerInputDocument input, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(input);
@@ -68,13 +122,15 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
         // A second caller never reads or writes the current exchange.
         if (Interlocked.CompareExchange(ref active, 1, 0) != 0) return new(CodexReplyStatus.ConnectionFailure);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        string? interruptId = null;
         timeout.CancelAfter(limits.Timeout);
         var token = timeout.Token;
         try
         {
             if (closed || input.RunId != runId || requests.Count >= 10000 || !requests.Add(input.DecisionRequestId))
                 return new(CodexReplyStatus.OutputInvalid);
-            messages = 0;
+            // A prepared handshake still counts toward the first exchange.
+            if (requests.Count > 1) messages = 0;
             pendingTurnEvents.Clear(); pendingBytes = 0;
             var projected = JsonNode.Parse(ContractJson.Serialize(input)) ?? throw new ProtocolException();
             RedactInput(projected);
@@ -92,36 +148,8 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
             }
             var publicInput = projected.ToJsonString();
             // Observation/game text is data in a user message, never developer/system instructions.
-            if (threadId is null)
-            {
-                var initialized = await RequestAsync("initialize", new JsonObject
-                {
-                    ["clientInfo"] = new JsonObject { ["name"] = "gua-playtest", ["version"] = "0.1.0" },
-                    ["capabilities"] = new JsonObject { ["experimentalApi"] = false }
-                }, token).ConfigureAwait(false);
-                if (!initialized.TryGetProperty("userAgent", out var agent) || agent.ValueKind != JsonValueKind.String ||
-                    !SupportedUserAgent(agent.GetString()!)) throw new BackendException();
-                foreach (var name in new[] { "codexHome", "platformFamily", "platformOs" })
-                    if (!initialized.TryGetProperty(name, out var required) || required.ValueKind != JsonValueKind.String)
-                        throw new ProtocolException();
-                await WriteAsync(new JsonObject { ["method"] = "initialized" }, token).ConfigureAwait(false);
-                var started = await RequestAsync("thread/start", new JsonObject
-                {
-                    ["ephemeral"] = true, ["approvalPolicy"] = "never", ["sandbox"] = "read-only"
-                }, token).ConfigureAwait(false);
-                var createdThread = started.GetProperty("thread");
-                if (!createdThread.TryGetProperty("ephemeral", out var ephemeral) || ephemeral.ValueKind != JsonValueKind.True)
-                    throw new BackendException();
-                if (!started.TryGetProperty("approvalPolicy", out var approval) || approval.ValueKind != JsonValueKind.String ||
-                    approval.GetString() != "never" || !started.TryGetProperty("sandbox", out var sandbox) ||
-                    sandbox.ValueKind != JsonValueKind.Object || !sandbox.TryGetProperty("type", out var sandboxType) ||
-                    sandboxType.ValueKind != JsonValueKind.String || sandboxType.GetString() != "readOnly" ||
-                    (sandbox.TryGetProperty("networkAccess", out var network) && network.ValueKind != JsonValueKind.False))
-                    throw new BackendException();
-                if (!CodexItemSchema.ValidThreadStart(started)) throw new ProtocolException();
-                ValidateThread(createdThread);
-                threadId = Identifier(createdThread.GetProperty("id"));
-            }
+            threadId ??= await StartThreadAsync(token).ConfigureAwait(false);
+            RequireTurnCapacity();
             var usageBaseline = usageHighWater;
             var result = await RequestAsync("turn/start", new JsonObject
             {
@@ -130,11 +158,12 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
                 ["approvalPolicy"] = "never",
                 ["sandboxPolicy"] = new JsonObject { ["type"] = "readOnly", ["networkAccess"] = false },
                 ["outputSchema"] = outputSchema.DeepClone()
-            }, token).ConfigureAwait(false);
+            }, token, announced => interruptId = announced).ConfigureAwait(false);
             var startedTurn = result.GetProperty("turn");
             ValidateTurn(startedTurn);
             if (startedTurn.GetProperty("status").GetString() != "inProgress") throw new ProtocolException();
             var turnId = Identifier(startedTurn.GetProperty("id"));
+            interruptId = turnId;
             CodexUsage? usage = null;
             JsonElement? terminalError = null;
             var completedItems = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
@@ -284,6 +313,11 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
         catch (OperationCanceledException)
         {
             closed = true;
+            if (transport is ICodexInterrupt live && threadId is not null && interruptId is not null)
+            {
+                try { await live.InterruptAsync(threadId, interruptId).WaitAsync(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false); }
+                catch { /* The owner always terminates this connection. Preserve the original cancellation. */ }
+            }
             if (cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
             return new(CodexReplyStatus.ConnectionFailure);
         }
@@ -294,7 +328,8 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
         finally { pendingTurnEvents.Clear(); Volatile.Write(ref active, 0); }
     }
 
-    private async ValueTask<JsonElement> RequestAsync(string method, JsonObject parameters, CancellationToken token)
+    private async ValueTask<JsonElement> RequestAsync(string method, JsonObject parameters, CancellationToken token,
+        Action<string>? onTurnStarted = null)
     {
         var id = checked(++nextId);
         string? announcedThread = null;
@@ -333,6 +368,9 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
                         var noticeTurn = Identifier(notice.GetProperty("turn").GetProperty("id"));
                         if (announcedTurn is not null && announcedTurn != noticeTurn) throw new ProtocolException();
                         announcedTurn = noticeTurn;
+                        // The verified notice can arrive before the RPC reply. It is
+                        // sufficient for interruption, never for accepting a decision.
+                        onTurnStarted?.Invoke(noticeTurn);
                     }
                     continue;
                 }
