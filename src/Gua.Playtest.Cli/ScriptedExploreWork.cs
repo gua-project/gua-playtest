@@ -93,7 +93,7 @@ internal sealed partial class PlayerUiExplore
     {
         if (!ContextCurrent(latest, basis, null)) return false;
         var action = proposal["action"] as JsonObject;
-        if (action is null && proposal["segment"] is null) return true;
+        if (action is null && (timed is null || proposal["segment"] is null)) return true;
         var current = latest!;
         var actual = current.Observation["sources"]![0]!;
         var previous = basis.Observation["sources"]![0]!;
@@ -197,7 +197,8 @@ internal sealed partial class PlayerUiExplore
                     verify();
                     settling = true;
                     inputSource = createPublicSource();
-                    pressing = inputSource.CreateGuardedGameInput(DecisionReference!.RunId, 1, program!.Buttons, program.Keys);
+                    pressing = inputSource.CreateGuardedGameInput(DecisionReference!.RunId, 1, program!.Buttons, program.Keys,
+                        judgement().TimeControl);
                     var source = latest!.Observation["sources"]![0]!;
                     if (source["sourceId"]!.GetValue<string>() != pressing.SourceId || source["sessionEpoch"]!.GetValue<ulong>() != pressing.SessionEpoch)
                         throw new InvalidOperationException("ExplorePublicIdentityMismatch");

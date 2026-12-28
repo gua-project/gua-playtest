@@ -78,7 +78,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
     internal GuaGameTime? TimeControl { get; init; }
     private bool offersTime;
     public bool PrepareGameTime => TimeControl is { } time && (time.Controlled || offersTime);
-    internal Func<CancellationToken, ValueTask>? CheckHold { get; init; }
+    internal Func<CancellationToken, ValueTask>? CheckInputs { get; init; }
 
     public async ValueTask<bool> PrepareTimeAsync(HostIdentity identity, TimeSpan runAndCleanup, CancellationToken token)
     {
@@ -87,7 +87,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         {
             await time.PrepareAsync(identity.SourceId, ulong.Parse(identity.Epoch, System.Globalization.CultureInfo.InvariantCulture),
                 runAndCleanup, token).ConfigureAwait(false);
-            if (CheckHold is not null) await CheckHold(token).ConfigureAwait(false);
+            if (time.Controlled && CheckInputs is not null) await CheckInputs(token).ConfigureAwait(false);
             return true;
         }
         catch (Exception) when (!token.IsCancellationRequested)
@@ -138,7 +138,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         if (Click is not null) RequireBoundSession(Click.SourceId, Click.SessionEpoch);
         Input ??= CreateInput?.Invoke(observations);
         if (Input is not null) RequireBoundSession(Input.SourceId, Input.SessionEpoch);
-        LastIdentity = new(build, "2", profile, "real", enableClick || Input is not null || CheckHold is not null && identity.HasGuardedDispatch ? new HashSet<string> { "observe_v1", "guarded_dispatch_v1" } : new HashSet<string> { "observe_v1" },
+        LastIdentity = new(build, "2", profile, "real", enableClick || Input is not null || CheckInputs is not null && identity.HasGuardedDispatch ? new HashSet<string> { "observe_v1", "guarded_dispatch_v1" } : new HashSet<string> { "observe_v1" },
             identity.SourceId, identity.SessionEpoch.ToString(System.Globalization.CultureInfo.InvariantCulture), identity.HasOutstandingRequests);
         verifyOwner(); return LastIdentity;
     }

@@ -38,9 +38,9 @@ internal sealed record GameInputSequence(GameInputVerb Verb, string[] Targets)
         return new(raw ? GameInputVerb.PhysicalKey : hold ? GameInputVerb.Hold : GameInputVerb.Press, targets.ToArray());
     }
 
-    internal GuardedGameInput CreateOwner(BridgeObservations observations, string runId)
+    internal GuardedGameInput CreateOwner(BridgeObservations observations, string runId, GuaGameTime? time = null)
         => observations.CreateGuardedGameInput(runId, Targets.Length,
-            Verb == GameInputVerb.Press ? Targets : [], Verb == GameInputVerb.PhysicalKey ? Targets : []);
+            Verb == GameInputVerb.Press ? Targets : [], Verb == GameInputVerb.PhysicalKey ? Targets : [], time);
 
     internal async ValueTask<bool> ExecuteAsync(RunSession run, IClock clock, GuaObservationConnection connection,
         IRunObservationFeed feed, Action<GuardedInputReceipt> record, CancellationToken caller, CancellationToken operationToken)

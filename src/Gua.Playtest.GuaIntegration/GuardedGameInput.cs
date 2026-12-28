@@ -42,6 +42,8 @@ public sealed class GuardedGameInput : IDisposable
     private readonly Dictionary<string, GuardedInputReceipt> history = new(StringComparer.Ordinal);
     private readonly object gate = new();
     private GuaRemoteDispatchAttempt? pending;
+    private readonly GuaGameTime? time;
+    private CancellationToken? pendingPress;
     private string? active;
     private bool stopped, disposed;
     private volatile bool buildMismatch;
@@ -49,10 +51,11 @@ public sealed class GuardedGameInput : IDisposable
 
     internal GuardedGameInput(BridgeObservations observations, GuaWebSocketContext context, GuaObservationProfile profile,
         BridgeSessionIdentity identity, string runId, int maximumAttempts, IReadOnlyCollection<string> actions,
-        IReadOnlyCollection<string> keys, int maxNodes, int maxBytes)
+        IReadOnlyCollection<string> keys, int maxNodes, int maxBytes, GuaGameTime? time = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(runId);
         if (maximumAttempts <= 0) throw new ArgumentOutOfRangeException(nameof(maximumAttempts));
+        this.time = time is { Controlled: true } ? time : null;
         this.runId = runId;
         this.maximumAttempts = maximumAttempts;
         this.actions = new(actions, StringComparer.Ordinal);
@@ -113,9 +116,10 @@ public sealed class GuardedGameInput : IDisposable
                     stopped = true;
                     return history[executionId] = receipt with { Reason = "identity-mismatch" };
                 }
+                JsonElement? verifiedMap = null;
                 if (!raw || projectedMap.HasValue)
                 {
-                    if (Resolve(verb, target, projectedMap) is not { } guard) return receipt;
+                    if (Resolve(verb, target, projectedMap, out verifiedMap) is not { } guard) return receipt;
                     history[executionId] = receipt = receipt with { Guard = guard };
                 }
                 var request = verb switch
@@ -126,20 +130,27 @@ public sealed class GuardedGameInput : IDisposable
                     GameInputVerb.PhysicalKey => new GuaRemoteGameInputRequest(PhysicalKeyAction, target),
                     _ => throw new ArgumentOutOfRangeException(nameof(verb))
                 };
-                var attempt = owner.SendGameInput(receipt.Guard, request, () =>
+                void Begin(GuardedInputReceipt guarded)
                 {
                     token.ThrowIfCancellationRequested();
                     ObjectDisposedException.ThrowIf(disposed, this);
                     // The Runner's reservation is the final authorization. A
                     // cancellation after it cannot turn the attempt back into NotSent.
                     beforeDispatch();
-                    history[executionId] = receipt = receipt with
+                    history[executionId] = receipt = guarded with
                     {
                         State = GuaRemoteDispatchState.Uncertain, Status = ActionAttemptStatus.Pending,
                         Stage = ConfirmedActionStage.DispatchAttempted, Reason = "unconfirmed"
                     };
                     progress?.Publish(receipt);
-                });
+                }
+                if (time is not null)
+                {
+                    var reply = time.Press(receipt, verifiedMap, maxNodes, Begin, token);
+                    if (reply.State == GuaRemoteDispatchState.Enqueued) pendingPress = token;
+                    return history[executionId] = reply;
+                }
+                var attempt = owner.SendGameInput(receipt.Guard, request, () => Begin(receipt));
                 if (attempt.State == GuaRemoteDispatchState.Enqueued) pending = attempt;
                 return Retain(receipt, attempt);
             }
@@ -153,19 +164,21 @@ public sealed class GuardedGameInput : IDisposable
                 history[executionId] = receipt with { Reason = "build-mismatch" };
                 throw;
             }
-            finally { if (pending is null) active = null; }
+            finally { if (pending is null && pendingPress is null) active = null; }
         }
     }
 
     // Resolve on this owner's current profile-projected Action Map. The host checks
     // the same epoch/profile/revision atomically. A missing future action is legal at startup.
-    private GuaDispatchGuard? Resolve(GameInputVerb verb, string target, JsonElement? projectedMap)
+    private GuaDispatchGuard? Resolve(GameInputVerb verb, string target, JsonElement? projectedMap, out JsonElement? verifiedMap)
     {
+        verifiedMap = null;
         var json = owner.GetGameInputActionsJson();
         if (Encoding.UTF8.GetByteCount(json) > maxBytes ||
             !(GuaDistribution.ValidateJson("game-input-actions-v2.schema.json", json) ||
               GuaDistribution.ValidateJson("game-input-actions.schema.json", json))) return null;
         using var map = JsonDocument.Parse(json);
+        if (time is not null) verifiedMap = map.RootElement.Clone();
         return ResolveRevision(map.RootElement, verb, target, projectedMap, SessionEpoch, maxNodes) is { } revision
             ? initial with { Revision = verb == GameInputVerb.PhysicalKey ? initial.Revision : revision } : null;
     }
@@ -174,7 +187,8 @@ public sealed class GuardedGameInput : IDisposable
         JsonElement? projectedMap, ulong epoch, int maxNodes)
     {
         var definitions = root.GetProperty("actions");
-        if (root.GetProperty("sessionEpoch").GetUInt64() != epoch || definitions.GetArrayLength() > maxNodes) return null;
+        if (root.GetProperty("sessionEpoch").GetUInt64() != epoch || epoch is 0 or > 9007199254740991UL ||
+            root.GetProperty("revision").GetUInt64() > 9007199254740991UL || definitions.GetArrayLength() > maxNodes) return null;
         if (projectedMap is { } projection &&
             (projection.GetProperty("sessionEpoch").GetUInt64() != epoch ||
              projection.GetProperty("context").GetString() != root.GetProperty("context").GetString() ||
@@ -198,7 +212,21 @@ public sealed class GuardedGameInput : IDisposable
         lock (gate)
         {
             var receipt = history[executionId];
-            if (active != executionId || pending is null) return receipt;
+            if (active != executionId) return receipt;
+            if (pendingPress is { } token)
+            {
+                // A failed or malformed poll is terminal, including during cleanup.
+                pendingPress = null;
+                active = null;
+                try
+                {
+                    var reply = time!.PollPress(receipt, token);
+                    if (reply.State == GuaRemoteDispatchState.Enqueued) { pendingPress = token; active = executionId; }
+                    return history[executionId] = reply;
+                }
+                catch { stopped = true; throw; }
+            }
+            if (pending is null) return receipt;
             var attempt = owner.Poll(pending);
             if (attempt.State == GuaRemoteDispatchState.Enqueued) return receipt;
             pending = null;
@@ -245,6 +273,7 @@ public sealed class GuardedGameInput : IDisposable
             var receipt = history[executionId];
             if (receipt.Status != ActionAttemptStatus.Pending) return receipt;
             pending = null;
+            pendingPress = null;
             active = null;
             stopped = true;
             return history[executionId] = receipt.EndWait(cancelled);

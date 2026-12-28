@@ -11,7 +11,7 @@ namespace Gua.Playtest.GuaIntegration;
 public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<GuardedUiClick> owner,
     Action<CancellationToken> advance, Action verifyOwner, Action<GuardedUiClick> verifyDispatch,
     Action<int, GuardedUiReceipt> record, TimeSpan pollInterval,
-    Func<CancellationToken, ValueTask>? step = null) : IReplayPlayback
+    Func<CancellationToken, Action, ValueTask>? step = null) : IReplayPlayback
 {
     private int next;
     private ReplayBatch? approved;
@@ -71,7 +71,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
     private sealed class Context(GuardedUiReplayPolicy policy, Func<GuardedUiClick> owner, Action<CancellationToken> advance,
         Action verify, Action<GuardedUiClick> verifyDispatch, Action<int, GuardedUiReceipt> record, int start,
         GuaRecording recording, IReplayCalls calls, UiReplayGate gate, CancellationToken token,
-        Func<CancellationToken, ValueTask>? step) : IGuaContext
+        Func<CancellationToken, Action, ValueTask>? step) : IGuaContext
     {
         private GuardedUiClick? active;
         private bool pending;
@@ -209,7 +209,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                     // Worker thread, after the existing owner has accepted the
                     // correlated completion and before any subsequent wait/read.
                     if (step is not null && !calls.DispatchClosed.IsCancellationRequested)
-                        step(token).AsTask().GetAwaiter().GetResult();
+                        step(token, calls.VerifyStepBoundary).AsTask().GetAwaiter().GetResult();
                     wait.Succeeded(Completed);
                     gate.Succeeded();
                 }

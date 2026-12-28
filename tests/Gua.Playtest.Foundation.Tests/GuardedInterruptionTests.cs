@@ -18,6 +18,32 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed partial class GuaRunArtifactsTests
 {
+    [Fact]
+    public async Task TimedEdgesAndFollowingPressKeepDistinctVideoAndDecisionReferences()
+    {
+        using var host = new GuaRuntime();
+        var endpoint = Serve(host);
+        host.PublishGameInputActions("test", [new("move", "Move", GuaGameInputValueType.Button, Holdable: true)]);
+        using var source = new BridgeObservations(endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        await using var capture = new GuaRunArtifacts(Store(), Metadata, Limits, Options(), Redactor);
+        using var input = source.CreateGuardedGameInput(capture.RunId, 3, ["move"]);
+        foreach (var verb in new[] { GameInputVerb.Hold, GameInputVerb.Release, GameInputVerb.Press })
+        {
+            capture.Dispatch.InputDecisionId = verb == GameInputVerb.Press ? "next" : "interval";
+            var id = verb.ToString();
+            var sent = input.Send(id, verb, "move", () => { }, progress: capture.Dispatch.Input);
+            Assert.Equal(GuaRemoteDispatchState.Enqueued, sent.State);
+            Assert.Equal(id, capture.TakeInputAttempt()!.ActionExecutionId);
+            Assert.True(host.TryConsumeGameInput(out var request));
+            host.CompleteGameInput(request, true);
+            Assert.True(input.Poll(id).Succeeded);
+            Assert.Null(capture.TakeInputAttempt());
+        }
+        Assert.Equal([1L, 2L, 3L], capture.Dispatches.Select(d => d.Number));
+        Assert.Equal(["Hold", "Release", "Press"], capture.Dispatches.Select(d => d.ActionExecutionId));
+        Assert.Equal(["interval", "interval", "next"], capture.Dispatches.Select(d => d.DecisionId));
+    }
+
     private sealed class GoalBeforeReceipt(ActionClock clock, ManualResetEventSlim observed) : IRunObservationFeed
     {
         internal GuardedUiReceipt? Latest;

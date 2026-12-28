@@ -116,8 +116,6 @@ internal static class ObservationRunCommand
             var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value);
             using var time = GameTimeOptions.Create(timeSettings, target, launcher, limits);
             var clock = new Clock();
-            var hold = presses?.Verb == GameInputVerb.Hold
-                ? new GuaGameTime.StepHost(time, presses.Targets, checked((int)limits.MaxObservationNodes)) : null;
             var holdWindow = Math.Min(limits.MaxDurationMilliseconds, Math.Min(limits.MaxSegmentMilliseconds, limits.WaitTimeoutMilliseconds));
             var holdCleanup = Math.Min(limits.CleanupTimeoutMilliseconds, Math.Min(60000, holdWindow / 3));
             var run = new RunSession(new(Ms(limits.MaxDurationMilliseconds), Ms(limits.PrepareTimeoutMilliseconds), Ms(limits.CleanupTimeoutMilliseconds),
@@ -222,6 +220,9 @@ internal static class ObservationRunCommand
                     }, artifacts.MarkCaptureFailure);
                 }
             }
+            var hold = presses?.Verb == GameInputVerb.Hold
+                ? new GuaGameTime.StepHost(time, presses.Targets, checked((int)limits.MaxObservationNodes),
+                    evidence: new(store.RunId, () => artifacts.Dispatch.Input, RecordInput)) : null;
             void RecordClick(GuardedUiReceipt reply)
             {
                 lock (captureGate)
@@ -275,9 +276,12 @@ internal static class ObservationRunCommand
                     ProgressReads = program?.Progress,
                     Dispatch = artifacts.Dispatch,
                     LocalPlayer = localPlayer,
-                    CreateInput = presses is null || hold is not null ? null : source => presses.CreateOwner(source, store.RunId),
-                    CheckHold = hold is null ? null : async ct =>
+                    CreateInput = presses is null || hold is not null ? null : source => presses.CreateOwner(source, store.RunId, time),
+                    CheckInputs = presses is null && program is null ? null : async ct =>
                     {
+                        time.RequireInput(presses?.Verb is GameInputVerb.Press or GameInputVerb.Hold || program?.Buttons.Length > 0,
+                            presses?.Verb is GameInputVerb.PhysicalKey || program?.Keys.Length > 0);
+                        if (hold is null) return;
                         _ = hold.Hold(presses!.Targets.Single(), holdWindow, holdCleanup);
                         await hold.CheckButtonAsync(presses.Targets.Single(), ct);
                     }
@@ -371,7 +375,7 @@ internal static class ObservationRunCommand
                         try
                         {
                             await RunMonitor.AwaitAsync(session, clock, clock, prepared!.Feed,
-                                async ct => { await time.StepAsync(ct); return true; }, _ => [], token,
+                                async ct => { await time.StepAsync(ct, window.VerifyStepBoundary); return true; }, _ => [], token,
                                 _ => window.ConfirmResult());
                         }
                         finally { window.Complete(); }

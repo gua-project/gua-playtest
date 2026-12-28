@@ -281,7 +281,7 @@ public static class ExploreDriver
             }
         }
 
-        async ValueTask<ExploreReceipt> ExecuteWorkAsync(JsonObject proposal, IExploreCalls ownerCalls, CancellationToken token)
+        async ValueTask<ExploreReceipt> ExecuteWorkAsync(JsonObject proposal, ExploreCalls ownerCalls, CancellationToken token)
         {
             var kind = proposal["kind"]!.GetValue<string>();
             if (kind == "finish") return new(ExploreWorkStatus.Completed, true);
@@ -291,7 +291,7 @@ public static class ExploreDriver
                 {
                     // A finite neutral window advances exactly one approved quantum.
                     // Never delay against a stopped simulation clock.
-                    await run.GameTime!.StepAsync(token).ConfigureAwait(false);
+                    await run.GameTime!.StepAsync(token, ownerCalls.VerifyStepBoundary).ConfigureAwait(false);
                     return new(ExploreWorkStatus.Completed, true);
                 }
                 var span = TimeSpan.FromMilliseconds(duration.GetValue<long>());
@@ -308,8 +308,8 @@ public static class ExploreDriver
                 // A single instantaneous input leaves no hold to carry into the step.
                 if (run.Stepping && kind == "execute" && proposal["mode"]?.GetValue<string>() == "single" &&
                     result is { Status: ExploreWorkStatus.Completed, InputsNeutral: true } &&
-                    ownerCalls is ExploreCalls { DispatchClosed.IsCancellationRequested: false })
-                    await run.GameTime!.StepAsync(token).ConfigureAwait(false);
+                    !ownerCalls.DispatchClosed.IsCancellationRequested)
+                    await run.GameTime!.StepAsync(token, ownerCalls.VerifyStepBoundary).ConfigureAwait(false);
                 return result;
             }
             catch (ExploreNotSentException) { return new(ExploreWorkStatus.NotSent, true); }

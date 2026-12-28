@@ -227,7 +227,7 @@ public sealed class BridgeObservations : IDisposable
     /// <summary>A separate guarded owner for an explicit, bounded list of game controls.
     /// The observation connection must outlive the owner. This never acquires the OS keyboard.</summary>
     public GuardedGameInput CreateGuardedGameInput(string runId, int maximumAttempts,
-        IReadOnlyCollection<string> actions, IReadOnlyCollection<string>? physicalKeys = null)
+        IReadOnlyCollection<string> actions, IReadOnlyCollection<string>? physicalKeys = null, GuaGameTime? time = null)
     {
         lock (gate)
         {
@@ -235,7 +235,7 @@ public sealed class BridgeObservations : IDisposable
             var version = context.GetVersion();
             if (actions.Count > 0) version.EnsureCompatible("2", 1, ["semantic_game_input_v1"]);
             if (physicalKeys is { Count: > 0 }) version.EnsureCompatible("2", 1, ["raw_keyboard_input_v1"]);
-            return new(this, context, profile, identity, runId, maximumAttempts, actions, physicalKeys ?? [], maxNodes, maxBytes);
+            return new(this, context, profile, identity, runId, maximumAttempts, actions, physicalKeys ?? [], maxNodes, maxBytes, time);
         }
     }
 

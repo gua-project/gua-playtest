@@ -79,7 +79,7 @@ internal static class GuardedActionDriver
                     var receipt = await Task.Run(poll, token).ConfigureAwait(false);
                     if (run.Stepping && receipt is { State: GuaRemoteDispatchState.Completed, Succeeded: true } &&
                         !operation.DispatchClosedByGoal)
-                        await run.GameTime!.StepAsync(token).ConfigureAwait(false);
+                        await run.GameTime!.StepAsync(token, operation.VerifyStepBoundary).ConfigureAwait(false);
                     if (receipt.State != GuaRemoteDispatchState.Enqueued) return receipt;
                     await clock.DelayAsync(TimeSpan.FromMilliseconds(25), token);
                 }

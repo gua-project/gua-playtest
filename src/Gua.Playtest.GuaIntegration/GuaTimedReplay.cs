@@ -226,6 +226,10 @@ public sealed class GuaTimedReplay : IReplayPlayback
                 var completion = Retain(() => host.Poll(requestId));
                 return (completion is not null, completion, completion?.Succeeded == true);
             }, token).AsTask().GetAwaiter().GetResult().Result);
+            // A completed transport poll alone cannot authorize game time.
+            // Only the owner can accept a result before its deadline.
+            if (result is not null && host is GuaGameTime.StepHost step)
+                Read(() => { step.Accepted(requestId, calls.VerifyStepBoundary); return true; });
             if (result is not null && Interlocked.Decrement(ref outstanding) == 0 && calls.DispatchClosed.IsCancellationRequested)
                 StopUnsent();
             return result;

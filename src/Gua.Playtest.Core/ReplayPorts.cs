@@ -52,6 +52,8 @@ public interface IReplayCalls
 {
     /// <summary>OnGoal closed the unsent suffix. Existing sends must still settle under their original token.</summary>
     CancellationToken DispatchClosed => CancellationToken.None;
+    /// <summary>Final owner check for an advance following an accepted input receipt.</summary>
+    void VerifyStepBoundary() => DispatchClosed.ThrowIfCancellationRequested();
     ValueTask<T> ReadAsync<T>(Func<T> callback, CancellationToken cancellationToken);
     /// <summary>Poll a correlated result. Timed replies may arrive out of order.
     /// A found result settles only that delivery. The batch still requires a

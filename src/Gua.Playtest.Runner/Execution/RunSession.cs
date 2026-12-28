@@ -675,13 +675,16 @@ public sealed class RunSession
         public bool ConfirmResponse() => !consumed && request.ConfirmResult();
         public ApprovedOperation? Approve(int actionCount, TimeSpan observationWindow)
             => ApproveCore(actionCount, observationWindow, null);
+        internal ApprovedOperation? ApproveStepWait(TimeSpan observationWindow)
+            => ApproveCore(0, observationWindow, null, requiresSettlement: true);
         internal ApprovedOperation? Approve(int actionCount, TimeSpan observationWindow, SegmentWindow segment)
             => ApproveCore(actionCount, observationWindow, null, segment);
         /// <summary>One finite elapsed wait followed by a separately bounded observation allowance.
         /// Both ceilings and the original global deadline remain enforced; no new decision is charged.</summary>
         public ApprovedOperation? ApproveElapsedWait(TimeSpan duration, TimeSpan observationWindow)
             => ApproveCore(0, observationWindow, duration);
-        private ApprovedOperation? ApproveCore(int actionCount, TimeSpan observationWindow, TimeSpan? elapsedWait, SegmentWindow segment = default)
+        private ApprovedOperation? ApproveCore(int actionCount, TimeSpan observationWindow, TimeSpan? elapsedWait,
+            SegmentWindow segment = default, bool requiresSettlement = false)
         {
             var approvalDeadline = request.NextDeadline;
             if (owner.IsConfirmingWork || consumed || !request.IsOpen || owner.ReadReal() >= approvalDeadline || owner.State != ExecutionState.Running) return null;
@@ -689,7 +692,7 @@ public sealed class RunSession
             if (owner.lastReal >= approvalDeadline) return null;
             return owner.Approve(actionCount, observationWindow, true, approvalDeadline,
                 new(request.ResultConfirmed ? RunReason.WaitExpired : RunReason.PlannerTimeout, RunPhase.Execution,
-                    request.ResultConfirmed ? RunOrigin.Host : RunOrigin.Planner), elapsedWait, segment: segment);
+                    request.ResultConfirmed ? RunOrigin.Host : RunOrigin.Planner), elapsedWait, requiresSettlement, segment);
         }
         public void CompleteWithoutOperation() { consumed = true; request.Complete(); }
     }
@@ -729,6 +732,19 @@ public sealed class RunSession
         // Correlation settles exactly one delivery. Keep AwaitsSettlement
         // for the whole operation until playback also confirms its cleanup.
         internal bool HasReplayReceipt(int index) => replayReceipts?.Contains(index) == true;
+        internal void VerifyStepBoundary()
+        {
+            owner.callerCancellation.ThrowIfCancellationRequested();
+            // No lifecycle callback or clock read may block the arbitration gate.
+            if (owner.HasQueuedTerminalEvidence) throw new InvalidOperationException("StepWindowClosed");
+            var now = owner.ReadReal();
+            lock (owner.arbitrationGate)
+            {
+                if (!IsOpen || ResultConfirmed || owner.State != ExecutionState.Running || owner.AbandonedEvaluation ||
+                    DispatchClosedByGoal || owner.executorClosing || now >= ResultDeadline || owner.lastReal >= ResultDeadline)
+                    throw new InvalidOperationException("StepWindowClosed");
+            }
+        }
         internal int? ConfirmReplayAction(int index, bool succeeded)
         {
             // The transport poll may itself cross the result deadline.

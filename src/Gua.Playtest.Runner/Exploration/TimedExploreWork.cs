@@ -46,6 +46,15 @@ public sealed class TimedExploreWork(
     {
         internal int Sent { get; private set; }
         public CancellationToken DispatchClosed => calls.DispatchClosed;
+        public void VerifyStepBoundary() => calls.VerifyStepBoundary();
+        public ValueTask<(bool Found, T Result, bool Succeeded)> PollAsync<T>(int index,
+            Func<(bool Found, T Result, bool Succeeded)> poll, CancellationToken token) => calls.ReadAsync(() =>
+        {
+            var reply = poll();
+            if (reply.Found && !calls.AcceptTimedResult(index, reply.Succeeded))
+                throw new InvalidOperationException("TimedResultExpired");
+            return reply;
+        }, token);
         public ValueTask<T> ReadAsync<T>(Func<T> read, CancellationToken token) => calls.ReadAsync(read, token);
         public ValueTask<T> SendAsync<T>(int index, Func<Action, ReplaySend<T>> send, CancellationToken token)
             => throw new InvalidOperationException("TimedGuardRequired");

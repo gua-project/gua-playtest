@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Gua.Core;
 using Gua.Testing;
 using Gua.Playtest.Core;
 using Gua.Runtime;
@@ -9,6 +10,9 @@ namespace Gua.Playtest.GuaIntegration;
 
 public sealed partial class GuaGameTime
 {
+    public sealed record InputEvidence(string RunId, Func<GuardedDispatchProgress<GuardedInputReceipt>> Begin,
+        Action<GuardedInputReceipt> Record);
+
     /// <summary>Only a finite, explicitly permitted semantic button interval.
     /// The SDK schedules the Set and Release. Its simulation clock advances only
     /// after a correlated successful Set and a published game_time_v1 step.</summary>
@@ -18,7 +22,10 @@ public sealed partial class GuaGameTime
         private readonly int maxNodes;
         private readonly Func<JsonElement>? projection;
         private readonly HashSet<string> allowed;
-        private readonly Dictionary<ulong, (ulong Revision, bool Hold)> pending = [];
+        private readonly Dictionary<ulong, GuardedInputReceipt> pending = [];
+        private readonly InputEvidence? evidence;
+        private GuardedInputReceipt? terminal;
+        private bool uncertain;
         private JsonElement? basis;
         private ulong origin, cleanupId;
         private Task? advance;
@@ -28,12 +35,14 @@ public sealed partial class GuaGameTime
         private bool cleaning, active;
         private bool neutral = true;
 
-        public StepHost(GuaGameTime time, IEnumerable<string> buttons, int maxNodes, Func<JsonElement>? projection = null)
+        public StepHost(GuaGameTime time, IEnumerable<string> buttons, int maxNodes, Func<JsonElement>? projection = null,
+            InputEvidence? evidence = null)
         {
             if (!time.Stepping || maxNodes <= 0) throw new ArgumentException("StepModeRequired");
             this.time = time;
             this.maxNodes = maxNodes;
             this.projection = projection;
+            this.evidence = evidence;
             allowed = new(buttons, StringComparer.Ordinal);
         }
 
@@ -106,7 +115,8 @@ public sealed partial class GuaGameTime
 
         public async ValueTask CheckButtonAsync(string target, CancellationToken token)
         {
-            if (!time.Active || !allowed.Contains(target)) throw time.Refuse("input");
+            time.RequireInput(true, false);
+            if (!allowed.Contains(target)) throw time.Refuse("input");
             await time.gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
@@ -132,26 +142,16 @@ public sealed partial class GuaGameTime
             if (projection is not null) basis = projection();
         }
 
-        private JsonObject Guard(string type, ulong revision)
-        {
-            var request = Command(type);
-            request["expectedSessionEpoch"] = time.acquisition!.Epoch;
-            request["expectedRevision"] = revision;
-            request["expectedProfile"] = 0; // Debug owner, never changes the observation profile
-            return request;
-        }
-
         // These synchronous SDK callbacks execute on the Runner pump. Take the
         // gate synchronously so the final admission guard stays on that owner.
         private JsonElement Exchange(JsonObject request, Action? boundary = null)
             => time.channel.ExchangeAsync(request, Token, boundary).AsTask().GetAwaiter().GetResult();
-        private static ulong Id(JsonElement reply) => reply.GetProperty("requestId").GetUInt64() is > 0 and <= 9007199254740991
-            ? reply.GetProperty("requestId").GetUInt64() : throw new InvalidDataException("InputReceiptInvalid");
 
         public ulong Send(GuaTimedInput input, JsonElement? secret, Action verifySendBoundary)
         {
             if (!active || cleaning || pending.Count != 0 || secret is not null || !allowed.Contains(input.Target))
                 throw time.Refuse("input");
+            time.RequireInput(true, false);
             time.gate.Wait(Token);
             try
             {
@@ -159,7 +159,7 @@ public sealed partial class GuaGameTime
                 var map = Exchange(Command("get_game_input_actions"));
                 var revision = Revision(map, input.Target);
                 bool hold = input.Operation == GuaGameInputOperation.Set;
-                var request = Guard(hold ? "guarded_set_game_input_action" : "guarded_release_game_input_action", revision);
+                var request = time.Guard(hold ? "guarded_set_game_input_action" : "guarded_release_game_input_action", revision);
                 request["actionId"] = input.Target;
                 if (hold)
                 {
@@ -168,9 +168,20 @@ public sealed partial class GuaGameTime
                     request["sensitive"] = false;
                     request["confirmed"] = false;
                 }
-                var id = Id(Exchange(request, verifySendBoundary));
-                pending.Add(id, (revision, hold));
-                neutral = false;
+                var receipt = new GuardedInputReceipt(evidence?.RunId ?? "", Guid.NewGuid().ToString("N"),
+                    input.Target, input.Target, hold ? GameInputVerb.Hold : GameInputVerb.Release, time.InputGuard(revision),
+                    GuaRemoteDispatchState.Uncertain, ActionAttemptStatus.Pending, ConfirmedActionStage.DispatchAttempted, "unconfirmed");
+                time.VerifyLockedAsync(Token).AsTask().GetAwaiter().GetResult();
+                var progress = evidence?.Begin();
+                var id = Id(Exchange(request, () =>
+                {
+                    verifySendBoundary();
+                    progress?.Publish(receipt);
+                    neutral = false;
+                }));
+                receipt = Enqueued(receipt, id);
+                pending.Add(id, receipt);
+                evidence?.Record(receipt);
                 return id;
             }
             finally { time.gate.Release(); }
@@ -180,20 +191,47 @@ public sealed partial class GuaGameTime
         {
             var ordinary = pending.TryGetValue(requestId, out var sent);
             if (!ordinary && (!cleaning || requestId != cleanupId)) throw time.Refuse("input");
-            var poll = ordinary ? Guard("guarded_poll_game_input", sent.Revision) : Command("poll_game_input");
+            var poll = ordinary ? time.Guard("guarded_poll_game_input", sent!.Guard.Revision) : Command("poll_game_input");
             poll["requestId"] = requestId;
-            JsonElement result;
-            time.gate.Wait(Token);
-            try { result = Exchange(poll); }
-            finally { time.gate.Release(); }
-            if (ordinary && result.GetProperty("sessionEpoch").GetUInt64() != time.acquisition!.Epoch) throw time.Refuse("owner");
-            if (!result.GetProperty("completed").GetBoolean()) return null;
-            if (Id(result) != requestId) throw time.Refuse("input");
-            var completion = new GuaTimedCompletion(result.GetProperty("succeeded").GetBoolean(), result.GetProperty("errorCode").GetInt32());
-            pending.Remove(requestId);
-            if (ordinary && sent.Hold && completion.Succeeded && !cleaning && !dispatchClosed.IsCancellationRequested)
-                advance = time.StepAsync(Token).AsTask();
-            return completion;
+            try
+            {
+                JsonElement result;
+                time.gate.Wait(Token);
+                try { result = Exchange(poll); }
+                finally { time.gate.Release(); }
+                if (ordinary && result.GetProperty("sessionEpoch").GetUInt64() != sent!.Guard.SessionEpoch) throw time.Refuse("owner");
+                if (!result.GetProperty("completed").GetBoolean()) return null;
+                if (Id(result) != requestId) throw time.Refuse("input");
+                if (ordinary)
+                {
+                    var reply = time.Completed(sent!, result);
+                    pending.Remove(requestId);
+                    if (!cleaning) terminal = reply;
+                }
+                return new(result.GetProperty("succeeded").GetBoolean(), result.GetProperty("errorCode").GetInt32());
+            }
+            catch
+            {
+                // A guarded poll consumes a one-shot result. The SDK may poll
+                // outstanding IDs again in finally, so forget this ID first.
+                if (ordinary) { pending.Remove(requestId); uncertain = true; }
+                throw;
+            }
+        }
+
+        internal void Accepted(ulong requestId, Action verifyBoundary)
+        {
+            if (terminal is not { } receipt || receipt.RequestId != requestId) throw time.Refuse("input");
+            terminal = null;
+            evidence?.Record(receipt);
+            if (receipt.Operation != GameInputVerb.Hold || receipt.Succeeded != true ||
+                cleaning || dispatchClosed.IsCancellationRequested) return;
+            advance = time.StepAsync(Token, () =>
+            {
+                Token.ThrowIfCancellationRequested();
+                dispatchClosed.ThrowIfCancellationRequested();
+                verifyBoundary();
+            }).AsTask();
         }
 
         public ulong ReleaseAll()
@@ -219,7 +257,8 @@ public sealed partial class GuaGameTime
                 {
                     time.VerifyLockedAsync(Token).AsTask().GetAwaiter().GetResult();
                     var state = Exchange(Command("get_game_input_state"));
-                    return neutral = pending.Count == 0 && state.GetProperty("schemaVersion").GetInt32() == 1 &&
+                    time.VerifyLockedAsync(Token).AsTask().GetAwaiter().GetResult();
+                    return neutral = !uncertain && pending.Count == 0 && state.GetProperty("schemaVersion").GetInt32() == 1 &&
                         state.GetProperty("held").GetArrayLength() == 0;
                 }
                 finally { time.gate.Release(); }

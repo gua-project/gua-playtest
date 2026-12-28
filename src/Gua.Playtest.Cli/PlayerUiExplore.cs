@@ -303,7 +303,12 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         if (program is not null && judgement().TimeControl is { Stepping: true } time)
         {
             var host = new GuaGameTime.StepHost(time, program.Buttons, maxNodes,
-                () => JsonSerializer.SerializeToElement(latest!.ActionDefinitions));
+                () => JsonSerializer.SerializeToElement(latest!.ActionDefinitions), new(runId, () =>
+                {
+                    var progress = judgement().Dispatch;
+                    progress.InputDecisionId = DecisionReference!.DecisionRequestId;
+                    return progress.Input;
+                }, recordInput!));
             timed = new(host, new(limits.MaxSegmentMilliseconds, limits.MaxLatenessMilliseconds,
                 limits.CleanupTimeoutMilliseconds, Gua.Testing.Recording.GuaSegmentClock.Simulation, false, false));
             work = new TimedExploreWork(timed.PlayAsync, work);
@@ -428,7 +433,8 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
     private bool Finish(JsonObject proposal) => Live is null && proposal["kind"]?.GetValue<string>() == "finish";
     public bool CheckPermissions(JsonObject proposal) => program is null ? Finish(proposal) || Target(proposal) is not null
         : Permitted(program, proposal);
-    public bool CheckDefinitions(JsonObject proposal) => program is null ? CheckPermissions(proposal) : DefinitionsCurrent(proposal, latest!);
+    public bool CheckDefinitions(JsonObject proposal) => program is null ? CheckPermissions(proposal) :
+        timed is null && proposal["segment"] is not null || DefinitionsCurrent(proposal, latest!);
     public bool CheckClock(JsonObject proposal) => program is null ? CheckPermissions(proposal) :
         proposal["mode"]?.GetValue<string>() != "timed" || timed?.CheckClock(proposal) == true;
     public bool CheckInputBoundary(JsonObject proposal) => CheckPermissions(proposal) &&

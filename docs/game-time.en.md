@@ -24,6 +24,8 @@ Real-time preserves existing host behavior, including a pause set by the game. I
 - A successful instantaneous action or Replay UI completion advances once. The original Replay scheduling, checkpoints and completion policy still apply. An initial onGoal success sends nothing. An intermediate onGoal closes the unsent suffix and preserves settlement and owner cleanup for dispatched inputs. There is no replay of an uncertain command or extension of an input lease.
 - `observe-run` can advance once without input after the initial check. A Planner `observe`, condition wait or `finish` advances zero ticks. A duration wait advances once without an Action only if milliseconds × 1,000 equals stepTicks × tickUs. It consumes one Decision. Condition waits have a finite real deadline even while paused. Planner latency, Run budget, transport, preparation, leases and cleanup always use real time.
 
+All controlled game inputs, including momentary presses, use the connection holding the time lease. Player actions must still match their public definitions. Run `dispatches` and Trace track the Set and Release as individual attempts. Safety cleanup consumes no Action. Late, malformed or unconfirmed receipts cannot authorize an advance.
+
 ## Reading a Run
 
 Version 1 in `completion.json` and `details.timeControl` records requested/applied mode and scope, stepTicks, tickUs or scale. Use `gua-playtest report --allow-root <root> --run <directory> --json --time-summary` for an offline, shareable summary with no ID, endpoint, action payload or scenario text. A legacy Run without evidence is still readable through normal report. The summary returns `TimeEvidenceUnavailable` for absent or invalid data.

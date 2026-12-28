@@ -45,9 +45,17 @@ public sealed partial class CheckpointReportTests : IDisposable
         Assert.DoesNotContain("checkpoint", text, StringComparison.OrdinalIgnoreCase);
         var completion = Path.Combine(store.DirectoryPath, "completion.json");
         var changed = JsonNode.Parse(File.ReadAllText(completion))!;
-        changed["timeControl"]!["gameElapsedUs"] = 1;
-        File.WriteAllText(completion, changed.ToJsonString());
-        Assert.Equal(2, (await Report(true, "--allow-root", Runs, "--run", store.DirectoryPath, "--time-summary")).Exit);
+        foreach (var invalid in new[]
+        {
+            record with { GameElapsedUs = 1 },
+            record with { AppliedMode = null, AppliedScope = [] },
+            record with { AdvancedTicks = 9, GameElapsedUs = 180000 }
+        })
+        {
+            changed["timeControl"] = JsonSerializer.SerializeToNode(invalid, JsonSerializerOptions.Web);
+            File.WriteAllText(completion, changed.ToJsonString());
+            Assert.Equal(2, (await Report(true, "--allow-root", Runs, "--run", store.DirectoryPath, "--time-summary")).Exit);
+        }
         var forged = JsonSerializer.SerializeToNode(record, JsonSerializerOptions.Web)!;
         forged["diagnostic"] = Injection;
         Assert.Null(GameTimeReport.Read(JsonSerializer.SerializeToElement(forged)));

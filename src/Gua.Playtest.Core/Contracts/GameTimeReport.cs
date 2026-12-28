@@ -33,6 +33,7 @@ public sealed record GameTimeReport(
                 item.RequiredScope is null || item.AppliedScope is null ||
                 !new GameTimeSettings(item.RequestedMode, item.StepTicks, item.Scale,
                     item.RequiredScope.Length == 0 ? null : item.RequiredScope).Valid ||
+                item.AppliedMode is null && (item.AppliedScope.Length != 0 || item.GameElapsedUs.HasValue) ||
                 item.AppliedMode is not null && item.AppliedMode != item.RequestedMode ||
                 item.AppliedScope.Length > 0 && !GameTimeSettings.ScopeValid(item.AppliedScope) ||
                 item.AppliedMode is GameTimeSettings.Step or GameTimeSettings.Slow &&
@@ -46,6 +47,7 @@ public sealed record GameTimeReport(
                 item.GameElapsedUs.HasValue != item.AdvancedTicks.HasValue ||
                 item.GameElapsedUs.HasValue != (item.MissingReason is null) ||
                 item.AdvancedTicks is { } ticks && (item.TickUs is not { } period ||
+                    item.StepTicks is { } step && ticks % (ulong)step != 0 ||
                     checked(ticks * (ulong)period) != item.GameElapsedUs)) return null;
             return item;
         }

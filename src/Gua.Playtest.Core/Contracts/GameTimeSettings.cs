@@ -9,6 +9,12 @@ public interface IGameTimeBoundary
     bool Active { get; }
     int? TickUs { get; }
     ValueTask StepAsync(CancellationToken cancellationToken);
+    ValueTask StepAsync(CancellationToken cancellationToken, Action verifyBoundary)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        verifyBoundary();
+        return StepAsync(cancellationToken);
+    }
 }
 
 /// <summary>Trusted Run configuration. Never part of a Planner request or Decision.</summary>

@@ -41,6 +41,8 @@ gua-playtest input-run --scenario <scenario.json> --environment <environment.jso
 2. 保持は Gua の Timed Segment に閉じます。開始時刻0の semantic button Set(true) と区間末尾の同一対象の Release を一括で2操作予約します。公開・有効・保持可能・追加確認不要のボタンを使い、入力定義、権限、epoch と revision を送信時にも照合します。保持の成功応答後に1回だけ進めます。
 3. `stepId`、指定数、実測 tick とゲーム時刻、再停止、更新後の公開フレームを確認します。通常の解除または Gua の所有者別 cleanup で中立を確認してから次の判断に移ります。途中で onGoal が成立すれば未送信の操作を閉じ、受理済みの進行を再送せず解除します。操作上限で新たな入力は許しません。Replay の完走条件と Checkpoint は維持します。
 
+時間を制御するときは、瞬間入力も含めてゲーム入力を時間制御と同じ接続で送信します。Player 由来の操作は公開された定義と照合します。Run の `dispatches` と Trace では、保持開始と解除を別の操作 ID で追跡できます。安全のための一括解除は操作数に含めません。応答が期限外・破損・未確認なら、その入力を根拠にゲームを進めません。
+
 | Step-based の操作 | 進行と予算 |
 | --- | --- |
 | `observe-run` | 初期判定後に無入力で1区間だけ進めます。操作は0回です。 |

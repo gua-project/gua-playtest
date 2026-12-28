@@ -69,6 +69,11 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
         var version = GuaVersion.Parse((await connection.ExchangeAsync(Command("get_version"), token).ConfigureAwait(false)).GetRawText());
         if (!version.Capabilities.Contains("game_time_v1")) throw Refuse("unsupported");
         version.EnsureCompatible("2", 1, ["observe_v1", "guarded_dispatch_v1", "game_time_v1"]);
+        if (ReferenceEquals(connection, channel))
+        {
+            semantic = version.Capabilities.Contains("semantic_game_input_v1");
+            keyboard = version.Capabilities.Contains("raw_keyboard_input_v1");
+        }
         var snapshot = (await connection.ExchangeAsync(Command("get_observe_snapshot"), token).ConfigureAwait(false)).GetProperty("document");
         if (snapshot.GetProperty("profile").GetString() != "debug" || string.IsNullOrEmpty(sourceId) ||
             snapshot.GetProperty("sourceId").GetString() != sourceId || snapshot.GetProperty("sessionEpoch").GetUInt64() != epoch)
@@ -167,20 +172,26 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
         finally { gate.Release(); }
     }
 
-    public async ValueTask StepAsync(CancellationToken token)
+    public ValueTask StepAsync(CancellationToken token) => StepAsync(token, null);
+
+    public async ValueTask StepAsync(CancellationToken token, Action? verifyBoundary)
     {
         if (!Stepping) throw new InvalidOperationException("StepModeRequired");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, closing.Token);
         linked.CancelAfter(timeout);
         var ct = linked.Token;
-        await gate.WaitAsync(ct).ConfigureAwait(false);
+        if (verifyBoundary is null) await gate.WaitAsync(ct).ConfigureAwait(false);
+        else gate.Wait(ct);
         try
         {
-            var before = await VerifyLockedAsync(ct).ConfigureAwait(false);
+            // Keep the guarded prefix on the serialized Runner owner. This is
+            // an already-connected channel, so no await precedes its send guard.
+            var before = verifyBoundary is null ? await VerifyLockedAsync(ct).ConfigureAwait(false)
+                : VerifyLockedAsync(ct).AsTask().GetAwaiter().GetResult();
             var step = OwnedCommand("game_time_step");
             int count = Settings.StepTicks!.Value;
             step["ticks"] = count;
-            var receipt = Owned(await StateAsync(ct, step).ConfigureAwait(false));
+            var receipt = Owned(GameTimeState.Parse(await channel.ExchangeAsync(step, ct, verifyBoundary).ConfigureAwait(false)));
             if (!receipt.Paused || receipt.StepState != "pending" || receipt.StepId <= before.StepId ||
                 receipt.Requested != count || receipt.Advanced != 0 || receipt.Tick != before.Tick) throw Refuse("step");
             var last = receipt;

@@ -17,6 +17,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
     private readonly GuardedSubmission submission = new();
     internal Task ObservationReady => submission.Ready;
     public CancellationToken DispatchClosed => dispatchClosed.Token;
+    public void VerifyStepBoundary() => operation.VerifyStepBoundary();
     private int next;
     public ValueTask<T> ReadAsync<T>(Func<T> callback, CancellationToken token)
         => InvokeAsync(() =>

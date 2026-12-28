@@ -164,10 +164,10 @@ public sealed class PlannerGate
                 ExecutionTimeout = TimeSpan.FromMilliseconds(segment["executionTimeoutMilliseconds"]!.GetValue<long>())
             };
         }
-        var operation = !run.Stepping && kind == "wait" && decision["durationMilliseconds"] is { } elapsed
-            ? request.Permit.ApproveElapsedWait(TimeSpan.FromMilliseconds(elapsed.GetValue<long>()), run.Limits.WaitTimeout)
-            : request.Permit.Approve(count, run.Stepping && decision["durationMilliseconds"] is not null
-                ? run.Limits.WaitTimeout : window, segmentWindow);
+        var operation = kind == "wait" && decision["durationMilliseconds"] is { } elapsed
+            ? run.Stepping ? request.Permit.ApproveStepWait(run.Limits.WaitTimeout)
+                : request.Permit.ApproveElapsedWait(TimeSpan.FromMilliseconds(elapsed.GetValue<long>()), run.Limits.WaitTimeout)
+            : request.Permit.Approve(count, window, segmentWindow);
         if (operation is null) return Reject(request, clock.Elapsed >= request.Deadline
             ? PlannerFeedbackCode.PlannerTimeout : PlannerFeedbackCode.BudgetDenied);
         request.Closed = true;
@@ -413,6 +413,8 @@ public sealed class ApprovedDecision
         gate.StopAfterUnconfirmedDispatch();
     }
     public bool DispatchClosedByGoal => operation.DispatchClosedByGoal;
+    internal void VerifyStepBoundary() => operation.VerifyStepBoundary();
+    internal bool AcceptTimedResult(int index, bool success) => operation.ConfirmReplayAction(index, success).HasValue;
     // A later Goal cannot turn an authority refusal into a Goal-truncated success.
     public bool ConfirmResult() => !dispatchRefused && UnguardedSendFailure is null &&
         Deliveries.All(x => x is DeliveryState.Sent or DeliveryState.Uncertain ||

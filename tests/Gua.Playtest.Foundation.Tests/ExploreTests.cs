@@ -1052,12 +1052,49 @@ public sealed class ExploreTests
         public bool Active => true;
         public int? TickUs => 20000;
         public int Ticks { get; private set; }
-        public ValueTask StepAsync(CancellationToken token)
+        public Func<CancellationToken, ValueTask>? OnStep;
+        public async ValueTask StepAsync(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            if (OnStep is not null) await OnStep(token);
             Ticks += Settings.StepTicks!.Value;
-            return ValueTask.CompletedTask;
         }
+    }
+
+    [Theory]
+    [InlineData("complete", RunReason.GoalSatisfied)]
+    [InlineData("failed", RunReason.ExecutionError)]
+    [InlineData("expired", RunReason.WaitExpired)]
+    public async Task StepWaitMustSettleBeforeGoal(string result, RunReason expected)
+    {
+        var time = new GameTime();
+        var s = new Setup(success: true, time: time);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        time.OnStep = token =>
+        {
+            s.Feed.Goal = true;
+            started.TrySetResult();
+            return new(finish.Task.WaitAsync(token));
+        };
+        var afterGoal = false;
+        s.Feed.WaitOverride = token =>
+        {
+            if (!s.Run.GoalVerified) return new(started.Task.WaitAsync(token));
+            afterGoal = true;
+            if (result == "failed") finish.TrySetException(new IOException("step failed"));
+            else if (result == "expired") s.Clock.At(2000);
+            else finish.TrySetResult();
+            return new(Task.Delay(Timeout.Infinite, token));
+        };
+        var planner = new Planner(_ => new JsonObject { ["kind"] = "wait", ["durationMilliseconds"] = 200 });
+        var work = new Work((_, _, _) => throw new InvalidOperationException());
+        Assert.False(await s.Execute(planner, work).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(afterGoal);
+        Assert.Equal(expected, s.Run.Primary!.Cause.Reason);
+        Assert.Equal(0, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(1, s.Run.Budget.Snapshot.Decisions);
+        Assert.Equal(result == "complete" ? 10 : 0, time.Ticks);
     }
 
     [Theory]
