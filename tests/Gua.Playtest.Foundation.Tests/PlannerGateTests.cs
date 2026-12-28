@@ -447,6 +447,52 @@ public sealed class PlannerGateTests
         Assert.DoesNotContain("enabled", ContractJson.Serialize(s.Begin().CopyInput()));
     }
 
+    [Theory]
+    [InlineData("visible")]
+    [InlineData("other-selector")]
+    [InlineData("other-region")]
+    [InlineData("other-type")]
+    [InlineData("id")]
+    public void TargetWaitRequiresTheExactPublicIdentityRead(string permission)
+    {
+        var s = new Setup();
+        var condition = new JsonObject
+        {
+            ["kind"] = "any", ["conditions"] = new JsonArray(new JsonObject
+            {
+                ["kind"] = "targets", ["target"] = Read()["target"]!.DeepClone(), ["operator"] = "exists"
+            })
+        };
+        var allowed = Read();
+        allowed["field"] = "id";
+        allowed["valueType"]!["type"] = "string";
+        if (permission == "other-selector") allowed["target"]!["selector"]!["id"]!["value"] = "other";
+        if (permission == "other-region") allowed["region"] = "property";
+        if (permission == "other-type") allowed["valueType"]!["type"] = "bool";
+        var request = s.Gate.Begin(State() with
+        {
+            PublicReads = permission == "visible" ? [Read()] : [Read(), allowed],
+            PublicWaitConditions = [condition]
+        })!;
+        var decision = new JsonObject { ["kind"] = "wait", ["condition"] = condition, ["timeoutMilliseconds"] = 100 };
+        var result = s.Gate.Adopt(request, Response(request, decision));
+        if (permission == "id")
+        {
+            Assert.Equal(PlannerFeedbackCode.Approved, result.Code);
+            Assert.NotNull(result.Approved);
+            return;
+        }
+        Assert.Equal(PlannerFeedbackCode.PermissionDenied, result.Code);
+        Assert.Null(result.Approved);
+        Assert.True(result.RetryAllowed);
+        Assert.Equal(0, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(PlannerFeedbackCode.ResponseClosed, s.Gate.Adopt(request, Response(request, decision)).Code);
+        var feedback = Assert.Single(s.Begin().CopyInput().Feedback);
+        Assert.Equal(2, feedback.Count);
+        Assert.Equal("PermissionDenied", feedback["code"]!.GetValue<string>());
+        Assert.Equal(request.DecisionRequestId, feedback["relatedDecisionRequestId"]!.GetValue<string>());
+    }
+
     [Fact]
     public void SegmentOwnedInputDoesNotPreventItsApprovedRelease()
     {

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Text.Json.Nodes;
 using Gua.Playtest.Core.Assertions;
 
 namespace Gua.Playtest.Runner.Conditions;
@@ -55,4 +56,12 @@ public sealed record ConditionEvaluation(EvaluationResult Evaluation, ConditionC
     TimeSpan EvaluatedAt, TimeSpan? NextEvaluationAt);
 
 /// <summary>Trusted adapter requests. DefinitionJson contains configured read/target only; do not project it to a planner.</summary>
-public sealed record ConditionLeafRequest(string ConditionPath, string DefinitionJson);
+public sealed record ConditionLeafRequest(string ConditionPath, string DefinitionJson)
+{
+    // Authorize exactly the read the adapter will issue, including target membership queries.
+    internal static JsonObject RequiredRead(JsonObject leaf) => leaf["read"] is JsonObject read ? read : new()
+    {
+        ["target"] = leaf["target"]!.DeepClone(), ["region"] = "standard",
+        ["field"] = "id", ["valueType"] = new JsonObject { ["type"] = "string" }
+    };
+}

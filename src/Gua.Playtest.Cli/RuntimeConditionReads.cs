@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Gua.Playtest.Core.Contracts;
+using Gua.Playtest.Runner.Conditions;
 
 namespace Gua.Playtest.Cli;
 
@@ -9,11 +10,7 @@ internal enum RuntimeReadLane { Observe, SingleClick, FixedClicks, ScriptedExplo
 /// binding is used to issue the prepared leaf requests. No implicit query permission.</summary>
 internal static class RuntimeConditionReads
 {
-    internal static JsonObject Read(JsonObject leaf) => leaf["read"] is JsonObject read ? read : new()
-    {
-        ["target"] = leaf["target"]!.DeepClone(), ["region"] = "standard",
-        ["field"] = "id", ["valueType"] = new JsonObject { ["type"] = "string" }
-    };
+    internal static JsonObject Read(JsonObject leaf) => ConditionLeafRequest.RequiredRead(leaf);
 
     internal static bool UiPoint(JsonObject read) =>
         read["target"]?["source"]?.GetValue<string>() == "ui" && read["region"]?.GetValue<string>() == "standard";
