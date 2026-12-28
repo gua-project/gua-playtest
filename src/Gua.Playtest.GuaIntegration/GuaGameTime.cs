@@ -162,6 +162,15 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
         return current = s;
     }
 
+    public void VerifyUiBoundary(string source, ulong epoch, CancellationToken token)
+    {
+        if (!Controlled) return;
+        if (!Active || verifiedSource != source || acquisition?.Epoch != epoch) throw Refuse("owner");
+        VerifyAsync(token).AsTask().GetAwaiter().GetResult();
+        token.ThrowIfCancellationRequested();
+        if (!Active) throw Refuse("owner");
+    }
+
     public async ValueTask VerifyAsync(CancellationToken token)
     {
         if (!Controlled) return;

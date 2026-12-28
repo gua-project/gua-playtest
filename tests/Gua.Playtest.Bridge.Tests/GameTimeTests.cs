@@ -42,11 +42,12 @@ public sealed class GameTimeTests
         }
     }
 
-    private sealed class Wire : IGameTimeChannel
+    internal sealed class Wire : IGameTimeChannel
     {
         internal readonly List<string> Commands = [];
         internal bool Supported = true, Disconnected, Held, FailHold, Closed;
-        internal string Profile = "debug";
+        internal string Profile = "debug", Source = "source";
+        internal ulong Epoch = 7;
         internal int Position;
         internal Action<string, JsonObject>? Change;
         internal Action<string, JsonObject>? ChangeReply;
@@ -101,7 +102,7 @@ public sealed class GameTimeTests
                     return Reply(new { protocolSchemaVersion = "2", abiVersion = 1,
                         capabilities = new[] { "observe_v1", "guarded_dispatch_v1", "semantic_game_input_v1", "raw_keyboard_input_v1", Supported ? "game_time_v1" : "unknown" } });
                 case "get_observe_snapshot":
-                    return Reply(new { document = new { profile = Profile, sourceId = "source", sessionEpoch = 7 } });
+                    return Reply(new { document = new { profile = Profile, sourceId = Source, sessionEpoch = Epoch } });
                 case "get_game_input_actions":
                     ChangeReply?.Invoke(type, Map);
                     return Reply(Map);
@@ -131,7 +132,7 @@ public sealed class GameTimeTests
                     ChangeReply?.Invoke(type, State);
                     return Reply(new { schemaVersion = 1, held = Held ? new[] { "right" } : [] });
                 case "game_time_acquire":
-                    Assert.Equal(7UL, request["expectedSessionEpoch"]!.GetValue<ulong>());
+                    Assert.Equal(Epoch, request["expectedSessionEpoch"]!.GetValue<ulong>());
                     paused = State["paused"]!.GetValue<bool>(); scale = State["scale"]!.GetValue<double>();
                     State["controlled"] = true; State["owned"] = true; State["controlId"] = 42;
                     break;

@@ -29,15 +29,22 @@ public sealed record GameTimeReport(
             if (item is null || !value.TryGetProperty("schemaVersion", out var v) || v.GetInt32() != 1 ||
                 !value.TryGetProperty("realInterval", out var real) || real.GetString() != item.RealInterval ||
                 !value.TryGetProperty("gameInterval", out var game) || game.GetString() != item.GameInterval ||
-                value.TryGetProperty("realMissingReason", out var reason) && reason.GetString() != item.RealMissingReason ||
+                (value.TryGetProperty("realMissingReason", out var reason) ? reason.GetString() : null) != item.RealMissingReason ||
                 item.RequiredScope is null || item.AppliedScope is null ||
                 !new GameTimeSettings(item.RequestedMode, item.StepTicks, item.Scale,
                     item.RequiredScope.Length == 0 ? null : item.RequiredScope).Valid ||
-                item.AppliedMode is null && (item.AppliedScope.Length != 0 || item.GameElapsedUs.HasValue) ||
+                item.AppliedMode is null && (item.RequestedMode == GameTimeSettings.Real || item.AppliedScope.Length != 0 ||
+                    item.TickUs.HasValue || item.GameElapsedUs.HasValue || item.MissingReason is not ("not-started" or "unconfirmed")) ||
                 item.AppliedMode is not null && item.AppliedMode != item.RequestedMode ||
                 item.AppliedScope.Length > 0 && !GameTimeSettings.ScopeValid(item.AppliedScope) ||
                 item.AppliedMode is GameTimeSettings.Step or GameTimeSettings.Slow &&
-                    (item.RequiredScope.Except(item.AppliedScope).Any() || item.TickUs is null) ||
+                    (item.RequiredScope.Except(item.AppliedScope).Any() || item.TickUs is null ||
+                     item.InputRelease == "not-required" || item.Restoration == "not-required" ||
+                     item.MissingReason is "not-started" or "not-advertised") ||
+                (item.InputRelease == "not-required") != (item.Restoration == "not-required") ||
+                item.RequestedMode == GameTimeSettings.Real && (item.Restoration != "not-required" ||
+                    item.MissingReason == "not-started" || (item.MissingReason == "not-advertised") != (item.TickUs is null)) ||
+                item.AppliedMode is null && (item.MissingReason == "not-started") != (item.Restoration == "not-required") ||
                 item.TickUs is < 100 or > 1000000 || item.RealElapsedUs < 0 ||
                 item.MissingReason is not (null or "not-started" or "not-advertised" or "unconfirmed") ||
                 item.Diagnostic is not (null or "unsupported" or "scope" or "step" or "scale" or "lease" or

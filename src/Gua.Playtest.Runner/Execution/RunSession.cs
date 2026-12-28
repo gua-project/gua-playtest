@@ -645,6 +645,14 @@ public sealed class RunSession
                 IsConfirmingWork || HasQueuedTerminalEvidence || now >= RunningOrigin!.Value + Limits.MaxDuration || Budget.Closed ||
                 (!finalPlannerPermit && ActionsClosingWithoutProbe)) return null;
             var actionTimeout = segment.ExecutionTimeout is { } proposed ? Min(proposed, Limits.ActionTimeout) : Limits.ActionTimeout;
+            if (segment.ReservedCleanup > TimeSpan.Zero)
+            {
+                var cap = Min(now + Min(window, Limits.ActionTimeout), RunningOrigin.Value + Limits.MaxDuration);
+                var required = segment.ExecutionTimeout!.Value + segment.ReservedCleanup;
+                if (cap - now <= required) return null;
+                segment = segment with { LatestStart = cap - required };
+                actionTimeout = required;
+            }
             if (segment.Duration > TimeSpan.Zero)
             {
                 var deadline = Min(now + Min(window, actionTimeout), RunningOrigin.Value + Limits.MaxDuration);
@@ -702,6 +710,7 @@ public sealed class RunSession
         private readonly RunSession owner;
         public TimeSpan Deadline { get; }
         public TimeSpan ResultDeadline { get; }
+        private TimeSpan DispatchDeadline => ResultDeadline - segment.ReservedCleanup;
         internal TimeSpan ResultWindow { get; }
         private TimeSpan resultConfirmedAt;
         private readonly TimeSpan? waitCompletesAt, observationWindow;
@@ -734,14 +743,16 @@ public sealed class RunSession
         internal bool HasReplayReceipt(int index) => replayReceipts?.Contains(index) == true;
         internal void VerifyStepBoundary()
         {
-            owner.callerCancellation.ThrowIfCancellationRequested();
-            // No lifecycle callback or clock read may block the arbitration gate.
-            if (owner.HasQueuedTerminalEvidence) throw new InvalidOperationException("StepWindowClosed");
+            // Probe outside the short authority gate. Both the lifecycle probe
+            // and the clock can publish a terminal cause or cancel this caller.
+            owner.SampleLifecycle();
             var now = owner.ReadReal();
             lock (owner.arbitrationGate)
             {
+                owner.callerCancellation.ThrowIfCancellationRequested();
                 if (!IsOpen || ResultConfirmed || owner.State != ExecutionState.Running || owner.AbandonedEvaluation ||
-                    DispatchClosedByGoal || owner.executorClosing || now >= ResultDeadline || owner.lastReal >= ResultDeadline)
+                    DispatchClosedByGoal || owner.executorClosing || owner.HasQueuedTerminalEvidence ||
+                    now >= DispatchDeadline || owner.lastReal >= DispatchDeadline)
                     throw new InvalidOperationException("StepWindowClosed");
             }
         }
@@ -752,7 +763,7 @@ public sealed class RunSession
             lock (owner.arbitrationGate)
             {
                 if (!IsOpen || owner.State != ExecutionState.Running || owner.AbandonedEvaluation ||
-                    now >= ResultDeadline || owner.lastReal >= ResultDeadline) return null;
+                    now >= DispatchDeadline || owner.lastReal >= DispatchDeadline) return null;
                 if (ResultConfirmed || Actions?.Deliveries[index] != DeliveryState.Sent || !(replayReceipts ??= []).Add(index))
                     throw new InvalidOperationException("ReplayReceiptInvalid");
                 failedReplayAction |= !succeeded;
@@ -836,34 +847,37 @@ public sealed class RunSession
             // The second probe can block for any send, including a release or
             // the last offset. No delivery may cross its result deadline.
             var sampled = owner.ReadReal();
-            if (replay && sampled >= ResultDeadline)
+            if (replay && sampled >= DispatchDeadline)
                 throw new RunFailureException(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
             // Gua records the send timestamp inside the schedule guard. Reject
             // known shortfalls first. Keep the post-guard check for a slow probe.
-            if (verifySchedule is not null && index == 0 && sampled < ResultDeadline &&
-                ResultDeadline - sampled <= segment.AfterFirstInput)
+            if (index == 0 && sampled >= segment.LatestStart)
+                throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
+            if (verifySchedule is not null && index == 0 && sampled < DispatchDeadline &&
+                DispatchDeadline - sampled <= segment.AfterFirstInput)
                 throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
             // Run Gua's one-shot schedule guard after *all* provider probes.
             // Never call another provider between this guard and reservation.
             var guardStart = verifySchedule is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
-            if (verifySchedule is not null && sampled < ResultDeadline) verifySchedule();
+            if (verifySchedule is not null && sampled < DispatchDeadline) verifySchedule();
             lock (owner.postedExceptionGate)
             {
                 var cancelled = owner.callerCancellation.IsCancellationRequested;
                 if (replay && cancelled) throw new OperationCanceledException(owner.callerCancellation);
                 if (owner.IsConfirmingWork || owner.executorClosing || cancelled || owner.HasQueuedTerminalEvidence ||
-                    !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running || now >= ResultDeadline || owner.lastReal >= ResultDeadline)
+                    !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running || now >= DispatchDeadline || owner.lastReal >= DispatchDeadline)
                     throw new InvalidOperationException("OperationClosed");
                 // A blocking simulation probe cannot extend the remaining
                 // real-time budget or leave too little time for a release.
-                var remaining = ResultDeadline - owner.lastReal;
+                var remaining = DispatchDeadline - owner.lastReal;
                 if (verifySchedule is not null)
                 {
-                    remaining = Min(remaining, ResultDeadline - sampled - System.Diagnostics.Stopwatch.GetElapsedTime(guardStart));
+                    remaining = Min(remaining, DispatchDeadline - sampled - System.Diagnostics.Stopwatch.GetElapsedTime(guardStart));
                     if (remaining <= TimeSpan.Zero)
                         throw new RunFailureException(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
                 }
-                if (index == 0 && remaining <= segment.AfterFirstInput)
+                if (index == 0 && (remaining <= segment.AfterFirstInput ||
+                    segment.LatestStart is { } latest && DispatchDeadline - remaining >= latest))
                     throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
                 // Reuse the last validated real clock. No provider may intervene after the schedule guard.
                 Actions!.BeginDispatch(index, owner.lastReal);

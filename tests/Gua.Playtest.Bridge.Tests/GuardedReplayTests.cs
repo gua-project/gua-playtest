@@ -5,6 +5,7 @@ using Gua.Core;
 using Gua.Runtime;
 using Gua.Testing;
 using Gua.Playtest.Core;
+using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.GuaIntegration;
 using Xunit;
 
@@ -48,6 +49,47 @@ public sealed class GuardedReplayTests
             after?.Invoke(); return ValueTask.FromResult(result.Value);
         }
     }
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task ResolvingUiDuringTakeoverMustNotSendOrReserve(bool replay, bool slow)
+    {
+        using var host = new GuaRuntime();
+        using var observation = new BridgeObservations(Start(host), GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        using var click = observation.CreateGuardedUiClick();
+        var wire = new GameTimeTests.Wire { Source = click.SourceId, Epoch = click.SessionEpoch };
+        wire.State["sessionEpoch"] = click.SessionEpoch;
+        var settings = slow ? new GameTimeSettings(GameTimeSettings.Slow, Scale: .5, RequiredScope: ["gameLogic"])
+            : new GameTimeSettings(GameTimeSettings.Step, 10, RequiredScope: ["gameLogic"]);
+        using var time = new GuaGameTime(settings, wire, TimeSpan.FromSeconds(2));
+        await time.PrepareAsync(click.SourceId, click.SessionEpoch, TimeSpan.FromSeconds(5), default);
+        time.VerifyUiBoundary(click.SourceId, click.SessionEpoch, default);
+        int checks = 0;
+        void Guard(GuardedUiClick target)
+        {
+            Assert.Equal("start", target.Receipt!.NodeId);
+            wire.State["owned"] = false;
+            checks++;
+            time.VerifyUiBoundary(target.SourceId, target.SessionEpoch, default);
+        }
+        var calls = new Calls();
+        if (replay)
+        {
+            var playback = new GuaGuardedUiReplay(new(["click"], [], 100, 65536), () => click,
+                _ => throw new InvalidOperationException("UnexpectedSuffix"), () => { }, Guard, (_, _) => { }, TimeSpan.FromMilliseconds(5));
+            var batch = Batch();
+            Assert.Equal(ReplayCheck.Approved, playback.Check(batch));
+            Assert.NotEqual(ReplayReceiptStatus.Succeeded, (await playback.PlayAsync(batch, calls, default)).Status);
+        }
+        else Assert.False(click.Click("start", () => { Guard(click); calls.Sends++; }, default).DispatchBegan);
+        Assert.Equal(1, checks);
+        Assert.Equal(0, calls.Sends);
+        Assert.False(host.TryConsumeAction(GuaActionType.Click, "start", out _));
+        Assert.DoesNotContain("game_time_step", wire.Commands);
+    }
+
     [Fact]
     public async Task An_owner_rejected_poll_cannot_publish_a_confirmed_replay_step()
     {

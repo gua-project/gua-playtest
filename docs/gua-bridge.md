@@ -9,8 +9,9 @@ bridge は Gua の観測・入力を Playtest の判断へ接続する具体的�
 [BridgeObservations.ReadBatch](../src/Gua.Playtest.GuaIntegration/BridgeObservations.cs)は評価passで必要なreadsをまとめ、Observe cursorからの変化を扱います。[BridgeUiActions](../src/Gua.Playtest.GuaIntegration/BridgeUiActions.cs)と [OwnedGameInput](../src/Gua.Playtest.GuaIntegration/OwnedGameInput.cs)では送信前拒否と送信後不明、所有入力の解放を追えます。[Bridge.Tests](../tests/Gua.Playtest.Bridge.Tests)の試験と、下記の公開 Gua・guard・transportの制限を一緒に読んでください。通信と実エンジン受け入れの違いは [fixture-evidence.md](fixture-evidence.md)、全体の入口は [開発者ガイド](developer-guide.ja.md)です。
 
 Core remains native-free. `Gua.Playtest.GuaIntegration` alone owns Gua.Testing/
-Gua.Runtime 1.4.1 dependencies. No Gua sources, native libraries, protocol schemas,
-Selector implementation, input scheduler or World command interpreter are copied.
+Gua.Runtime 1.4.1 dependencies. The [game time](game-time.en.md) bridge
+includes the upstream game-time state schema for validation. Gua owns the
+native runtime, Selector implementation, input scheduler and World commands.
 
 ## Distribution purpose
 
@@ -194,8 +195,9 @@ uses a dedicated connection per owner. It admits explicit semantic button
 press, hold and release, plus explicitly allowed physical key presses. The
 5-second hold lease is a safety limit. Use a new execution ID for a release
 and check its completion. `UnconfirmedReleases` retains holds without a
-confirmed release through disposal or a lost response. The CLI exposes only
-presses. The observation-only command does not dispatch. Package API availability and actual
+confirmed release through disposal or a lost response. The CLI exposes
+presses and an explicit Step-based `--hold-action` interval on the time owner.
+The observation-only command sends no game input. Package API availability and actual
 host capability/ownership/permission acceptance are separate checks.
 
 `ActionAttempt` separates Run ID, execution ID, action ID, session epoch and Gua

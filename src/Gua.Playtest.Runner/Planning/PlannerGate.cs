@@ -161,7 +161,9 @@ public sealed class PlannerGate
                     segment["durationMilliseconds"]!.GetValue<long>());
             segmentWindow = segmentWindow with
             {
-                ExecutionTimeout = TimeSpan.FromMilliseconds(segment["executionTimeoutMilliseconds"]!.GetValue<long>())
+                ExecutionTimeout = TimeSpan.FromMilliseconds(segment["executionTimeoutMilliseconds"]!.GetValue<long>()),
+                ReservedCleanup = run.Stepping
+                    ? TimeSpan.FromMilliseconds(segment["cleanupTimeoutMilliseconds"]!.GetValue<long>()) : TimeSpan.Zero
             };
         }
         var operation = kind == "wait" && decision["durationMilliseconds"] is { } elapsed

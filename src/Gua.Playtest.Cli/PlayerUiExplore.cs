@@ -271,13 +271,14 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
                 // Stage the immutable basis before entering the SDK. Only the
                 // guard's separate publication establishes a dispatch attempt.
                 dispatch.ClickProposal = DecisionReference ?? throw new InvalidOperationException("ExploreProposalMissing");
-                if (Live is null)
-                    return selected is null ? createRecording(click).Start(before, timeout, token) : click.Click(selected, before, token);
-                return click.Click(selected!, () =>
+                void Guard()
                 {
-                    if (!Live.BeginDispatch(dispatch.ClickProposal.DecisionRequestId, before))
+                    if (judgement().TimeControl is { Controlled: true }) judgement().VerifySequenceDispatch(click, token);
+                    if (Live is null) before();
+                    else if (!Live.BeginDispatch(dispatch.ClickProposal.DecisionRequestId, before))
                         throw new RunFailureException(new(RunReason.PlannerConnectionFailure, RunPhase.Execution, RunOrigin.Planner));
-                }, token);
+                }
+                return selected is null ? createRecording(click).Start(Guard, timeout, token) : click.Click(selected, Guard, token);
             }
             finally { Volatile.Write(ref activeRead, null); }
         }

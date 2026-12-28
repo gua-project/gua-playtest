@@ -49,12 +49,29 @@ public sealed partial class CheckpointReportTests : IDisposable
         {
             record with { GameElapsedUs = 1 },
             record with { AppliedMode = null, AppliedScope = [] },
-            record with { AdvancedTicks = 9, GameElapsedUs = 180000 }
+            record with { AdvancedTicks = 9, GameElapsedUs = 180000 },
+            record with { InputRelease = "not-required" },
+            record with { Restoration = "not-required" },
+            record with { AdvancedTicks = null, GameElapsedUs = null, MissingReason = "not-started" }
         })
         {
             changed["timeControl"] = JsonSerializer.SerializeToNode(invalid, JsonSerializerOptions.Web);
             File.WriteAllText(completion, changed.ToJsonString());
             Assert.Equal(2, (await Report(true, "--allow-root", Runs, "--run", store.DirectoryPath, "--time-summary")).Exit);
+        }
+        changed["timeControl"] = JsonSerializer.SerializeToNode(record, JsonSerializerOptions.Web);
+        changed["timeControl"]!.AsObject().Remove("realElapsedUs");
+        File.WriteAllText(completion, changed.ToJsonString());
+        Assert.Equal(2, (await Report(true, "--allow-root", Runs, "--run", store.DirectoryPath, "--time-summary")).Exit);
+        foreach (var valid in new[] {
+            record with { RealElapsedUs = null },
+            record with { AppliedMode = null, AppliedScope = [], TickUs = null, AdvancedTicks = null, GameElapsedUs = null,
+                RealElapsedUs = null, MissingReason = "not-started", InputRelease = "not-required", Restoration = "not-required" }
+        })
+        {
+            changed["timeControl"] = JsonSerializer.SerializeToNode(valid, JsonSerializerOptions.Web);
+            File.WriteAllText(completion, changed.ToJsonString());
+            Assert.Equal(0, (await Report(true, "--allow-root", Runs, "--run", store.DirectoryPath, "--time-summary")).Exit);
         }
         var forged = JsonSerializer.SerializeToNode(record, JsonSerializerOptions.Web)!;
         forged["diagnostic"] = Injection;

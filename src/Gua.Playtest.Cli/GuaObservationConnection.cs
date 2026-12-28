@@ -46,11 +46,14 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         if (expected != (source, epoch)) throw new InvalidOperationException("ClickSequenceHostChanged");
     }
 
-    internal void VerifySequenceDispatch(GuardedUiClick click)
+    internal void VerifySequenceDispatch(GuardedUiClick click, CancellationToken token = default)
     {
         if (!synchronized || boundSession is not { } expected || click.Receipt is not { } receipt)
             throw new InvalidOperationException("ClickSequenceGuardMissing");
         RequireSameSequenceHost(expected, receipt.SourceId, receipt.SessionEpoch);
+        // Target resolution can span a takeover without changing UI revision.
+        // Check the lease on its own connection immediately before reservation.
+        TimeControl?.VerifyUiBoundary(receipt.SourceId, receipt.SessionEpoch, token);
     }
     internal GuardedUiClick? Click { get; private set; }
     internal static readonly TimeSpan PlayerConnectionLifetime = TimeSpan.FromSeconds(20);

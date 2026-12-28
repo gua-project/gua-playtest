@@ -198,7 +198,7 @@ internal static class ReplayRunCommand
             var playback = new GuaGuardedUiReplay(policy,
                 () => Connection().Click ?? throw new InvalidOperationException("PreparedGuardRequired"),
                 cancel => Connection().NextGuardedClick(cancel), () => target.Verify(launcher.Process),
-                click => Connection().VerifySequenceDispatch(click), RecordClick, TimeSpan.FromMilliseconds(25),
+                click => Connection().VerifySequenceDispatch(click, token), RecordClick, TimeSpan.FromMilliseconds(25),
                 time.Stepping ? time.StepAsync : null);
             ReplayOutcome outcome;
             try

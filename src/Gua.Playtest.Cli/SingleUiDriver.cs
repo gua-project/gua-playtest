@@ -25,7 +25,7 @@ internal static class SingleUiDriver
         {
             var capture = createRecording?.Invoke(click);
             return capture is null ? click.Click(targetId, before, caller) : capture.Start(before, run.Limits.WaitTimeout, caller);
-        }, click.Poll, record, () => { verifyOwner(); connection.VerifySequenceDispatch(click); }, caller, waitForGoal,
+        }, click.Poll, record, () => { verifyOwner(); connection.VerifySequenceDispatch(click, caller); }, caller, waitForGoal,
             connection.RetireAfterConfirmation(click));
     }
 }

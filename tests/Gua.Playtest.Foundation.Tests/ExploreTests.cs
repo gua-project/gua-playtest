@@ -1046,6 +1046,44 @@ public sealed class ExploreTests
         Assert.Equal(0, s.Run.Budget.Snapshot.ReservedActions);
     }
 
+    [Theory]
+    [InlineData(4700, 400, 200, 0, "adopt")]
+    [InlineData(0, 1000, 1000, 0, "adopt")]
+    [InlineData(0, 700, 200, 150, "send")]
+    [InlineData(0, 700, 200, 10, "allowed")]
+    public async Task StepSegmentReservesExecutionAndCleanupOnRealClock(int at, int execution, int cleanup, int lag, string expected)
+    {
+        var time = new GameTime();
+        var s = new Setup(time: time);
+        s.Clock.At(at);
+        var proposal = JsonNode.Parse("""
+            {"kind":"execute","mode":"timed","segment":{"schemaVersion":1,"durationMilliseconds":200,"clock":1,
+            "maxLatenessMilliseconds":0,"executionTimeoutMilliseconds":1000,"cleanupTimeoutMilliseconds":1000,
+            "inputs":[{"offsetMilliseconds":0,"kind":1,"operation":2,"target":"right","semanticValueType":1,"value":true,"leaseMilliseconds":5000},
+             {"offsetMilliseconds":200,"kind":1,"operation":3,"target":"right"}]}}
+            """)!.AsObject();
+        proposal["segment"]!["executionTimeoutMilliseconds"] = execution;
+        proposal["segment"]!["cleanupTimeoutMilliseconds"] = cleanup;
+        var request = s.Gate.Begin(s.Feed.Frame().Public)!;
+        var reply = await new Planner(_ => proposal).DecideAsync(request.CopyInput(), default);
+        var admission = s.Gate.Adopt(request, reply.CompletedJson!);
+        if (expected == "adopt")
+        {
+            Assert.Equal(PlannerFeedbackCode.BudgetDenied, admission.Code);
+            Assert.Null(admission.Approved);
+        }
+        else
+        {
+            var decision = Assert.IsType<ApprovedDecision>(admission.Approved);
+            s.Clock.At(at + lag);
+            Assert.Equal(expected == "allowed" ? PlannerFeedbackCode.Approved : PlannerFeedbackCode.BudgetDenied,
+                decision.BeginDispatch(0));
+        }
+        Assert.Equal(0, time.Ticks);
+        Assert.Equal(expected == "allowed" ? 1 : 0, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(expected == "allowed" ? 1 : 0, s.Run.Budget.Snapshot.ReservedActions);
+    }
+
     private sealed class GameTime : IGameTimeBoundary
     {
         public GameTimeSettings Settings { get; } = new(GameTimeSettings.Step, 10, RequiredScope: ["gameLogic"]);
