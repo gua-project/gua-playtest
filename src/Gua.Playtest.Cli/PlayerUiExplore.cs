@@ -43,6 +43,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
     private volatile bool settling;
     private ProjectedPlannerState? latest;
     private PlannerGate? plannerGate;
+    private GuaTimedExplore? timed;
     private ProgressSummary? lastProgress;
     private long sequence;
     private int released;
@@ -143,7 +144,9 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         verify();
         // Values belong to one immutable native tree bracketed by actual
         // source/profile/epoch checks, rather than separate per-field RPCs.
+        var minimumFrame = judgement().TimeControl?.PublishedFrame ?? 0;
         var snapshot = publicSource.ReadPlayerSnapshot(reads);
+        if (snapshot.Identity.FrameSequence < minimumFrame) throw new InvalidOperationException("TimeObservationStale");
         var capturedAt = clock.Elapsed;
         using var metadata = publicSource.CreateGuardedUiClick();
         var definitionsJson = metadata.GetGameInputActionsJson();
@@ -296,7 +299,16 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         IPlanner<PlannerInputDocument, PlannerReply> planner = Live is not null ? Live :
             new Script(program?.Proposals.Decisions ?? [clicks.Values.Single()], program is null && !hasSuccess);
         var gate = plannerGate = new PlannerGate(run, clock, this, runId, publicObjective, limits, publicCheckpoints);
-        return ExploreDriver.ExecuteRunningAsync(run, gate, planner, this, new Work(this, run.Limits.WaitTimeout),
+        IExploreWork work = new Work(this, run.Limits.WaitTimeout);
+        if (program is not null && judgement().TimeControl is { Stepping: true } time)
+        {
+            var host = new GuaGameTime.StepHost(time, program.Buttons, maxNodes,
+                () => JsonSerializer.SerializeToElement(latest!.ActionDefinitions));
+            timed = new(host, new(limits.MaxSegmentMilliseconds, limits.MaxLatenessMilliseconds,
+                limits.CleanupTimeoutMilliseconds, Gua.Testing.Recording.GuaSegmentClock.Simulation, false, false));
+            work = new TimedExploreWork(timed.PlayAsync, work);
+        }
+        return ExploreDriver.ExecuteRunningAsync(run, gate, planner, this, work,
             progress, limits, Frame(prepared.Boundary.InitialObservation, new(latest!, null)),
             _ => ValueTask.FromResult(true), cleanup, caller, summary => lastProgress = summary);
     }
@@ -410,15 +422,17 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
     private string? Target(JsonObject proposal) =>
         clicks.FirstOrDefault(pair => JsonNode.DeepEquals(pair.Value, proposal)).Key;
 
-    public bool InputsNeutral => true; // Only instantaneous clicks/presses. No owner may acquire a hold.
+    public bool InputsNeutral => timed?.InputsNeutral ?? true;
     public bool RequiresResynchronization => Volatile.Read(ref released) != 0 || latest is null ||
         program is not null && latest.Observation["reads"]!.AsArray().Any(r => r!["status"]!.GetValue<string>() is "stale" or "gap");
     private bool Finish(JsonObject proposal) => Live is null && proposal["kind"]?.GetValue<string>() == "finish";
     public bool CheckPermissions(JsonObject proposal) => program is null ? Finish(proposal) || Target(proposal) is not null
         : Permitted(program, proposal);
     public bool CheckDefinitions(JsonObject proposal) => program is null ? CheckPermissions(proposal) : DefinitionsCurrent(proposal, latest!);
-    public bool CheckClock(JsonObject proposal) => program is null ? CheckPermissions(proposal) : proposal["mode"]?.GetValue<string>() != "timed";
-    public bool CheckInputBoundary(JsonObject proposal) => CheckPermissions(proposal);
+    public bool CheckClock(JsonObject proposal) => program is null ? CheckPermissions(proposal) :
+        proposal["mode"]?.GetValue<string>() != "timed" || timed?.CheckClock(proposal) == true;
+    public bool CheckInputBoundary(JsonObject proposal) => CheckPermissions(proposal) &&
+        (proposal["mode"]?.GetValue<string>() != "timed" || timed?.CheckInputBoundary(proposal) == true);
     public bool CheckContext(JsonObject proposal, ProjectedPlannerState basis)
     {
         if (program is not null) return RelevantContextCurrent(proposal, basis);

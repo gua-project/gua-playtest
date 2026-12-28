@@ -425,13 +425,14 @@ public sealed class ExploreTests
         public readonly ResourceLimits Limits;
         public readonly ProgressDefinitions Definitions;
         public readonly OwnedCleanup Cleanup = new();
-        public Setup(bool success = false, bool failure = false, ResourceLimits? limits = null, ProgressDefinitions? definitions = null)
+        public Setup(bool success = false, bool failure = false, ResourceLimits? limits = null, ProgressDefinitions? definitions = null,
+            IGameTimeBoundary? time = null)
         {
             Limits = limits ?? ExploreTests.Limits();
             Definitions = definitions ?? new([], []);
             Run = new(new RunLimits(TimeSpan.FromMilliseconds(Limits.MaxDurationMilliseconds), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1),
                 TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1), Limits.MaxActions, Limits.MaxDecisions, Limits.RecoveryDecisionLimit, 1024),
-                Clock, Clock, success ? Condition() : null, failure ? Condition() : null);
+                Clock, Clock, success ? Condition() : null, failure ? Condition() : null, gameTime: time);
             Run.BeginPreparation(); Run.BeginRunning();
             Gate = new(Run, Clock, Authority, "run-1", "public objective", Limits); Feed = new(Clock);
         }
@@ -1043,6 +1044,105 @@ public sealed class ExploreTests
             item["relatedDecisionRequestId"]!.GetValue<string>()));
         Assert.Equal(1, s.Run.Budget.Snapshot.Actions);
         Assert.Equal(0, s.Run.Budget.Snapshot.ReservedActions);
+    }
+
+    private sealed class GameTime : IGameTimeBoundary
+    {
+        public GameTimeSettings Settings { get; } = new(GameTimeSettings.Step, 10, RequiredScope: ["gameLogic"]);
+        public bool Active => true;
+        public int? TickUs => 20000;
+        public int Ticks { get; private set; }
+        public ValueTask StepAsync(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Ticks += Settings.StepTicks!.Value;
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Theory]
+    [InlineData(40)]
+    [InlineData(720)]
+    public async Task StepWaitAndSingleActionIgnorePlannerLatencyAndNeverWaitForThePausedClock(int delay)
+    {
+        var time = new GameTime();
+        var s = new Setup(time: time);
+        var boundaries = new List<int>();
+        var planner = new Planner(i =>
+        {
+            boundaries.Add(time.Ticks);
+            s.Clock.At(i * delay);
+            return i switch
+            {
+                1 => new JsonObject { ["kind"] = "wait", ["durationMilliseconds"] = 200 },
+                2 => Action("right"),
+                _ => Finish()
+            };
+        });
+        var work = new Work(async (_, calls, token) =>
+        {
+            await calls.SendAsync(0, before => { before(); return new ExploreSend<bool>(true, true); }, token);
+            return new(ExploreWorkStatus.Completed, true);
+        });
+        Assert.True(await s.Execute(planner, work).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal([0, 10, 20], boundaries);
+        Assert.Equal(1, work.Calls);
+        Assert.Equal(1, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(3, s.Run.Budget.Snapshot.Decisions);
+        Assert.All(planner.Inputs, input => Assert.DoesNotContain("timeControl", ContractJson.Serialize(input)));
+    }
+
+    [Theory]
+    [InlineData("duration")]
+    [InlineData("clock")]
+    [InlineData("override")]
+    public async Task TimeControlMismatchCannotReserveInputsOrChangePolicy(string kind)
+    {
+        var time = new GameTime();
+        var s = new Setup(time: time);
+        var proposal = kind == "clock" ? Scheduled() :
+            new JsonObject { ["kind"] = "wait", ["durationMilliseconds"] = kind == "override" ? 200 : 201 };
+        if (kind == "override") proposal["timeControl"] = new JsonObject { ["mode"] = "real-time" };
+        var planner = new Planner(i => i == 1 ? proposal : Finish());
+        Assert.True(await s.Execute(planner, new Work((_, _, _) => throw new InvalidOperationException())));
+        var rejection = Assert.Single(planner.Inputs[1].Feedback)["code"]!.GetValue<string>();
+        if (kind != "override") Assert.Equal("ClockUnsupported", rejection);
+        Assert.Equal(0, time.Ticks);
+        Assert.Equal(GameTimeSettings.Step, time.Settings.Mode);
+        Assert.Equal(0, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(0, s.Run.Budget.Snapshot.ReservedActions);
+    }
+
+    [Fact]
+    public void TimeControlCliPreservesLegacyDefaultsAndOnlyAllowsBoundedApprovedHolds()
+    {
+        var goal = new JsonObject
+        {
+            ["kind"] = "assertion", ["read"] = Read("bool"), ["quantifier"] = "one", ["operator"] = "equals",
+            ["expected"] = new JsonObject { ["type"] = "bool", ["value"] = true }
+        };
+        var scenario = new ScenarioDocument("s", "v1", "Test", new("Move", goal, null), new(5000, 2, ["right"]), null);
+        var env = new EnvironmentDocument("env", "fixture", new("ws://127.0.0.1:7000", null),
+            "Debug", Limits(), new(["right"], false, [Read("bool")]), new("recent", "onFailure"), null);
+        Assert.Equal(GameTimeSettings.Real, GameTimeOptions.ResolveRuntime(env, []).Mode);
+        var opts = new Dictionary<string, List<string>> { ["--time-mode"] = ["step-based"], ["--step-ticks"] = ["10"],
+            ["--time-scope"] = ["gameLogic,timers"], ["--hold-action"] = ["right"] };
+        var settings = GameTimeOptions.ResolveRuntime(env, opts);
+        Assert.Equal(10, settings.StepTicks);
+        Assert.Equal(["gameLogic", "timers"], settings.RequiredScope);
+        Assert.Equal(GameInputVerb.Hold, GameInputSequence.Resolve(scenario, env, opts).Verb);
+        Assert.Throws<InvalidDataException>(() => GameTimeOptions.ResolveRuntime(env with { TimeControl = settings }, opts));
+        Assert.Throws<InvalidDataException>(() => GameTimeOptions.ResolveRuntime(env with { Profile = "Player" }, opts));
+        Assert.Throws<InvalidDataException>(() => GameInputSequence.Resolve(scenario, env with { Limits = Limits(actions: 1) }, opts));
+        opts["--hold-action"] = ["left"];
+        Assert.Throws<InvalidDataException>(() => GameInputSequence.Resolve(scenario, env, opts));
+        opts["--time-scale"] = ["0.5"];
+        Assert.Throws<InvalidDataException>(() => GameTimeOptions.ResolveRuntime(env, opts));
+        opts.Remove("--step-ticks");
+        opts["--time-mode"] = ["slow-motion"];
+        Assert.Equal(.5, GameTimeOptions.ResolveRuntime(env, opts).Scale);
+        opts["--time-scale"] = ["NaN"];
+        Assert.Throws<InvalidDataException>(() => GameTimeOptions.ResolveRuntime(env, opts));
     }
 
     [Fact]

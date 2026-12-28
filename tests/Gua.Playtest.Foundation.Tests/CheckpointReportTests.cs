@@ -29,6 +29,33 @@ public sealed partial class CheckpointReportTests : IDisposable
     private static readonly PrimaryResult Passed = new(ResultStatus.Passed, new(RunReason.GoalSatisfied, RunPhase.Execution, RunOrigin.Condition));
     private static TimeSpan Ms(int n) => TimeSpan.FromMilliseconds(n);
 
+    [Fact]
+    public async Task TimeControlSummarySharesOnlyVerifiedCountersAndLeavesLegacyRunsReadable()
+    {
+        var record = new GameTimeReport("step-based", "step-based", 10, null, ["gameLogic"], ["gameLogic"],
+            20000, 1830400, 200000, 10, null, "confirmed", "confirmed", null);
+        var store = Save(timing: record);
+        var (exit, text) = await Report(true, "--allow-root", Runs, "--run", store.DirectoryPath, "--time-summary");
+        Assert.Equal(0, exit);
+        var details = JsonNode.Parse(text)!["details"]!.AsObject();
+        Assert.Single(details);
+        Assert.True(JsonNode.DeepEquals(JsonSerializer.SerializeToNode(record, JsonSerializerOptions.Web), details["timeControl"]));
+        Assert.DoesNotContain("PRIVATE", text);
+        Assert.DoesNotContain(store.RunId, text);
+        Assert.DoesNotContain("checkpoint", text, StringComparison.OrdinalIgnoreCase);
+        var completion = Path.Combine(store.DirectoryPath, "completion.json");
+        var changed = JsonNode.Parse(File.ReadAllText(completion))!;
+        changed["timeControl"]!["gameElapsedUs"] = 1;
+        File.WriteAllText(completion, changed.ToJsonString());
+        Assert.Equal(2, (await Report(true, "--allow-root", Runs, "--run", store.DirectoryPath, "--time-summary")).Exit);
+        var forged = JsonSerializer.SerializeToNode(record, JsonSerializerOptions.Web)!;
+        forged["diagnostic"] = Injection;
+        Assert.Null(GameTimeReport.Read(JsonSerializer.SerializeToElement(forged)));
+        var old = Save(legacy: true);
+        Assert.Equal(0, (await Report(true, "--allow-root", Runs, "--run", old.DirectoryPath)).Exit);
+        Assert.Equal(2, (await Report(true, "--allow-root", Runs, "--run", old.DirectoryPath, "--time-summary")).Exit);
+    }
+
     private static CheckpointResult[] Evidence()
     {
         static CheckpointReach Reach(int time, int number, int? action = null) =>
@@ -72,7 +99,7 @@ public sealed partial class CheckpointReportTests : IDisposable
     private RunArtifactStore Save(CheckpointResult[]? evidence = null, bool collision = false, bool legacy = false,
         bool fail = false, ArtifactLimits? limits = null, string[]? sensitive = null, bool replace = false,
         RunSnapshot? captured = null, Func<RunArtifactStore, RunIdentity, VideoBundle>? recording = null,
-        string? existingSummary = null)
+        string? existingSummary = null, GameTimeReport? timing = null)
     {
         Register();
         var bytes = Scenario("宝箱回収");
@@ -86,6 +113,7 @@ public sealed partial class CheckpointReportTests : IDisposable
         Assert.True((legacy ? store.ConfirmPrimary(Passed, [], [], []) : store.ConfirmPrimary(snapshot, [], [])).Saved);
         if (collision) File.WriteAllText(Path.Combine(store.DirectoryPath, "checkpoints.json"), "other");
         if (recording is not null) store.OfferVideo(recording(store, identity));
+        if (timing is not null) store.OfferTimeControl(timing);
         if (existingSummary is not null) File.WriteAllText(Path.Combine(store.DirectoryPath, existingSummary), "prior");
         var outcome = new RunOutcome(snapshot.Primary, snapshot.Events, [], snapshot.Exceptions)
             { Checkpoints = legacy ? [] : replace ? Evidence() : snapshot.Checkpoints };

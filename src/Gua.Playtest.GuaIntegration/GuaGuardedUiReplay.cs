@@ -10,7 +10,8 @@ namespace Gua.Playtest.GuaIntegration;
 /// completion. Each step borrows a fresh single-attempt guard from the prepared owner.</summary>
 public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<GuardedUiClick> owner,
     Action<CancellationToken> advance, Action verifyOwner, Action<GuardedUiClick> verifyDispatch,
-    Action<int, GuardedUiReceipt> record, TimeSpan pollInterval) : IReplayPlayback
+    Action<int, GuardedUiReceipt> record, TimeSpan pollInterval,
+    Func<CancellationToken, ValueTask>? step = null) : IReplayPlayback
 {
     private int next;
     private ReplayBatch? approved;
@@ -37,7 +38,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             if (pollInterval <= TimeSpan.Zero || pollInterval > TimeSpan.FromSeconds(1)) throw new ArgumentOutOfRangeException(nameof(pollInterval));
             using var gate = new UiReplayGate(calls, token);
             var context = new Context(policy, owner, advance, verifyOwner, verifyDispatch, record, batch.BeforeStep,
-                recording, calls, gate, token);
+                recording, calls, gate, token, step);
             try
             {
                 await GuaReplayer.ReplayAsync(context, recording, new GuaReplayOptions
@@ -69,7 +70,8 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
 
     private sealed class Context(GuardedUiReplayPolicy policy, Func<GuardedUiClick> owner, Action<CancellationToken> advance,
         Action verify, Action<GuardedUiClick> verifyDispatch, Action<int, GuardedUiReceipt> record, int start,
-        GuaRecording recording, IReplayCalls calls, UiReplayGate gate, CancellationToken token) : IGuaContext
+        GuaRecording recording, IReplayCalls calls, UiReplayGate gate, CancellationToken token,
+        Func<CancellationToken, ValueTask>? step) : IGuaContext
     {
         private GuardedUiClick? active;
         private bool pending;
@@ -204,6 +206,10 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                 pending = false;
                 if (result.Succeeded)
                 {
+                    // Worker thread, after the existing owner has accepted the
+                    // correlated completion and before any subsequent wait/read.
+                    if (step is not null && !calls.DispatchClosed.IsCancellationRequested)
+                        step(token).AsTask().GetAwaiter().GetResult();
                     wait.Succeeded(Completed);
                     gate.Succeeded();
                 }

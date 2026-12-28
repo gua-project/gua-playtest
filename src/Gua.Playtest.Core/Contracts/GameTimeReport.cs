@@ -1,0 +1,55 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Gua.Playtest.Core.Contracts;
+
+/// <summary>Shareable, bounded counters only. No endpoint, owner ID, payload or host error text.</summary>
+public sealed record GameTimeReport(
+    string RequestedMode, string? AppliedMode, int? StepTicks, double? Scale, string[] RequiredScope,
+    string[] AppliedScope, int? TickUs, long? RealElapsedUs, ulong? GameElapsedUs, ulong? AdvancedTicks,
+    string? MissingReason, string InputRelease, string Restoration, string? Diagnostic)
+{
+    public int SchemaVersion => 1;
+    public string RealInterval => "running-to-primary";
+    public string? RealMissingReason => RealElapsedUs.HasValue ? null : "no-running-interval";
+    public string GameInterval => "prepared-sample-to-final-sample-before-release";
+
+    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = false, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        AllowDuplicateProperties = false, NumberHandling = JsonNumberHandling.Strict
+    };
+
+    public static GameTimeReport? Read(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object) return null;
+        try
+        {
+            var item = value.Deserialize<GameTimeReport>(Options);
+            if (item is null || !value.TryGetProperty("schemaVersion", out var v) || v.GetInt32() != 1 ||
+                !value.TryGetProperty("realInterval", out var real) || real.GetString() != item.RealInterval ||
+                !value.TryGetProperty("gameInterval", out var game) || game.GetString() != item.GameInterval ||
+                value.TryGetProperty("realMissingReason", out var reason) && reason.GetString() != item.RealMissingReason ||
+                item.RequiredScope is null || item.AppliedScope is null ||
+                !new GameTimeSettings(item.RequestedMode, item.StepTicks, item.Scale,
+                    item.RequiredScope.Length == 0 ? null : item.RequiredScope).Valid ||
+                item.AppliedMode is not null && item.AppliedMode != item.RequestedMode ||
+                item.AppliedScope.Length > 0 && !GameTimeSettings.ScopeValid(item.AppliedScope) ||
+                item.AppliedMode is GameTimeSettings.Step or GameTimeSettings.Slow &&
+                    (item.RequiredScope.Except(item.AppliedScope).Any() || item.TickUs is null) ||
+                item.TickUs is < 100 or > 1000000 || item.RealElapsedUs < 0 ||
+                item.MissingReason is not (null or "not-started" or "not-advertised" or "unconfirmed") ||
+                item.Diagnostic is not (null or "unsupported" or "scope" or "step" or "scale" or "lease" or
+                    "owner" or "transport" or "recovery" or "input" or "clock") ||
+                item.InputRelease is not ("not-required" or "unconfirmed" or "confirmed" or "failed") ||
+                item.Restoration is not ("not-required" or "unconfirmed" or "confirmed" or "failed") ||
+                item.GameElapsedUs.HasValue != item.AdvancedTicks.HasValue ||
+                item.GameElapsedUs.HasValue != (item.MissingReason is null) ||
+                item.AdvancedTicks is { } ticks && (item.TickUs is not { } period ||
+                    checked(ticks * (ulong)period) != item.GameElapsedUs)) return null;
+            return item;
+        }
+        catch (Exception error) when (error is JsonException or OverflowException or InvalidOperationException or FormatException)
+        { return null; }
+    }
+}

@@ -7,7 +7,10 @@ public static class EffectiveExecution
 {
     public sealed record Ceiling(long Value, long Scenario, long Environment, long? Cli);
     public sealed record Policy(ResourceLimits Limits, Ceiling MaxActions, Ceiling MaxDurationMilliseconds,
-        string[] ActionIds, string[] DeniedActionIds, bool HostVerified);
+        string[] ActionIds, string[] DeniedActionIds, bool HostVerified)
+    {
+        public GameTimeSettings TimeControl { get; init; } = GameTimeSettings.Default;
+    }
 
     public static Policy Resolve(ScenarioDocument scenario, EnvironmentDocument environment,
         long? maxActions = null, long? maxDurationMilliseconds = null, IEnumerable<string>? deniedActionIds = null)
@@ -21,6 +24,6 @@ public static class EffectiveExecution
         var allowed = environment.Permissions.ActionIds.Where(id => scenario.Constraints.AllowedActionIds is null ||
             scenario.Constraints.AllowedActionIds.Contains(id, StringComparer.Ordinal)).Except(deny, StringComparer.Ordinal).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         return new(environment.Limits with { MaxActions = actions.Value, MaxDurationMilliseconds = duration.Value },
-            actions, duration, allowed, deny, false);
+            actions, duration, allowed, deny, false) { TimeControl = (environment.TimeControl ?? GameTimeSettings.Default).Freeze() };
     }
 }

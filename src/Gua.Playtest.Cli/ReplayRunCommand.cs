@@ -61,6 +61,9 @@ internal static class ReplayRunCommand
             token.ThrowIfCancellationRequested();
             if (!planReport.IsValid || !environmentReport.IsValid || planReport.Document is not ReplayPlanDocument plan ||
                 environmentReport.Document is not EnvironmentDocument environment) throw new InvalidDataException("RuntimeInputInvalid");
+            var timeSettings = GameTimeOptions.ResolveRuntime(environment, options);
+            if (deployment is not null && timeSettings.Mode != GameTimeSettings.Real)
+                throw new InvalidDataException("TimeControlHostRequired");
             var supplies = options.TryGetValue("--secret-env", out var bindings)
                 ? PlanSecretBindings.Resolve([planReport.Files.Values.Single(f => f.Sha256 == plan.Recording.Sha256).CopyJson()],
                     bindings, resolvedSecrets, forReplay: true) : new PlanSecretBindings();
@@ -109,7 +112,7 @@ internal static class ReplayRunCommand
             if (supplies.Values.Count != 0)
                 configuration["secretInputs"] = JsonSerializer.SerializeToNode(supplies.Values.Keys.Order(StringComparer.Ordinal)
                     .Select(key => new { secretKey = key, available = true }));
-            runtimeConfiguration = JsonSerializer.SerializeToElement(configuration);
+            runtimeConfiguration = GameTimeOptions.Describe(JsonSerializer.SerializeToElement(configuration), timeSettings);
             if (supplies.Values.Count != 0 && !CommandOutput.SafeJson(runtimeConfiguration.GetRawText(), redactor))
                 throw new InvalidDataException("PlanSecretCollision");
             var runtimeHash = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(runtimeConfiguration)));
@@ -151,6 +154,7 @@ internal static class ReplayRunCommand
                 }
             }
             var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value, supplies.Variables);
+            using var time = GameTimeOptions.Create(timeSettings, target, launcher, limits);
             var connector = new RuntimeRunConnector(address =>
             {
                 target.Verify(launcher.Process);
@@ -177,11 +181,14 @@ internal static class ReplayRunCommand
                             return capturesDisabled ? null : observation;
                         }
                     }, replay.StepCount != 0, precondition, false, target.Network, target.Profile)
-                { Timing = observationTiming, ReplayInitial = replay.Initial, Dispatch = artifacts.Dispatch,
+                { Timing = observationTiming, TimeControl = target.Network is null ? time : null,
+                    ReplayInitial = replay.Initial, Dispatch = artifacts.Dispatch,
                     ScenarioCheckpoints = replay.ScenarioProgress.Checkpoints };
             });
             var cleanup = new OwnedCleanup();
             cleanup.Register(CleanupStage.InputRelease, connector.Pending.ReleaseAsync);
+            if (time.Controlled || target.Network is null && environment.Profile == "Debug")
+                cleanup.Register(CleanupStage.InputRelease, time.ReleaseAsync);
             var preparation = target.DeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Replay, endpoint, environment.BuildId, "2", environment.Profile,
                 "real", replay.StepCount == 0 ? ["observe_v1"] : ["observe_v1", "guarded_dispatch_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds),
                 RuntimeRunTarget.ConnectDelay(target.Mode, limits.PrepareTimeoutMilliseconds), RuntimeRunTarget.ConnectAttempts,
@@ -191,7 +198,8 @@ internal static class ReplayRunCommand
             var playback = new GuaGuardedUiReplay(policy,
                 () => Connection().Click ?? throw new InvalidOperationException("PreparedGuardRequired"),
                 cancel => Connection().NextGuardedClick(cancel), () => target.Verify(launcher.Process),
-                click => Connection().VerifySequenceDispatch(click), RecordClick, TimeSpan.FromMilliseconds(25));
+                click => Connection().VerifySequenceDispatch(click), RecordClick, TimeSpan.FromMilliseconds(25),
+                time.Stepping ? time.StepAsync : null);
             ReplayOutcome outcome;
             try
             {
@@ -214,6 +222,7 @@ internal static class ReplayRunCommand
             }
             finally { lifecycleTiming?.Dispose(); }
             lock (captureGate) capturesClosed = true;
+            store.OfferTimeControl(time.Report(outcome.Run.RealElapsedUs));
             GuaArtifactCompletion completion;
             try { completion = await artifacts.CompleteReplayAsync(outcome, DateTimeOffset.UtcNow); }
             catch { completion = new(new PersistenceResult(PersistenceFailure.InvalidEvidence, true), []); }
@@ -235,7 +244,7 @@ internal static class ReplayRunCommand
                     phase = outcome.Run.Primary.Cause.Phase.ToString(), origin = outcome.Run.Primary.Cause.Origin.ToString(),
                     effectiveEnvironmentSha256 = runtimeHash, driver = driverName, click = lastClick,
                     progress = outcome.Progress, completion = plan.Completion, timing = replay.Timing,
-                    checkpoints = CommandOutput.Checkpoints(outcome.Run, redactor),
+                    timeControl = store.TimeControl, checkpoints = CommandOutput.Checkpoints(outcome.Run, redactor),
                     planSha256 = replay.PlanSha256, scenarioSha256 = replay.ScenarioSha256, recordingSha256 = replay.RecordingSha256,
                     trialId, trialState, acceptedAtStart = accepted, observationTiming = includeTimingDiagnostics ? observationTiming.Snapshot() : null,
                     lifecycleTiming = includeTimingDiagnostics ? lifecycleTiming?.Snapshot() : null,
@@ -307,7 +316,7 @@ internal static class ReplayRunCommand
     }
     private static readonly HashSet<string> Refusals = new(StringComparer.Ordinal)
     {
-        "InvalidRuntimeProfile", "DeviceBusy", "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
+        "TimeControlInvalid", "TimeControlHostRequired", "InvalidRuntimeProfile", "DeviceBusy", "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
         "RuntimeExecutableOutsideRoots", "RuntimeWorkingDirectoryOutsideRoots", "RuntimeOutputOutsideRoots", "RuntimeBuildIdentityInvalid",
         "RuntimeBuildHashMismatch", "WindowsLoopbackRequired", "RuntimeChildEnvironmentInvalid", "RuntimeSaveOutsideRoots",
         "RuntimeStorageUnavailable", "ObservationOnlyCapabilityUnavailable", "RuntimeArgumentsInvalid", "RunAdmissionRejected", "RunAdmissionFailed",
@@ -319,6 +328,7 @@ internal static class ReplayRunCommand
         // A launch mapping is never implicit consent to alter an attached game.
         var allowed = new List<string> { "--network-profile", "--allow-root", "--plan", "--managed-root", "--allow-candidate", "--environment", "--executable", "--executable-sha256", "--working-directory", "--output-root", "--argument", "--child-env" };
         allowed.AddRange([ApprovedUiSetup.LaunchOption, ApprovedUiSetup.AttachOption]);
+        allowed.AddRange(GameTimeOptions.Names);
         if (allowSecretBindings) allowed.Add("--secret-env");
         if (args.Length > 256) throw new InvalidDataException("RuntimeArgumentsRequired");
         var result = new Dictionary<string, List<string>>(StringComparer.Ordinal);

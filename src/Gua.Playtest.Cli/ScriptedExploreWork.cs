@@ -46,8 +46,7 @@ internal sealed partial class PlayerUiExplore
             case "wait": return proposal["durationMilliseconds"] is not null ||
                 policy.Waits.Any(w => JsonNode.DeepEquals(w, proposal["condition"]));
             case "execute" when proposal["mode"]!.GetValue<string>() == "timed":
-                // Even a permitted target still requires the independent ordered
-                // clock check. This remote transport cannot dispatch a segment.
+                // A permitted target still requires an ordered clock and a supported interval.
                 return proposal["segment"]!["inputs"]!.AsArray().All(input =>
                     input!["target"]?.GetValue<string>() is { } target && input["kind"]!.GetValue<int>() switch
                     {
@@ -77,6 +76,12 @@ internal sealed partial class PlayerUiExplore
 
     internal static bool DefinitionsCurrent(JsonObject proposal, ProjectedPlannerState state)
     {
+        if (proposal["segment"]?["inputs"] is JsonArray inputs)
+            return inputs.All(i => i!["kind"]!.GetValue<int>() == 1 &&
+                Definition(state, i["target"]!.GetValue<string>()) is { } button &&
+                button["holdable"]!.GetValue<bool>() && button["active"]!.GetValue<bool>() &&
+                button["valueType"]!.GetValue<string>() == "button" && !button["requiresConfirmation"]!.GetValue<bool>() &&
+                button["agentExposure"]?.GetValue<string>() != "private");
         if (proposal["action"]?["kind"]?.GetValue<string>() != "semantic") return true;
         var definition = Definition(state, proposal["action"]!["actionId"]!.GetValue<string>());
         return definition is not null && definition["active"]!.GetValue<bool>() &&
@@ -87,14 +92,18 @@ internal sealed partial class PlayerUiExplore
     private bool RelevantContextCurrent(JsonObject proposal, ProjectedPlannerState basis)
     {
         if (!ContextCurrent(latest, basis, null)) return false;
-        if (proposal["action"] is not JsonObject action) return true;
+        var action = proposal["action"] as JsonObject;
+        if (action is null && proposal["segment"] is null) return true;
         var current = latest!;
         var actual = current.Observation["sources"]![0]!;
         var previous = basis.Observation["sources"]![0]!;
         if (actual["revision"]!.GetValue<ulong>() < previous["revision"]!.GetValue<ulong>() ||
             !JsonNode.DeepEquals(current.ActionDefinitions["context"], basis.ActionDefinitions["context"]) ||
             current.ActionDefinitions["revision"]!.GetValue<ulong>() < basis.ActionDefinitions["revision"]!.GetValue<ulong>()) return false;
-        if (action["kind"]!.GetValue<string>() == "semantic")
+        if (proposal["segment"]?["inputs"] is JsonArray inputs)
+            return inputs.Select(i => i!["target"]!.GetValue<string>()).All(
+                id => JsonNode.DeepEquals(Definition(current, id), Definition(basis, id)));
+        if (action!["kind"]!.GetValue<string>() == "semantic")
         {
             var id = action["actionId"]!.GetValue<string>();
             return JsonNode.DeepEquals(Definition(current, id), Definition(basis, id));

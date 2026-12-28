@@ -135,6 +135,9 @@ public sealed class RunSession
     public bool GoalVerified => State is ExecutionState.Completing or ExecutionState.Finished ? frozenGoalVerified : goalVerified;
     internal bool HasSuccessCondition => success is not null;
     public TimeSpan? RunningOrigin { get; private set; }
+    private long? realElapsedUs;
+    internal IGameTimeBoundary? GameTime { get; }
+    internal bool Stepping => GameTime?.Settings.Mode == GameTimeSettings.Step;
     public TimeSpan NextRealEvaluationAt => State == ExecutionState.Preparing ? preparationOrigin + Limits.PreparationTimeout :
         operations.Where(x => x.IsOpen).Select(x => x.NextDeadline).Append(RunningOrigin!.Value + Limits.MaxDuration).Min();
     public IReadOnlyList<RunEvent> Events => events.AsReadOnly();
@@ -205,11 +208,13 @@ public sealed class RunSession
     public bool ActionsClosing => State != ExecutionState.Running || executorClosing || callerCancellation.IsCancellationRequested || IsConfirmingWork || HasPendingTerminalEvidence || approvalsClosing || Budget.Exhaustion.HasValue;
     public RunSession(RunLimits limits, IClock realClock, IClock conditionClock,
         PreparedCondition? success = null, PreparedCondition? failure = null,
-        CompletionPolicy policy = CompletionPolicy.OnGoal, ProgressDefinitions? scenarioProgress = null)
+        CompletionPolicy policy = CompletionPolicy.OnGoal, ProgressDefinitions? scenarioProgress = null,
+        IGameTimeBoundary? gameTime = null)
     {
         ArgumentNullException.ThrowIfNull(limits); ArgumentNullException.ThrowIfNull(realClock);
         ArgumentNullException.ThrowIfNull(conditionClock);
         if (!Enum.IsDefined(policy)) throw new ArgumentOutOfRangeException(nameof(policy));
+        GameTime = gameTime;
         Limits = limits; this.realClock = realClock; this.conditionClock = conditionClock;
         validatedRealClock = new ValidatedClock(this, false); validatedConditionClock = new ValidatedClock(this, true);
         this.success = success; this.failure = failure; this.policy = policy;
@@ -1128,6 +1133,7 @@ public sealed class RunSession
             .OrderBy(x => Priority(x.Reason)).ThenBy(x => x.Reason).ThenBy(x => x.Phase).ThenBy(x => x.Origin).FirstOrDefault();
         if (chosen is not null)
         {
+            if (RunningOrigin is { } origin && now >= origin) realElapsedUs = (now - origin).Ticks / 10;
             frozenGoalVerified = goalVerified;
             frozenCheckpoints = CheckpointMonitor?.Snapshot() ?? [];
             Primary = new(Status(chosen.Reason), chosen); State = ExecutionState.Completing;
@@ -1333,7 +1339,7 @@ public sealed class RunSession
     {
         Require(ExecutionState.Completing); State = ExecutionState.Finished;
         return new(Primary!, Array.AsReadOnly(events.ToArray()), Array.AsReadOnly(postProcessing.ToArray()), Array.AsReadOnly(exceptions.ToArray()))
-            { Checkpoints = frozenCheckpoints };
+            { Checkpoints = frozenCheckpoints, RealElapsedUs = realElapsedUs };
     }
     public RunSnapshot CapturePrimary()
     {

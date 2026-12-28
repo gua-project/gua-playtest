@@ -285,6 +285,11 @@ public sealed class HostPreparation
             await ValidateIdentityAsync(identity, preparationDeadline, cancellationToken).ConfigureAwait(false);
             if (identity.SourceId != priorSource) await FailAsync(PreparationStage.Identity, PreparationCode.IdentityMismatch);
         }
+        if (connected is IPreparationGameTime { PrepareGameTime: true } gameTime &&
+            !await Step(PreparationStage.Identity, preparationDeadline,
+                token => gameTime.PrepareTimeAsync(identity, run.Limits.MaxDuration + run.Limits.CleanupTimeout, token),
+                cancellationToken).ConfigureAwait(false))
+            await FailAsync(PreparationStage.Identity, PreparationCode.CapabilityUnavailable);
         if (policy.PlayMode == PlayMode.Explore)
         {
             if (planner is null || !await Step(PreparationStage.Planner, preparationDeadline, planner.CheckAsync, cancellationToken).ConfigureAwait(false))

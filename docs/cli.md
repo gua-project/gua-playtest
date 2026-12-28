@@ -4,6 +4,8 @@
 
 ## コマンドを選ぶ
 
+実行種別と独立に [Real-time、Step-based、Slow-motion](game-time.md) を指定できます。対応するローカル起動でのみ時間制御を利用できます。
+
 | コマンド | ゲームへの接続と入力 | 結果の読み方 |
 | --- | --- | --- |
 | [`init`](authoring.md#init) | なし | 購入例、ローカルスキーマと一括検証の設定を生成します。`--agent codex` で [Codex Skill](authoring.md#codex-skill) を追加できます。 |
@@ -52,6 +54,7 @@ plan review --managed-root <private-root> --plan <managed-plan.json> [--trial <t
 plan accept --managed-root <private-root> --plan <managed-plan.json> --trial <trial-id> --approve --approve-expectations
 report --allow-root <existing-directory> --trace <saved-trace-directory> [--output <new-html>]
 report --allow-root <existing-directory> --run <saved-run-directory> [--output <new.html>]
+report --allow-root <existing-directory> --run <saved-run-directory> --json --time-summary
 report --allow-root <existing-directory> --run <saved-run-directory> --json --qa-checkpoint <id> [--qa-checkpoint <id> ...] --approve-sharing <run-id> --reviewed-for-secrets
 explore --allow-root <existing-directory> --scenario <file> --environment <file>
 replay --allow-root <existing-directory> --plan <file> --environment <file>

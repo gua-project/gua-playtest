@@ -26,9 +26,18 @@ internal static class OfflineCommands
             if (args[0] == "plan") return await PlanAsync(args, output, diagnostics, json, token, validateInput, resolvedSecrets);
             var options = Options.Parse(args[1..], args[0] == "report"
                 ? ["--allow-root", "--trace", "--run", "--output", "--qa-checkpoint", "--approve-sharing", "--reviewed-for-secrets",
-                    "--video-frames", "--qa-video", "--qa-output-root"]
-                : ["--allow-root", "--scenario", "--plan", "--environment", "--max-actions", "--max-duration-ms", "--deny-action"]);
+                    "--video-frames", "--qa-video", "--qa-output-root", "--time-summary"]
+                : ["--allow-root", "--scenario", "--plan", "--environment", "--max-actions", "--max-duration-ms", "--deny-action", .. GameTimeOptions.Names]);
             var roots = options.All("--allow-root");
+            if (options.Has("--time-summary"))
+            {
+                if (!json || roots.Length == 0 || !options.Has("--run") || options.Count != 3)
+                    throw new InvalidDataException("CommandArgumentsRequired");
+                var review = await DashboardIndex.ReadStoredReviewAsync(options.Required("--run"), roots, false, token, readVideo: false);
+                if (review.TimeControl is null) throw new InvalidDataException("TimeEvidenceUnavailable");
+                return await CommandOutput.WriteAsync(output, diagnostics, true, "CommandSucceeded", "RunTimeSummaryRead", 0,
+                    new { review.TimeControl });
+            }
             if (options.Has("--qa-video") || options.Has("--qa-output-root"))
             {
                 if (!json || !options.Has("--run") || roots.Length == 0 || options.Has("--trace") ||
@@ -97,7 +106,8 @@ internal static class OfflineCommands
             }
             else scenario = input.Document as ScenarioDocument ?? throw new InvalidDataException("ScenarioRequired");
             var effective = EffectiveExecution.Resolve(scenario, env,
-                options.Positive("--max-actions"), options.Positive("--max-duration-ms"), options.All("--deny-action"));
+                options.Positive("--max-actions"), options.Positive("--max-duration-ms"), options.All("--deny-action")) with
+                { TimeControl = GameTimeOptions.Resolve(env, options.Optional) };
             // No guessed launch/attach, clock, authentication, fixture or local guard surrogate.
             // These hashes describe retained source bytes, not a host-certified effective Run identity.
             return await CommandOutput.WriteAsync(output, diagnostics, json, "Unavailable", "ProductionRuntimeUnavailable", 2,
@@ -118,7 +128,7 @@ internal static class OfflineCommands
     private static readonly HashSet<string> Codes = new(StringComparer.Ordinal)
     {
         "CommandArgumentsRequired", "DuplicateOption", "ExecutionArgumentsRequired", "ExecutionInputInvalid",
-        "EnvironmentRequired", "ScenarioRequired", "ReplayPlanRequired", "PositiveLimitRequired",
+        "EnvironmentRequired", "ScenarioRequired", "ReplayPlanRequired", "PositiveLimitRequired", "TimeControlInvalid", "TimeEvidenceUnavailable",
         "RunScenarioMismatch", "SavedRecordingRequired", "ManagedRootInsideRun",
         "ReportTraceDirectoryRequired", "SavedTraceInvalidOrIncomplete", "ReportOutputInsideSource", "ReportOutputExists",
         "ReportWriteRejected", "ReportRunDirectoryRequired", "ReportSizeExceeded",
@@ -274,6 +284,7 @@ internal static class OfflineCommands
     private sealed class Options
     {
         private readonly Dictionary<string, List<string>> values = new(StringComparer.Ordinal);
+        internal int Count => values.Count;
         internal bool Has(string key) => values.ContainsKey(key);
         internal string[] All(string key) => values.TryGetValue(key, out var list) ? list.ToArray() : [];
         internal string? Optional(string key) => values.TryGetValue(key, out var list) ? list.Single() : null;
@@ -292,7 +303,7 @@ internal static class OfflineCommands
             {
                 var key = args[i];
                 if (!allowed.Contains(key, StringComparer.Ordinal)) throw new InvalidDataException("CommandArgumentsRequired");
-                var flag = key is "--approve" or "--approve-expectations" or "--reviewed-for-secrets";
+                var flag = key is "--approve" or "--approve-expectations" or "--reviewed-for-secrets" or "--time-summary";
                 var value = flag ? "true" : ++i < args.Length && !args[i].StartsWith("--", StringComparison.Ordinal)
                     ? args[i] : throw new InvalidDataException("CommandArgumentsRequired");
                 if (!options.values.TryGetValue(key, out var list)) options.values[key] = list = [];

@@ -18,6 +18,8 @@ public sealed record BridgeReadCollection(DateTimeOffset ObservedAt, ReadAvailab
     IReadOnlyList<BridgeRead> Reads, IReadOnlyList<BridgeChange>? Changes = null);
 public sealed record BridgeSessionIdentity(string SourceId, ulong SessionEpoch, string Profile, bool HasOutstandingRequests)
 {
+    public bool HasGameTime { get; init; }
+    public bool HasGuardedDispatch { get; init; }
     public ulong ObserveRevision { get; init; }
     public ulong UiRevision { get; init; }
     public ulong WorldRevision { get; init; }
@@ -251,7 +253,8 @@ public sealed class BridgeObservations : IDisposable
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed || Volatile.Read(ref interrupted) != 0, this);
-            ObservationCallDiagnostics.Call("get-version", context.GetVersion).EnsureCompatible("2", 1, ["observe_v1"]);
+            var version = ObservationCallDiagnostics.Call("get-version", context.GetVersion);
+            version.EnsureCompatible("2", 1, ["observe_v1"]);
             if (networkProfile is not null)
             {
                 using var tree = JsonDocument.Parse(context.GetUiTreeJson());
@@ -263,6 +266,8 @@ public sealed class BridgeObservations : IDisposable
             if (epoch != status.SessionEpoch) throw new InvalidOperationException("ObservationEpochChanged");
             return new(snapshot.GetProperty("sourceId").GetString()!, epoch, ProfileName, !status.IsClean)
             {
+                HasGameTime = version.Capabilities.Contains("game_time_v1"),
+                HasGuardedDispatch = version.Capabilities.Contains("guarded_dispatch_v1"),
                 ObserveRevision = snapshot.GetProperty("revision").GetUInt64(),
                 UiRevision = snapshot.GetProperty("uiRevision").GetUInt64(),
                 WorldRevision = snapshot.GetProperty("worldRevision").GetUInt64()

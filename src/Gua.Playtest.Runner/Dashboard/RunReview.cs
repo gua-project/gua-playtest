@@ -12,6 +12,7 @@ internal sealed record RunReview(DashboardRun Run, string CheckpointState, Revie
 {
     // Private authority for the CLI's read-only common report adapter. No absolute paths in browser JSON.
     internal string? DirectoryPath { get; init; }
+    internal GameTimeReport? TimeControl { get; init; }
     internal int RootNumber { get; init; }
     internal int MaxFileBytes { get; init; }
     internal long RemainingBytes { get; init; }
@@ -25,6 +26,7 @@ public sealed partial class DashboardIndex
     private readonly record struct ReviewReceipt(JsonElement? Checkpoints, bool? GoalVerified, bool GoalUnreadable)
     {
         internal JsonElement? Video { get; init; }
+        internal GameTimeReport? TimeControl { get; init; }
         internal static ReviewReceipt Read(JsonElement completion, ResultDocument? result, bool goalWithoutSuccessCondition)
         {
             JsonElement? points = completion.TryGetProperty("checkpoints", out var saved) ? saved.Clone() : null;
@@ -81,7 +83,8 @@ public sealed partial class DashboardIndex
         {
             var (state, points) = reader.ReadCheckpoints(source, token);
             var video = readVideo ? reader.ReadVideo(source, points, includeVideo, token) : new VideoReview("NotRequested");
-            review = new(source.Run, state, points, video, source.Receipt.GoalVerified, source.Receipt.GoalUnreadable);
+            review = new(source.Run, state, points, video, source.Receipt.GoalVerified, source.Receipt.GoalUnreadable)
+                { TimeControl = source.Receipt.TimeControl };
         }
         token.ThrowIfCancellationRequested();
         return review with

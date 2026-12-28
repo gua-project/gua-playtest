@@ -51,6 +51,7 @@ public sealed class GuaTimedReplay : IReplayPlayback
             OverflowException or InvalidOperationException or KeyNotFoundException or FormatException))
         { return ReplayCheck.Unsupported; }
         if (segment is null) return ReplayCheck.InsufficientTime;
+        if (host is GuaGameTime.StepHost step && !step.Supports(segment)) return ReplayCheck.Unsupported;
         if (secretResolver is null && segment.Inputs.Any(input => input.Sensitive)) return ReplayCheck.SecretUnavailable;
         if (!host.OrderedApplication || segment.Clock == GuaSegmentClock.Simulation && string.IsNullOrWhiteSpace(host.SimulationScope) ||
             (segment.RequireApplicationTimes || segment.RequireSameTickApplication) && !host.ApplicationTimes ||
@@ -76,6 +77,7 @@ public sealed class GuaTimedReplay : IReplayPlayback
         {
             record(null);
             using var schedule = CancellationTokenSource.CreateLinkedTokenSource(token);
+            if (host is GuaGameTime.StepHost step) step.Bind(schedule.Token, calls.DispatchClosed);
             var queued = new QueuedHost(host, calls, admit, token, schedule, inputCount);
             using var goal = calls.DispatchClosed.Register(queued.StopUnsent);
             Exception? secretFault = null;

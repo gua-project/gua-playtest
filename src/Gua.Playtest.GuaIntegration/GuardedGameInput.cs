@@ -166,14 +166,20 @@ public sealed class GuardedGameInput : IDisposable
             !(GuaDistribution.ValidateJson("game-input-actions-v2.schema.json", json) ||
               GuaDistribution.ValidateJson("game-input-actions.schema.json", json))) return null;
         using var map = JsonDocument.Parse(json);
-        var root = map.RootElement;
+        return ResolveRevision(map.RootElement, verb, target, projectedMap, SessionEpoch, maxNodes) is { } revision
+            ? initial with { Revision = verb == GameInputVerb.PhysicalKey ? initial.Revision : revision } : null;
+    }
+
+    internal static ulong? ResolveRevision(JsonElement root, GameInputVerb verb, string target,
+        JsonElement? projectedMap, ulong epoch, int maxNodes)
+    {
         var definitions = root.GetProperty("actions");
-        if (root.GetProperty("sessionEpoch").GetUInt64() != SessionEpoch || definitions.GetArrayLength() > maxNodes) return null;
+        if (root.GetProperty("sessionEpoch").GetUInt64() != epoch || definitions.GetArrayLength() > maxNodes) return null;
         if (projectedMap is { } projection &&
-            (projection.GetProperty("sessionEpoch").GetUInt64() != SessionEpoch ||
+            (projection.GetProperty("sessionEpoch").GetUInt64() != epoch ||
              projection.GetProperty("context").GetString() != root.GetProperty("context").GetString() ||
              projection.GetProperty("revision").GetUInt64() > root.GetProperty("revision").GetUInt64())) return null;
-        if (verb == GameInputVerb.PhysicalKey) return initial;
+        if (verb == GameInputVerb.PhysicalKey) return root.GetProperty("revision").GetUInt64();
         var matches = definitions.EnumerateArray().Where(a => a.GetProperty("id").GetString() == target).Take(2).ToArray();
         if (matches is not [var action] || !action.GetProperty("active").GetBoolean() ||
             action.GetProperty("valueType").GetString() != "button" || action.GetProperty("requiresConfirmation").GetBoolean() ||
@@ -184,7 +190,7 @@ public sealed class GuardedGameInput : IDisposable
             var approved = basis.GetProperty("actions").EnumerateArray().Where(a => a.GetProperty("id").GetString() == target).Take(2).ToArray();
             if (approved is not [var original] || !JsonElement.DeepEquals(action, original)) return null;
         }
-        return initial with { Revision = root.GetProperty("revision").GetUInt64() };
+        return root.GetProperty("revision").GetUInt64();
     }
 
     public GuardedInputReceipt Poll(string executionId)

@@ -1,5 +1,7 @@
 # Gua Playtest 開発者向け文書
 
+[ゲーム時間の設定と計測](game-time.md) · [Game time in English](game-time.en.md)
+
 初めて読むなら [開発者ガイド](developer-guide.ja.md) から始めてください。購入テストを例に、目的を決めてから観測・入力・判定・保存するまでを追えます。コードとテストの入口、手元で試せるコマンドも載せています。
 
 ## 使い方と現行仕様

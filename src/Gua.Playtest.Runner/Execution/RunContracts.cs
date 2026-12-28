@@ -66,6 +66,8 @@ public sealed record RunOutcome(PrimaryResult Primary, IReadOnlyList<RunEvent> E
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyList<CheckpointResult> Checkpoints { get; internal init; } = [];
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long? RealElapsedUs { get; internal init; }
     public bool PostProcessingComplete => PostProcessing.All(x => x.Reason == PostProcessingReason.Cancelled);
     public int ExitCode => Primary.Status == ResultStatus.Passed && !PostProcessingComplete ? 11 : Primary.ExitCode;
 }

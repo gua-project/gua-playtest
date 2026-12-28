@@ -124,7 +124,7 @@ Checkpoint は `useForStagnation` が true の項目だけが停滞判定に寄�
 
 ## 時間指定区間と実 Planner
 
-Windows のリモート接続は順序・時計精度を保証できないため、許可済みの対象でも timed 提案を `ClockUnsupported` として送信前に拒否する。
+通常の Windows リモート接続では timed 提案を `ClockUnsupported` として送信前に拒否する。[Step-based](game-time.md) の同一ゲームの制御接続、公開定義と一致する許可済みボタン、固定区間の保持・解除がそろう場合だけ simulation 区間を扱う。
 順序を保証するホストでは [GuaTimedExplore](../src/Gua.Playtest.GuaIntegration/GuaTimedExplore.cs) の `CheckClock` と `CheckInputBoundary` を、ホストの対象・権限・型・現在の定義の検査と併用する。
 [TimedExploreWork](../src/Gua.Playtest.Runner/Exploration/TimedExploreWork.cs) に `PlayAsync` を渡すと、Runner が全入力を一括予約し、Gua の既存スケジューラが各送信と解除を扱う。
 3操作の区間は3操作・1行動・1判断。シミュレーション時刻でも実時間の実行期限を守る。途中で停止すれば未送信の残りを抑止する。

@@ -56,7 +56,7 @@ internal static class LocalReport
                 result = JsonSerializer.SerializeToElement(run.Result, Json),
                 details = run.Details.Select(d => new { d.Kind, d.State, report = dashboard ? d.Report : null })
             },
-            detail.GoalVerified, detail.GoalUnreadable, detail.CheckpointState,
+            detail.GoalVerified, detail.GoalUnreadable, detail.CheckpointState, detail.TimeControl,
             checkpoints = detail.Checkpoints.Select((point, i) => new
             {
                 order = i + 1, point.Label.Name, point.Label.Description,

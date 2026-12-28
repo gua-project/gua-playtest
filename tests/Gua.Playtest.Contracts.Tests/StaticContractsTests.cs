@@ -327,6 +327,41 @@ public sealed class StaticContractsTests
         plan["scenario"]!["path"] = path; await File.WriteAllTextAsync(file, plan.ToJsonString());
     }
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("{}", false)]
+    [InlineData("{\"mode\":\"real-time\"}", true)]
+    [InlineData("{\"mode\":\"real-time\",\"stepTicks\":1}", false)]
+    [InlineData("{\"mode\":\"step-based\",\"stepTicks\":10,\"requiredScope\":[\"gameLogic\"]}", true)]
+    [InlineData("{\"mode\":\"step-based\",\"stepTicks\":10.0,\"controlPort\":3131,\"requiredScope\":[\"gameLogic\",\"timers\"]}", true)]
+    [InlineData("{\"mode\":\"step-based\",\"stepTicks\":0,\"requiredScope\":[\"timers\"]}", false)]
+    [InlineData("{\"mode\":\"step-based\",\"stepTicks\":1.2,\"requiredScope\":[\"physics\"]}", false)]
+    [InlineData("{\"mode\":\"step-based\",\"stepTicks\":10001,\"requiredScope\":[\"physics\"]}", false)]
+    [InlineData("{\"mode\":\"step-based\",\"stepTicks\":1}", false)]
+    [InlineData("{\"mode\":\"slow-motion\",\"scale\":0.25,\"requiredScope\":[\"physics\"]}", true)]
+    [InlineData("{\"mode\":\"slow-motion\",\"scale\":1,\"requiredScope\":[\"gameLogic\"]}", false)]
+    [InlineData("{\"mode\":\"slow-motion\",\"scale\":0,\"requiredScope\":[\"gameLogic\"]}", false)]
+    [InlineData("{\"mode\":\"slow-motion\",\"scale\":0.5,\"requiredScope\":[\"timers\",\"timers\"]}", false)]
+    [InlineData("{\"mode\":\"slow-motion\",\"scale\":0.5,\"requiredScope\":[\"audio\"]}", false)]
+    [InlineData("{\"mode\":\"slow-motion\",\"scale\":0.5,\"requiredScope\":[\"gameLogic\"],\"stepTicks\":1}", false)]
+    [InlineData("{\"mode\":\"automatic\"}", false)]
+    public async Task TimeControlIsOptionalClosedAndModeSpecific(string? body, bool valid)
+    {
+        using var scope = new FixtureScope();
+        var path = Path.Combine(scope.Root, "environment.json");
+        var env = JsonNode.Parse(await File.ReadAllBytesAsync(path))!;
+        if (body is not null) env["timeControl"] = JsonNode.Parse(body);
+        await File.WriteAllTextAsync(path, env.ToJsonString());
+        var report = await new StaticContractValidator([scope.Root]).ValidateFileAsync(path);
+        Assert.Equal(valid, report.IsValid);
+        if (valid)
+        {
+            var settings = Assert.IsType<EnvironmentDocument>(report.Document).TimeControl;
+            Assert.Equal(body is null, settings is null);
+            Assert.True((settings ?? GameTimeSettings.Default).Valid);
+        }
+    }
+
     private sealed class FixtureScope : IDisposable
     {
         public string Root { get; } = Directory.CreateTempSubdirectory("gua-contract-fixture-").FullName;

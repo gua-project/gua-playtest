@@ -164,9 +164,10 @@ public sealed class PlannerGate
                 ExecutionTimeout = TimeSpan.FromMilliseconds(segment["executionTimeoutMilliseconds"]!.GetValue<long>())
             };
         }
-        var operation = kind == "wait" && decision["durationMilliseconds"] is { } elapsed
+        var operation = !run.Stepping && kind == "wait" && decision["durationMilliseconds"] is { } elapsed
             ? request.Permit.ApproveElapsedWait(TimeSpan.FromMilliseconds(elapsed.GetValue<long>()), run.Limits.WaitTimeout)
-            : request.Permit.Approve(count, window, segmentWindow);
+            : request.Permit.Approve(count, run.Stepping && decision["durationMilliseconds"] is not null
+                ? run.Limits.WaitTimeout : window, segmentWindow);
         if (operation is null) return Reject(request, clock.Elapsed >= request.Deadline
             ? PlannerFeedbackCode.PlannerTimeout : PlannerFeedbackCode.BudgetDenied);
         request.Closed = true;
@@ -241,6 +242,13 @@ public sealed class PlannerGate
             if (!authority.CheckDefinitions(Clone(decision))) return PlannerFeedbackCode.DefinitionChanged;
             if (!authority.CheckContext(Clone(decision), Copy(basis))) return PlannerFeedbackCode.ContextChanged;
             if (!authority.CheckTargets(Clone(decision), Copy(basis))) return PlannerFeedbackCode.TargetInvalid;
+            if (run.GameTime is { } time && (!time.Active ||
+                run.Stepping && decision["durationMilliseconds"] is { } duration &&
+                    duration.GetValue<long>() * 1000 != (long?)time.Settings.StepTicks * time.TickUs ||
+                decision["segment"] is { } interval && run.Stepping &&
+                    (interval["clock"]?.GetValue<int>() != 1 ||
+                     interval["durationMilliseconds"]!.GetValue<long>() * 1000 != (long?)time.Settings.StepTicks * time.TickUs)))
+                return PlannerFeedbackCode.ClockUnsupported;
             if (!authority.CheckClock(Clone(decision))) return PlannerFeedbackCode.ClockUnsupported;
             if (!authority.CheckInputBoundary(Clone(decision))) return PlannerFeedbackCode.InputBoundaryInvalid;
             if (decision["segment"] is JsonObject segment &&

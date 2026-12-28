@@ -77,6 +77,9 @@ internal static class GuardedActionDriver
                     // Poll only the dedicated guarded connection. A synchronous
                     // first poll must not prevent the monitor from arming its timer.
                     var receipt = await Task.Run(poll, token).ConfigureAwait(false);
+                    if (run.Stepping && receipt is { State: GuaRemoteDispatchState.Completed, Succeeded: true } &&
+                        !operation.DispatchClosedByGoal)
+                        await run.GameTime!.StepAsync(token).ConfigureAwait(false);
                     if (receipt.State != GuaRemoteDispatchState.Enqueued) return receipt;
                     await clock.DelayAsync(TimeSpan.FromMilliseconds(25), token);
                 }

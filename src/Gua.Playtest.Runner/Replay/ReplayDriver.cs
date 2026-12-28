@@ -236,7 +236,7 @@ public sealed class ReplayDriver
         { throw new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host), exception); }
     }
 
-    private static IReadOnlyList<RunEvent> ReceiptEvents(ReplayReceipt? receipt, int count, int confirmedCount, int actual, bool goalClosed)
+    internal static IReadOnlyList<RunEvent> ReceiptEvents(ReplayReceipt? receipt, int count, int confirmedCount, int actual, bool goalClosed)
     {
         if (receipt is null || !Enum.IsDefined(receipt.Status) || receipt.CompletedSteps < confirmedCount || receipt.CompletedSteps > count || receipt.CompletedSteps > actual ||
             receipt.Status == ReplayReceiptStatus.Succeeded && (receipt.TimingViolation || receipt.CompletedSteps != (goalClosed ? actual : count)))

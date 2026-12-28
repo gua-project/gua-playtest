@@ -5,10 +5,11 @@ using Gua.Playtest.Runner.Execution;
 
 namespace Gua.Playtest.Cli;
 
-/// <summary>Explicit trusted presses only. No free-form command, value, confirmation,
+/// <summary>Explicit trusted presses or a finite Step-based interval. No free-form command, value, confirmation,
 /// background hold or Planner authority is accepted on this entrypoint.</summary>
 internal sealed record GameInputSequence(GameInputVerb Verb, string[] Targets)
 {
+    internal const string Hold = "--hold-action";
     internal const string Semantic = "--press-action";
     internal const string Keyboard = "--press-key";
     internal const string Refusal = "GameInputNotPermitted";
@@ -21,17 +22,20 @@ internal sealed record GameInputSequence(GameInputVerb Verb, string[] Targets)
         Dictionary<string, List<string>> options)
     {
         bool raw = options.ContainsKey(Keyboard);
-        var targets = options.GetValueOrDefault(raw ? Keyboard : Semantic);
-        if (raw == options.ContainsKey(Semantic) || targets is not { Count: >= 1 and <= 64 } ||
+        bool hold = options.ContainsKey(Hold);
+        var targets = options.GetValueOrDefault(raw ? Keyboard : hold ? Hold : Semantic);
+        if (hold && (raw || targets?.Count != 1) || (raw || hold) == options.ContainsKey(Semantic) || targets is not { Count: >= 1 and <= 64 } ||
             targets.Any(t => !ValidTarget(t, raw)))
             throw new InvalidDataException("RuntimeArgumentsInvalid");
         var policy = EffectiveExecution.Resolve(scenario, environment);
-        if (environment.Profile is not ("Player" or "Debug") || environment.Navigation is not null ||
+        if (hold && (environment.Profile != "Debug" || policy.Limits.MaxActions < 2 ||
+                GameTimeOptions.ResolveRuntime(environment, options).Mode != GameTimeSettings.Step) ||
+            environment.Profile is not ("Player" or "Debug") || environment.Navigation is not null ||
             environment.Connection.Credential is not null || environment.Permissions.RawInput != raw ||
             !RuntimeConditionReads.Permitted(scenario, environment, RuntimeReadLane.Observe) ||
             targets.Any(t => !policy.ActionIds.Contains(raw ? GuardedGameInput.PhysicalKeyAction : t, StringComparer.Ordinal)))
             throw new InvalidDataException(Refusal);
-        return new(raw ? GameInputVerb.PhysicalKey : GameInputVerb.Press, targets.ToArray());
+        return new(raw ? GameInputVerb.PhysicalKey : hold ? GameInputVerb.Hold : GameInputVerb.Press, targets.ToArray());
     }
 
     internal GuardedGameInput CreateOwner(BridgeObservations observations, string runId)

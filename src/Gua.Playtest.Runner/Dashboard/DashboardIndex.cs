@@ -429,6 +429,7 @@ public sealed partial class DashboardIndex
             }
             reviewReceipt = ReviewReceipt.Read(completion, result, goalWithoutSuccessCondition) with
             {
+                TimeControl = completion.TryGetProperty("timeControl", out var time) ? GameTimeReport.Read(time) : null,
                 Video = completion.TryGetProperty("video", out var video) ? video.Clone() : null
             };
             return details;

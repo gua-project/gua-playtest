@@ -175,12 +175,13 @@ gua-playtest input-run --scenario <scenario.json> --environment <environment.jso
 | --- | --- | --- |
 | `--press-action attack` | `actionIds` に `attack`、`rawInput` は false | 公開操作一覧で有効な button。追加確認が必要な操作は送信不可 |
 | `--press-key KeyJ` | `actionIds` に `press_physical_key`、`rawInput` は true | ゲームが対応する物理キーコード。OS のキーボード操作は行わない |
+| `--hold-action right` | `actionIds` に `right`、`rawInput` は false | [Step-based](game-time.md) の Debug 実行限定。保持可能なボタンを1区間だけ指定し、保持と解除の2操作を予約 |
 
-同じ種類を1〜64個指定できます。`Scenario.constraints.allowedActionIds` があれば同じ ID の許可も必要です。実際の送信回数は Scenario と Environment の小さい方の操作上限に従います。開始時に Goal が決まれば送信しません。各操作で現在の対象と接続先を確認し、ゲームの応答と新しい観測に基づいて続行を判断します。最後の入力が成功しても、HP などの成功条件が成立しなければ合格にはなりません。
+押下は同じ種類を1〜64個指定できます。`Scenario.constraints.allowedActionIds` があれば同じ ID の許可も必要です。実際の送信回数は Scenario と Environment の小さい方の操作上限に従います。開始時に Goal が決まれば送信しません。各操作で現在の対象と接続先を確認し、ゲームの応答と新しい観測に基づいて続行を判断します。最後の入力が成功しても、HP などの成功条件が成立しなければ合格にはなりません。
 
-起動済みのゲームには実行ファイル関連の引数を外し、[認証用のローカルプロファイル](cli.md#起動済みゲームの-scenario-と-replay) を指定します。起動時と接続時の [ロードの許可](preparation.md#fixture-load) は別です。このコマンドは直接実行専用で、Planner、入力の長押し、Recording の作成やパイプラインへの登録には対応していません。
+起動済みのゲームには実行ファイル関連の引数を外し、[認証用のローカルプロファイル](cli.md#起動済みゲームの-scenario-と-replay) を指定します。起動時と接続時の [ロードの許可](preparation.md#fixture-load) は別です。このコマンドは直接実行専用で、Planner、区間外の入力保持、Recording の作成やパイプラインへの登録には対応していません。
 
-`details.inputs` と Trace の `runner.game-input` では、同じ操作名でも試行 ID と Gua の要求 ID を分けて追えます。送信後に確認が途絶えたときは `runner.action-unconfirmed` に待機終了時点の判定を残します。処理済みの可能性がある操作を自動で再送しません。
+`--hold-action` は `details.segment` に Gua の送受信時刻と中立確認を記録します。押下の場合は `details.inputs` と Trace の `runner.game-input` では、同じ操作名でも試行 ID と Gua の要求 ID を分けて追えます。送信後に確認が途絶えたときは `runner.action-unconfirmed` に待機終了時点の判定を残します。処理済みの可能性がある操作を自動で再送しません。
 
 ## Action boundary
 
