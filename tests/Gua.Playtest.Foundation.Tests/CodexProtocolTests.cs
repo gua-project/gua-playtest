@@ -1460,6 +1460,32 @@ public sealed class CodexProtocolTests
         var reply = await Backend(transport).DecideAsync(Input(), default);
         Assert.Equal(CodexReplyStatus.ConnectionFailure, reply.Status); Assert.DoesNotContain("PRIVATE_SECRET", reply.ToString());
     }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancellationBeforeRpcReplyInterruptsOnlyAnAnnouncedOwnedTurn(bool announced)
+    {
+        using var cancel = new CancellationTokenSource();
+        var transport = Started();
+        var setup = transport.Frames.Take(2).ToArray();
+        transport.Frames.Clear();
+        foreach (var frame in setup) transport.Frames.Enqueue(frame);
+        if (announced)
+            transport.Add("""{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}""");
+        transport.Read = _ =>
+        {
+            cancel.Cancel();
+            return new(Encoding.UTF8.GetBytes("""{"id":3,"result":{"turn":{"id":"turn-1","status":"inProgress","items":[]}}}"""));
+        };
+        var backend = Backend(transport);
+        var error = await Assert.ThrowsAsync<OperationCanceledException>(() => backend.DecideAsync(Input(), cancel.Token).AsTask());
+        Assert.Equal(cancel.Token, error.CancellationToken);
+        if (announced) Assert.Equal(("thread-1", "turn-1"), Assert.Single(transport.Interrupts));
+        else Assert.Empty(transport.Interrupts);
+        Assert.Equal(CodexReplyStatus.OutputInvalid, (await backend.DecideAsync(Input("request-2"), default)).Status);
+        Assert.Single(transport.Writes, x => x.Contains("turn/start"));
+    }
+
     [Fact]
     public async Task CancellationDiscardsUncooperativeLateReplyAndPermanentlyClosesSession()
     {

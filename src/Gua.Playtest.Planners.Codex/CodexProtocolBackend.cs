@@ -158,7 +158,7 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
                 ["approvalPolicy"] = "never",
                 ["sandboxPolicy"] = new JsonObject { ["type"] = "readOnly", ["networkAccess"] = false },
                 ["outputSchema"] = outputSchema.DeepClone()
-            }, token).ConfigureAwait(false);
+            }, token, announced => interruptId = announced).ConfigureAwait(false);
             var startedTurn = result.GetProperty("turn");
             ValidateTurn(startedTurn);
             if (startedTurn.GetProperty("status").GetString() != "inProgress") throw new ProtocolException();
@@ -328,7 +328,8 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
         finally { pendingTurnEvents.Clear(); Volatile.Write(ref active, 0); }
     }
 
-    private async ValueTask<JsonElement> RequestAsync(string method, JsonObject parameters, CancellationToken token)
+    private async ValueTask<JsonElement> RequestAsync(string method, JsonObject parameters, CancellationToken token,
+        Action<string>? onTurnStarted = null)
     {
         var id = checked(++nextId);
         string? announcedThread = null;
@@ -367,6 +368,9 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
                         var noticeTurn = Identifier(notice.GetProperty("turn").GetProperty("id"));
                         if (announcedTurn is not null && announcedTurn != noticeTurn) throw new ProtocolException();
                         announcedTurn = noticeTurn;
+                        // The verified notice can arrive before the RPC reply. It is
+                        // sufficient for interruption, never for accepting a decision.
+                        onTurnStarted?.Invoke(noticeTurn);
                     }
                     continue;
                 }
