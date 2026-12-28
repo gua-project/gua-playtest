@@ -222,7 +222,7 @@ internal static class ObservationRunCommand
             }
             var hold = presses?.Verb == GameInputVerb.Hold
                 ? new GuaGameTime.StepHost(time, presses.Targets, checked((int)limits.MaxObservationNodes),
-                    evidence: new(store.RunId, () => artifacts.Dispatch.Input, RecordInput)) : null;
+                    evidence: new(store.RunId, () => artifacts.Dispatch.Input, RecordInput, artifacts.RecordTimedResult)) : null;
             void RecordClick(GuardedUiReceipt reply)
             {
                 lock (captureGate)
@@ -324,7 +324,7 @@ internal static class ObservationRunCommand
                                 artifacts.Trace.EndStep(step, GuaTraceOutcome.Passed);
                             }, artifacts.MarkCaptureFailure);
                         }
-                    }, live, program, RecordInput)
+                    }, live, program, RecordInput, artifacts.RecordTimedResult)
                 {
                     PublicObserver = video is null ? null :
                         (id, at, projection) => video.PublicState(artifacts.ObservationId(id), at, projection)
@@ -411,7 +411,7 @@ internal static class ObservationRunCommand
                 store.OfferVideo(await video.FinishAsync(destination, videoIdentity, run.Budget,
                     artifacts.Dispatches, run.Limits.CleanupTimeout));
             }
-            store.OfferTimeControl(time.Report(outcome.RealElapsedUs));
+            store.OfferTimeControl(time.Report(outcome.RealElapsedUs, outcome.RealMissingReason));
             var completion = await CompletePreservingOutcomeAsync(artifacts, outcome, capturedRecording);
             var exit = completion.ExitCode(outcome);
             var qaReport = await QaRunReport.PublishAsync(store, exit);

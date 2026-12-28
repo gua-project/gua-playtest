@@ -11,7 +11,7 @@ namespace Gua.Playtest.GuaIntegration;
 public sealed partial class GuaGameTime
 {
     public sealed record InputEvidence(string RunId, Func<GuardedDispatchProgress<GuardedInputReceipt>> Begin,
-        Action<GuardedInputReceipt> Record);
+        Action<GuardedInputReceipt> Record, Action<GuaTimedSegmentResult>? RecordSegment = null);
 
     /// <summary>Only a finite, explicitly permitted semantic button interval.
     /// The SDK schedules the Set and Release. Its simulation clock advances only
@@ -63,6 +63,7 @@ public sealed partial class GuaGameTime
 
         internal void Bind(CancellationToken token, CancellationToken goal) => (execution, dispatchClosed) = (token, goal);
 
+        internal void RecordSegment(GuaTimedSegmentResult result) => evidence?.RecordSegment?.Invoke(result);
         public GuaTimedSegmentResult? LastResult { get; private set; }
 
         public GuaTimedSegment Hold(string target, long windowMs, long cleanupMs)

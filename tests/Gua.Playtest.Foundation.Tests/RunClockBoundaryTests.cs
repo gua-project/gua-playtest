@@ -239,6 +239,8 @@ public sealed partial class RunTests
         }, (_, _) => { clock.Broken = true; return ValueTask.FromResult(true); });
         Assert.True(released); Assert.Equal(ExecutionState.Finished, run.State);
         Assert.Equal(new RunEvent(RunReason.InvalidContract, execution ? RunPhase.Execution : RunPhase.Preparation, RunOrigin.Clock), result.Primary.Cause);
+        Assert.Null(result.RealElapsedUs);
+        Assert.Equal(execution ? "clock-unavailable" : "no-running-interval", result.RealMissingReason);
         Assert.Equal(2, result.ExitCode); Assert.Contains(result.Exceptions, x => x.Type == "System.IO.IOException");
         Assert.Contains(result.PostProcessing, x => x.Reason == PostProcessingReason.CleanupClockInvalid);
         Assert.DoesNotContain(result.PostProcessing, x => x.Reason == PostProcessingReason.ResourceReleaseUnconfirmed);

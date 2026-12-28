@@ -97,7 +97,9 @@ public sealed class GuaTimedReplay : IReplayPlayback
             }
             catch (OperationCanceledException error) when (error.CancellationToken == schedule.Token && token.IsCancellationRequested)
             { throw new OperationCanceledException(token); }
-            record(result with { Inputs = Array.AsReadOnly(result.Inputs.ToArray()) });
+            result = result with { Inputs = Array.AsReadOnly(result.Inputs.ToArray()) };
+            record(result);
+            if (host is GuaGameTime.StepHost controlled) controlled.RecordSegment(result);
             var count = result.Inputs.Count(i => i.ResultReceivedMilliseconds is not null && i.Succeeded is not null);
             var stopped = queued.GoalStopped && result.Outcome == GuaSegmentOutcome.Failed ||
                 result.Outcome == GuaSegmentOutcome.Cancelled && calls.DispatchClosed.IsCancellationRequested && !token.IsCancellationRequested;

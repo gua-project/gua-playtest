@@ -14,6 +14,10 @@ internal readonly record struct SegmentWindow(TimeSpan Duration, TimeSpan AfterF
     // budgets independently of simulation offsets, including at the first send.
     public TimeSpan ReservedCleanup { get; init; }
     public TimeSpan? LatestStart { get; init; }
+    // Generated holds derive their execution allowance from the remaining
+    // real window. Keep cleanup outside all dispatch/receipt deadlines.
+    public static SegmentWindow Stepped(TimeSpan cleanup) =>
+        new(cleanup, TimeSpan.Zero) { ReservedCleanup = cleanup };
     public static SegmentWindow FromOffsets(long first, long end)
     {
         if (first < 0 || end < first) throw new ArgumentOutOfRangeException(nameof(first));

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Gua.Core;
 using Gua.Testing;
+using Gua.Testing.Recording;
 
 namespace Gua.Playtest.GuaIntegration;
 
@@ -9,6 +10,7 @@ namespace Gua.Playtest.GuaIntegration;
 public sealed class GuaRunTrace
 {
     private readonly GuaTraceSession session;
+    private readonly GuaObservationProfile profile;
     private readonly Func<JsonElement, JsonElement> redact;
     private readonly Func<string, bool> sensitiveField;
     private readonly Func<string, string> redactText;
@@ -24,8 +26,10 @@ public sealed class GuaRunTrace
     internal void Published(string path) => publishedPath = path;
     public string TraceId => session.TraceId;
     internal GuaRunTrace(GuaTraceSession session, Func<JsonElement, JsonElement> redact,
-        Func<string, bool> sensitiveField, Func<string, string> redactText, int maxStringChars, int maxFileBytes, int maxNodes)
-    { this.session = session; this.redact = redact; this.sensitiveField = sensitiveField; this.redactText = redactText;
+        Func<string, bool> sensitiveField, Func<string, string> redactText, int maxStringChars, int maxFileBytes, int maxNodes, string profile)
+    {
+        this.profile = profile == "player" ? GuaObservationProfile.Player : GuaObservationProfile.Debug;
+        this.session = session; this.redact = redact; this.sensitiveField = sensitiveField; this.redactText = redactText;
         this.maxStringChars = maxStringChars; this.maxFileBytes = maxFileBytes; this.maxNodes = maxNodes; }
     private string Bound(string value)
     { if (value.Length > maxStringChars) throw new InvalidDataException("TraceStringLimit"); return value; }
@@ -92,6 +96,23 @@ public sealed class GuaRunTrace
         catch (Exception) { MarkCaptureFailure(); }
     }
     public bool Correlate(string step, GuaTraceRequest request) => Capture(() => session.Correlate(step, Request(request)));
+    public void AttachTimedResult(GuaTimedSegmentResult result)
+    {
+        var step = BeginStep(GuaTraceStepKind.Mark, "Timed segment result");
+        var attached = Capture(() =>
+        {
+            // The SDK is the only attachment encoder. Reject a policy conflict
+            // instead of rewriting timestamps, request IDs or result codes.
+            if (sensitiveField("content") || sensitiveField("result") || result.Inputs.Count > 2) return false;
+            var source = JsonSerializer.SerializeToElement(result, JsonSerializerOptions.Web);
+            if (!JsonElement.DeepEquals(source, redact(source)) ||
+                result.Inputs.Any(x => x.RequestId is { } id &&
+                    !UnmaskedId(id.ToString(System.Globalization.CultureInfo.InvariantCulture)))) return false;
+            return GuaRecordingTrace.AttachTimedResult(session, step, result, profile);
+        });
+        EndStep(step, attached ? GuaTraceOutcome.Passed : GuaTraceOutcome.Unknown);
+        bool UnmaskedId(string id) => !sensitiveField("requestId") && redactText(id) == id;
+    }
     public bool Attach(string step, string schema, JsonElement content, bool sensitive = false)
         => Capture(() => session.Attach(step, Bound(schema),
             (sensitive || sensitiveField("content")) ? JsonSerializer.SerializeToElement<object?>(null) : redact(content), sensitive || sensitiveField("content")));

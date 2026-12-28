@@ -61,6 +61,8 @@ Slow-motion では判断中にも登録範囲が進みます。どのモード�
 
 - 版1の `requestedMode` / `appliedMode`、`requiredScope` / `appliedScope`、`stepTicks` / `tickUs` または `scale` を比較します。
 - `realElapsedUs` は Running 開始から主結果確定までの実時間です。`gameElapsedUs` は準備中の適用確認から解放直前の最終サンプルまでの `advancedTicks × tickUs` です。単位は µs です。起点・終点が異なるので単純な比率は目安です。Checkpoint の到達時刻、動画の PTS、入力の実適用時刻とは区別してください。
+- `realMissingReason` は実行開始前の終了なら `no-running-interval`、終端の実時計が確定できなければ `clock-unavailable` です。最後に読めた途中の時刻で補いません。
+- 保存対象の Trace には、固定保持・台本の各区間で Gua が返した `gua.timed-segment-result.v1` を添付します。予定 offset は simulation、送信・応答は区間開始後の実時間（ミリ秒）です。`simulationScope`、実効 `maxLatenessMilliseconds`、実行・解除の期限と未送信の末尾を区別できます。`hostAppliedMilliseconds` は取得できなければ `null` です。共有用の時間概要に入力ごとの証拠は含めません。
 - 欠測は `null` と `realMissingReason` / `missingReason`、拒否や不整合は `diagnostic` を確認します。入力解除 `inputRelease` と設定復元 `restoration` は別々に記録します。未確認を成功や経過0とは扱いません。
 
 同じ課題で応答時間の中央値と遅い側の値、1 Run あたりの費用、読み取れる観測の種類と正確さを比べます。軽量モデルなら短い判断を繰り返したときの総費用と見落とし、推論重視なら Step-based での計画精度と実時間の上限、リアルタイム型なら映像の共有範囲、フレームの鮮度と操作までの遅延を確認します。モデルは自動選択されません。

@@ -115,7 +115,8 @@ public sealed class ReplayDriver
                     var segment = simulation ? default : replay.RealtimeSegment(cursor, end);
                     // The scheduler owns offset timing. Its safety cleanup still has to
                     // fit at both reservation and the actual first enqueue boundary.
-                    segment = new(segment.Duration + cleanupTimeout, segment.AfterFirstInput + cleanupTimeout);
+                    segment = owner.Stepping && simulation ? SegmentWindow.Stepped(cleanupTimeout)
+                        : new(segment.Duration + cleanupTimeout, segment.AfterFirstInput + cleanupTimeout);
                     active = owner.ApproveReplay(batch.Count, limits.WaitTimeout, segment);
                     if (active is null)
                     {

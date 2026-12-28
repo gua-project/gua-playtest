@@ -309,7 +309,13 @@ public static class ExploreDriver
                 if (run.Stepping && kind == "execute" && proposal["mode"]?.GetValue<string>() == "single" &&
                     result is { Status: ExploreWorkStatus.Completed, InputsNeutral: true } &&
                     !ownerCalls.DispatchClosed.IsCancellationRequested)
+                {
+                    // An adapter can catch a guard failure or report success without a send.
+                    // Only the owner's accounting can authorize a tick after one input.
+                    if (!await ownerCalls.SingleSentAsync(token).ConfigureAwait(false))
+                        return result with { Status = ExploreWorkStatus.Unconfirmed };
                     await run.GameTime!.StepAsync(token, ownerCalls.VerifyStepBoundary).ConfigureAwait(false);
+                }
                 return result;
             }
             catch (ExploreNotSentException) { return new(ExploreWorkStatus.NotSent, true); }

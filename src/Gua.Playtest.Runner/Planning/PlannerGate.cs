@@ -415,6 +415,7 @@ public sealed class ApprovedDecision
         gate.StopAfterUnconfirmedDispatch();
     }
     public bool DispatchClosedByGoal => operation.DispatchClosedByGoal;
+    internal bool SingleSent => !dispatchRefused && UnguardedSendFailure is null && Deliveries is [DeliveryState.Sent];
     internal void VerifyStepBoundary() => operation.VerifyStepBoundary();
     internal bool AcceptTimedResult(int index, bool success) => operation.ConfirmReplayAction(index, success).HasValue;
     // A later Goal cannot turn an authority refusal into a Goal-truncated success.

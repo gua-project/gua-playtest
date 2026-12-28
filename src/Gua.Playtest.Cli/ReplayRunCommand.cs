@@ -222,7 +222,7 @@ internal static class ReplayRunCommand
             }
             finally { lifecycleTiming?.Dispose(); }
             lock (captureGate) capturesClosed = true;
-            store.OfferTimeControl(time.Report(outcome.Run.RealElapsedUs));
+            store.OfferTimeControl(time.Report(outcome.Run.RealElapsedUs, outcome.Run.RealMissingReason));
             GuaArtifactCompletion completion;
             try { completion = await artifacts.CompleteReplayAsync(outcome, DateTimeOffset.UtcNow); }
             catch { completion = new(new PersistenceResult(PersistenceFailure.InvalidEvidence, true), []); }

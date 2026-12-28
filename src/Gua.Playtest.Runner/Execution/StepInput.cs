@@ -12,7 +12,7 @@ public static class StepInput
     {
         if (!run.Stepping || run.GameTime?.Active != true || cleanup <= TimeSpan.Zero)
             throw new RunFailureException(new(RunReason.InvalidContract, RunPhase.Execution, RunOrigin.Contract));
-        var operation = run.ApproveReplay(2, run.Limits.WaitTimeout, new(cleanup, cleanup));
+        var operation = run.ApproveReplay(2, run.Limits.WaitTimeout, SegmentWindow.Stepped(cleanup));
         if (operation is null) return false;
         try
         {

@@ -29,6 +29,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
     private readonly IClock clock;
     private readonly ScriptedExploreOptions? program;
     private readonly Action<GuardedInputReceipt>? recordInput;
+    private readonly Action<Gua.Testing.Recording.GuaTimedSegmentResult>? recordSegment;
     private readonly int maxNodes, maxBytes;
     private readonly Action verify;
     private readonly Action<Exception> connectionFailure;
@@ -60,11 +61,12 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         string[] targets, int maxNodes, int maxBytes, TimeSpan timeout, Action verify, Action<Exception> connectionFailure,
         Action<GuardedUiReceipt> record, Func<GuardedUiClick, GuardedClickRecording> createRecording,
         Action<string, UiSnapshotReads> recordPublic, LivePlanner? live = null,
-        ScriptedExploreOptions? program = null, Action<GuardedInputReceipt>? recordInput = null)
+        ScriptedExploreOptions? program = null, Action<GuardedInputReceipt>? recordInput = null,
+        Action<Gua.Testing.Recording.GuaTimedSegmentResult>? recordSegment = null)
     {
         if (program is not null && live is not null) throw new InvalidOperationException("ExploreProviderConflict");
         this.judgement = judgement; this.clock = clock; this.program = program; this.maxBytes = maxBytes; this.maxNodes = maxNodes;
-        this.recordInput = recordInput;
+        this.recordInput = recordInput; this.recordSegment = recordSegment;
         this.verify = verify; this.record = record; this.createRecording = createRecording;
         this.connectionFailure = connectionFailure;
         this.recordPublic = recordPublic;
@@ -309,7 +311,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
                     var progress = judgement().Dispatch;
                     progress.InputDecisionId = DecisionReference!.DecisionRequestId;
                     return progress.Input;
-                }, recordInput!));
+                }, recordInput!, recordSegment));
             timed = new(host, new(limits.MaxSegmentMilliseconds, limits.MaxLatenessMilliseconds,
                 limits.CleanupTimeoutMilliseconds, Gua.Testing.Recording.GuaSegmentClock.Simulation, false, false));
             work = new TimedExploreWork(timed.PlayAsync, work);

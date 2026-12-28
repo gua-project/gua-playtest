@@ -645,10 +645,10 @@ public sealed class RunSession
                 IsConfirmingWork || HasQueuedTerminalEvidence || now >= RunningOrigin!.Value + Limits.MaxDuration || Budget.Closed ||
                 (!finalPlannerPermit && ActionsClosingWithoutProbe)) return null;
             var actionTimeout = segment.ExecutionTimeout is { } proposed ? Min(proposed, Limits.ActionTimeout) : Limits.ActionTimeout;
-            if (segment.ReservedCleanup > TimeSpan.Zero)
+            if (segment.ReservedCleanup > TimeSpan.Zero && segment.ExecutionTimeout is { } execution)
             {
                 var cap = Min(now + Min(window, Limits.ActionTimeout), RunningOrigin.Value + Limits.MaxDuration);
-                var required = segment.ExecutionTimeout!.Value + segment.ReservedCleanup;
+                var required = execution + segment.ReservedCleanup;
                 if (cap - now <= required) return null;
                 segment = segment with { LatestStart = cap - required };
                 actionTimeout = required;
@@ -974,7 +974,7 @@ public sealed class RunSession
         // completion evidence eligible even though the provider unit was revoked.
         // Collect only already-known completion; never infer it from a stalled task.
         if (State == ExecutionState.Running) CollectCompletionEvidence(cycle, active.ExecutionComplete || executionComplete);
-        return PublishPrimary(cycle.Distinct().ToList(), lastReal);
+        return PublishPrimary(cycle.Distinct().ToList(), lastReal, terminalSample: false);
     }
     private void RecordEmergencyException(Exception exception)
         => RecordExceptionCore(exception, emergency: true);
@@ -1122,7 +1122,7 @@ public sealed class RunSession
                     cycle.AddRange(pendingEvents); pendingEvents.Clear();
                     CollectCompletionEvidence();
                 }
-                if (cycle.Count == 0 || closingSampleComplete) return PublishPrimary(cycle, lastReal);
+                if (cycle.Count == 0 || closingSampleComplete) return PublishPrimary(cycle, lastReal, terminalSample: !clockRejected);
                 if (currentEvaluation.Value is { } frame) frame.Evidence = cycle.ToArray();
             }
             // Late token/deadline evidence takes the same closing sample as an
@@ -1145,7 +1145,7 @@ public sealed class RunSession
         else if (State == ExecutionState.Preparing && lastReal >= preparationOrigin + Limits.PreparationTimeout)
             Add(new(RunReason.PreparationTimeout, RunPhase.Preparation, RunOrigin.Clock));
     }
-    private PrimaryResult? PublishPrimary(List<RunEvent> cycle, TimeSpan now)
+    private PrimaryResult? PublishPrimary(List<RunEvent> cycle, TimeSpan now, bool terminalSample)
     {
         // Budget exhaustion is terminal only after the final approved result/observation opportunity.
         // A verified success in that final unit wins over mere exhaustion; errors/cancel/deadline still win.
@@ -1163,7 +1163,7 @@ public sealed class RunSession
             .OrderBy(x => Priority(x.Reason)).ThenBy(x => x.Reason).ThenBy(x => x.Phase).ThenBy(x => x.Origin).FirstOrDefault();
         if (chosen is not null)
         {
-            if (RunningOrigin is { } origin && now >= origin) realElapsedUs = (now - origin).Ticks / 10;
+            if (terminalSample && RunningOrigin is { } origin && now >= origin) realElapsedUs = (now - origin).Ticks / 10;
             frozenGoalVerified = goalVerified;
             frozenCheckpoints = CheckpointMonitor?.Snapshot() ?? [];
             Primary = new(Status(chosen.Reason), chosen); State = ExecutionState.Completing;
@@ -1369,7 +1369,10 @@ public sealed class RunSession
     {
         Require(ExecutionState.Completing); State = ExecutionState.Finished;
         return new(Primary!, Array.AsReadOnly(events.ToArray()), Array.AsReadOnly(postProcessing.ToArray()), Array.AsReadOnly(exceptions.ToArray()))
-            { Checkpoints = frozenCheckpoints, RealElapsedUs = realElapsedUs };
+            {
+                Checkpoints = frozenCheckpoints, RealElapsedUs = realElapsedUs,
+                RealMissingReason = realElapsedUs.HasValue ? null : RunningOrigin.HasValue ? "clock-unavailable" : "no-running-interval"
+            };
     }
     public RunSnapshot CapturePrimary()
     {

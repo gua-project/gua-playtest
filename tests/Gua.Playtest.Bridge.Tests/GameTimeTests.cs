@@ -283,15 +283,17 @@ public sealed class GameTimeTests
         var progress = new GuardedDispatchProgress<GuardedInputReceipt>();
         var attempts = new List<GuardedInputReceipt>();
         var results = new List<GuardedInputReceipt>();
+        var segments = new List<Gua.Testing.Recording.GuaTimedSegmentResult>();
         var host = new GuaGameTime.StepHost(control, ["right"], 10,
             evidence: new("run-1", () => progress, receipt =>
             {
                 if (progress.Take() is { } attempt) attempts.Add(attempt);
                 results.Add(receipt);
-            }));
+            }, segments.Add));
         await host.CheckButtonAsync("right", default);
         var calls = new Calls { RefusePoll = outcome == "unconfirmed" };
         var result = await host.PlayHoldAsync("right", 2800, 800, calls, default);
+        Assert.Same(host.LastResult, Assert.Single(segments));
         Assert.Equal(count, calls.Sent);
         Assert.Equal(count, attempts.Select(a => a.ActionExecutionId).Distinct().Count());
         Assert.Equal(count, results.Count(a => a.State == GuaRemoteDispatchState.Enqueued));

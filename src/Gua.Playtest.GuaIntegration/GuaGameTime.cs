@@ -307,13 +307,14 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
         finally { channel.Dispose(); }
     }
 
-    public GameTimeReport Report(long? realUs)
+    public GameTimeReport Report(long? realUs, string? realMissingReason = null)
     {
         var ticks = measured && final is { } end && start is { } first ? end.Tick - first.Tick : (ulong?)null;
         return new(Settings.Mode, Controlled && start is null ? null : Settings.Mode, Settings.StepTicks, Settings.Scale,
             Settings.RequiredScope?.ToArray() ?? [], start?.Capabilities.Scope ?? [], TickUs, realUs,
             ticks * (ulong?)TickUs, ticks, ticks.HasValue ? null : start is not null || attempted ? "unconfirmed" :
-                Controlled ? "not-started" : "not-advertised", inputRelease, restoration, diagnostic);
+                Controlled ? "not-started" : "not-advertised", inputRelease, restoration, diagnostic,
+            realUs.HasValue ? null : realMissingReason ?? "no-running-interval");
     }
 
     public void Dispose()
