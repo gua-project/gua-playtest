@@ -207,7 +207,9 @@ public sealed class GuardedGameInput : IDisposable
         return root.GetProperty("revision").GetUInt64();
     }
 
-    public GuardedInputReceipt Poll(string executionId)
+    public GuardedInputReceipt Poll(string executionId) => Poll(executionId, null);
+
+    public GuardedInputReceipt Poll(string executionId, Action<GuardedInputReceipt>? observed)
     {
         lock (gate)
         {
@@ -220,7 +222,11 @@ public sealed class GuardedGameInput : IDisposable
                 active = null;
                 try
                 {
-                    var reply = time!.PollPress(receipt, token);
+                    var reply = time!.PollPress(receipt, token, provisional =>
+                    {
+                        history[executionId] = provisional;
+                        observed?.Invoke(provisional);
+                    });
                     if (reply.State == GuaRemoteDispatchState.Enqueued) { pendingPress = token; active = executionId; }
                     return history[executionId] = reply;
                 }

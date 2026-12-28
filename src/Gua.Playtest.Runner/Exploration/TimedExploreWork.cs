@@ -62,12 +62,21 @@ public sealed class TimedExploreWork(
         {
             try
             {
-                return await calls.SendTimedAsync(index, before =>
+                Action? rejection = null;
+                var result = await calls.SendTimedAsync(index, before =>
                 {
                     var reply = send(before);
                     if (reply.Enqueued) Sent++;
-                    return new ExploreSend<T>(reply.Value, reply.Enqueued);
+                    else rejection = reply.ConfirmRejection;
+                    return new ExploreSend<T>(reply.Value, reply.Enqueued || rejection is not null);
                 }, token).ConfigureAwait(false);
+                if (rejection is not null)
+                    await calls.ReadAsync(() =>
+                    {
+                        if (calls.AcceptTimedResult(index, false)) rejection();
+                        return true;
+                    }, token).ConfigureAwait(false);
+                return result;
             }
             catch (ExploreDispatchClosedByGoalException) { throw new ReplayDispatchClosedException(); }
         }

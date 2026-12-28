@@ -18,6 +18,11 @@ public sealed partial class GuaGameTime
     /// after a correlated successful Set and a published game_time_v1 step.</summary>
     public sealed class StepHost : IGuaTimedSegmentHost
     {
+        internal sealed class RejectedInput(Action confirm) : Exception("TimedInputRejected")
+        {
+            internal void Confirm() => confirm();
+        }
+
         private readonly GuaGameTime time;
         private readonly int maxNodes;
         private readonly Func<JsonElement>? projection;
@@ -174,12 +179,22 @@ public sealed partial class GuaGameTime
                     GuaRemoteDispatchState.Uncertain, ActionAttemptStatus.Pending, ConfirmedActionStage.DispatchAttempted, "unconfirmed");
                 time.VerifyLockedAsync(Token).AsTask().GetAwaiter().GetResult();
                 var progress = evidence?.Begin();
-                var id = Id(Exchange(request, () =>
+                ulong id;
+                try
                 {
-                    verifySendBoundary();
-                    progress?.Publish(receipt);
-                    neutral = false;
-                }));
+                    id = Id(Exchange(request, () =>
+                    {
+                        verifySendBoundary();
+                        progress?.Publish(receipt);
+                        neutral = false;
+                    }));
+                }
+                catch (GameInputRejectedException error)
+                {
+                    var refusal = Rejected(receipt, error);
+                    evidence?.Record(refusal.AwaitConfirmation());
+                    throw new RejectedInput(() => evidence?.Record(refusal));
+                }
                 receipt = Enqueued(receipt, id);
                 pending.Add(id, receipt);
                 evidence?.Record(receipt);
@@ -207,6 +222,9 @@ public sealed partial class GuaGameTime
                 {
                     var reply = time.Completed(sent!, result);
                     pending.Remove(requestId);
+                    // The result is consumed exactly once, even when the owner
+                    // cannot adopt it before the original execution deadline.
+                    evidence?.Record(reply.AwaitConfirmation());
                     if (!cleaning) terminal = reply;
                 }
                 return new(result.GetProperty("succeeded").GetBoolean(), result.GetProperty("errorCode").GetInt32());

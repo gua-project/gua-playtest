@@ -26,6 +26,8 @@ Real-time preserves existing host behavior, including a pause set by the game. I
 
 All controlled game inputs, including momentary presses, use the connection holding the time lease. Player actions must still match their public definitions. Run `dispatches` and Trace track the Set and Release as individual attempts. Safety cleanup consumes no Action. Late, malformed or unconfirmed receipts cannot authorize an advance.
 
+An explicit host refusal after dispatch consumes one Action. Record it without inventing a request ID. If no ID was issued, Timed Segment cannot confirm neutrality. Check input release and time restoration separately at Run cleanup. If time control fails after input completion, the original host reply remains visible alongside the interrupted or timed-out operation.
+
 ## Reading a Run
 
 Version 1 in `completion.json` and `details.timeControl` records requested/applied mode and scope, stepTicks, tickUs or scale. Use `gua-playtest report --allow-root <root> --run <directory> --json --time-summary` for an offline, shareable summary with no ID, endpoint, action payload or scenario text. A legacy Run without evidence is still readable through normal report. The summary returns `TimeEvidenceUnavailable` for absent or invalid data.

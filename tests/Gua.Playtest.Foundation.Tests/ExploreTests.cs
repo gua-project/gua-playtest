@@ -1138,6 +1138,56 @@ public sealed class ExploreTests
         Assert.Equal(expected ? 2 : 1, s.Run.Budget.Snapshot.Actions);
     }
 
+    [Theory]
+    [InlineData(399, true)]
+    [InlineData(400, false)]
+    public async Task TimedSendRejectionRequiresOwnerAdoption(int receiptAt, bool expected)
+    {
+        var time = new GameTime();
+        var s = new Setup(time: time);
+        var confirmed = false;
+        var result = await StepInput.ExecuteAsync(s.Run, s.Clock, s.Feed, TimeSpan.FromMilliseconds(600),
+            async (_, calls, token) =>
+            {
+                await calls.SendTimedAsync(0, begin =>
+                {
+                    begin(() => { });
+                    s.Clock.At(receiptAt);
+                    return new ReplaySend<bool>(false, false) { ConfirmRejection = () => confirmed = true };
+                }, token);
+                return new(confirmed ? ReplayReceiptStatus.Failed : ReplayReceiptStatus.Unconfirmed, 0, true);
+            }, default).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(result);
+        Assert.Equal(expected, confirmed);
+        Assert.Equal(1, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(0, time.Ticks);
+        Assert.Equal(expected ? RunReason.ActionFailed : RunReason.ActionUnconfirmed, s.Run.Primary!.Cause.Reason);
+    }
+
+    [Fact]
+    public async Task ExploreAdoptsTimedRejectionWithoutReplanningOrCountingTheSuffix()
+    {
+        var s = new Setup();
+        s.Authority.Timing = new GuaTimedExplore(new ReplayTests.SimulationHost(),
+            new(1000, 0, 1000, GuaSegmentClock.Simulation, false, false));
+        var planner = new Planner(_ => Scheduled());
+        var confirmed = false;
+        async ValueTask<ReplayReceipt> Playback(JsonObject decision, IReplayCalls calls, CancellationToken token)
+        {
+            await calls.SendTimedAsync(0, begin =>
+            {
+                begin(() => { });
+                return new ReplaySend<bool>(false, false) { ConfirmRejection = () => confirmed = true };
+            }, token);
+            return new(confirmed ? ReplayReceiptStatus.Failed : ReplayReceiptStatus.Unconfirmed, 0, false);
+        }
+        Assert.False(await s.Execute(planner, new TimedExploreWork(Playback)).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(confirmed);
+        Assert.Single(planner.Inputs);
+        Assert.Equal(1, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(RunReason.ActionFailed, s.Run.Primary!.Cause.Reason);
+    }
+
     private sealed class GameTime : IGameTimeBoundary
     {
         public GameTimeSettings Settings { get; } = new(GameTimeSettings.Step, 10, RequiredScope: ["gameLogic"]);

@@ -48,6 +48,10 @@ public sealed partial class CheckpointReportTests : IDisposable
         foreach (var invalid in new[]
         {
             record with { GameElapsedUs = 1 },
+            record with { RequestedMode = GameTimeSettings.Real, AppliedMode = GameTimeSettings.Real,
+                StepTicks = null, AppliedScope = [], RequiredScope = [], InputRelease = "not-required", Restoration = "not-required" },
+            record with { AppliedMode = null, AppliedScope = [], TickUs = null, AdvancedTicks = null, GameElapsedUs = null,
+                MissingReason = "not-started", InputRelease = "not-required", Restoration = "not-required" },
             record with { AppliedMode = null, AppliedScope = [] },
             record with { AdvancedTicks = 9, GameElapsedUs = 180000 },
             record with { InputRelease = "not-required" },

@@ -38,7 +38,9 @@ public sealed class GameTimeTests
         public ValueTask<T> SendAsync<T>(int index, Func<Action, ReplaySend<T>> send, CancellationToken token)
         {
             Assert.Equal(Sent, index);
-            return ValueTask.FromResult(send(() => { token.ThrowIfCancellationRequested(); Sent++; }).Value);
+            var reply = send(() => { token.ThrowIfCancellationRequested(); Sent++; });
+            if (!RefusePoll) reply.ConfirmRejection?.Invoke();
+            return ValueTask.FromResult(reply.Value);
         }
     }
 
@@ -46,6 +48,7 @@ public sealed class GameTimeTests
     {
         internal readonly List<string> Commands = [];
         internal bool Supported = true, Disconnected, Held, FailHold, Closed;
+        internal string? Reject;
         internal string Profile = "debug", Source = "source";
         internal ulong Epoch = 7;
         internal int Position;
@@ -96,6 +99,9 @@ public sealed class GameTimeTests
                 Assert.Equal(0, request["expectedProfile"]!.GetValue<int>());
                 Assert.Equal(type == "guarded_press_physical_key" || operation == "guarded_press_physical_key" ? 0UL : 12UL, request["expectedRevision"]!.GetValue<ulong>());
             }
+            if (type == Reject)
+                return ValueTask.FromResult(GameTimeChannel.ParseReply(JsonSerializer.SerializeToElement(new
+                    { id = 5, ok = false, error = "Gua game input rejected: invalid_value" }), 5, type));
             switch (type)
             {
                 case "get_version":
@@ -271,6 +277,100 @@ public sealed class GameTimeTests
         }
     }
 
+    [Fact]
+    public void OnlyUnambiguousCorrelatedInputErrorsAreRejections()
+    {
+        const string command = "guarded_press_game_input_action";
+        var refusal = JsonSerializer.SerializeToElement(new { id = 3, ok = false, error = "private/value" });
+        var error = Assert.Throws<GameInputRejectedException>(() => GameTimeChannel.ParseReply(refusal, 3, command));
+        Assert.Equal("unknown", error.Code);
+        Assert.DoesNotContain("private", error.ToString());
+        Assert.Throws<InvalidDataException>(() => GameTimeChannel.ParseReply(refusal, 2, command));
+        Assert.Throws<InvalidDataException>(() => GameTimeChannel.ParseReply(refusal, 3, "guarded_poll_game_input"));
+        Assert.Throws<InvalidDataException>(() => GameTimeChannel.ParseReply(refusal, 3, "game_time_step"));
+        foreach (object malformed in new object[] {
+            new { id = 3, ok = false, error = "invalid_value", result = new { requestId = 8 } },
+            new { id = 3, ok = false, error = "" }, new { id = 3, ok = true, error = "failure" },
+            new { id = 3, ok = false }, new { id = 3, ok = false, error = 0 } })
+            Assert.Throws<InvalidDataException>(() => GameTimeChannel.ParseReply(JsonSerializer.SerializeToElement(malformed), 3, command));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PressKeepsHostEvidenceWhenRejectedOrVerificationFails(bool reject)
+    {
+        var wire = new Wire { Reject = reject ? "guarded_press_physical_key" : null };
+        using var control = Open(wire);
+        await control.PrepareAsync("source", 7, Budget, default);
+        var receipt = new GuardedInputReceipt("run", "single", "press_physical_key", "KeyZZ", GameInputVerb.PhysicalKey,
+            new(7, GuaObservationProfile.Debug, 0, "source"), GuaRemoteDispatchState.Rejected,
+            ActionAttemptStatus.Rejected, ConfirmedActionStage.NotSent, "input-unavailable");
+        var sent = 0;
+        var result = control.Press(receipt, null, 10, _ => sent++, default);
+        Assert.Equal(1, sent);
+        if (reject)
+        {
+            Assert.Equal(GuaRemoteDispatchState.Rejected, result.State);
+            Assert.Equal(ActionAttemptStatus.Rejected, result.Status);
+            Assert.Equal(ConfirmedActionStage.DispatchAttempted, result.Stage);
+            Assert.Equal("invalid_value", result.DispatchError);
+            Assert.Null(result.RequestId);
+            Assert.DoesNotContain("guarded_poll_game_input", wire.Commands);
+            Assert.True(await control.ReleaseAsync(default));
+        }
+        else
+        {
+            var observed = new List<GuardedInputReceipt>();
+            wire.ChangeReply = (type, _) => { if (type == "guarded_poll_game_input") wire.State["owned"] = false; };
+            Assert.Throws<InvalidDataException>(() => control.PollPress(result, default, observed.Add));
+            var terminal = Assert.Single(observed);
+            Assert.Equal(result.RequestId, terminal.RequestId);
+            Assert.True(terminal.Succeeded);
+            Assert.Equal(ConfirmedActionStage.HostCompleted, terminal.Stage);
+            Assert.Equal(ActionAttemptStatus.Pending, terminal.Status);
+            Assert.Single(wire.Commands, c => c == "guarded_poll_game_input");
+        }
+        Assert.DoesNotContain("game_time_step", wire.Commands);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task TimedRejectionDoesNotFabricateARequestOrAdvance(bool release, bool late)
+    {
+        var command = release ? "guarded_release_game_input_action" : "guarded_set_game_input_action";
+        var wire = new Wire { Reject = command };
+        using var control = Open(wire);
+        await control.PrepareAsync("source", 7, Budget, default);
+        var results = new List<GuardedInputReceipt>();
+        var host = new GuaGameTime.StepHost(control, ["right"], 10, evidence: new("run", () => new(), results.Add));
+        await host.CheckButtonAsync("right", default);
+        var calls = new Calls { RefusePoll = late };
+        var result = await host.PlayHoldAsync("right", 2800, 800, calls, default);
+        var refusal = results.Last();
+        Assert.Equal("invalid_value", refusal.DispatchError);
+        Assert.Equal(GuaRemoteDispatchState.Rejected, refusal.State);
+        Assert.Equal(ConfirmedActionStage.DispatchAttempted, refusal.Stage);
+        Assert.Equal(late ? ActionAttemptStatus.Pending : ActionAttemptStatus.Rejected, refusal.Status);
+        Assert.Null(refusal.RequestId);
+        Assert.Equal(release ? 2 : 1, calls.Sent);
+        Assert.Single(wire.Commands, c => c == command);
+        Assert.Equal(release ? 1 : 0, wire.Commands.Count(c => c == "game_time_step"));
+        Assert.Equal(release ? 1 : 0, wire.Commands.Count(c => c == "guarded_poll_game_input"));
+        Assert.Equal(late ? ReplayReceiptStatus.Unconfirmed : ReplayReceiptStatus.Failed, result.Status);
+        Assert.Equal(release ? 1 : 0, result.CompletedSteps);
+        // The SDK cannot settle a dispatched input with no request ID.
+        // Keep its conservative neutral result separate from the lease recovery.
+        Assert.False(result.NeutralConfirmed);
+        Assert.True(host.LastResult!.CleanupSucceeded);
+        Assert.Null(host.LastResult.Inputs[release ? 1 : 0].RequestId);
+        Assert.False(wire.Held);
+        Assert.True(await control.ReleaseAsync(default));
+        Assert.Equal("confirmed", control.Report(1).Restoration);
+    }
+
     [Theory]
     [InlineData("success", 2, 2)]
     [InlineData("rejected", 1, 1)]
@@ -297,8 +397,9 @@ public sealed class GameTimeTests
         Assert.Equal(count, calls.Sent);
         Assert.Equal(count, attempts.Select(a => a.ActionExecutionId).Distinct().Count());
         Assert.Equal(count, results.Count(a => a.State == GuaRemoteDispatchState.Enqueued));
-        Assert.Equal(completed, results.Count(a => a.State == GuaRemoteDispatchState.Completed));
-        Assert.Equal(count + completed, results.Count);
+        Assert.Equal(count, results.Count(a => a.Stage == ConfirmedActionStage.HostCompleted && a.Status == ActionAttemptStatus.Pending));
+        Assert.Equal(completed, results.Count(a => a.State == GuaRemoteDispatchState.Completed && a.Status != ActionAttemptStatus.Pending));
+        Assert.Equal(2 * count + completed, results.Count);
         Assert.Equal(GameInputVerb.Hold, attempts.First().Operation);
         if (count == 2) Assert.Equal(GameInputVerb.Release, attempts.Last().Operation);
         foreach (var attempt in attempts)
@@ -309,7 +410,8 @@ public sealed class GameTimeTests
             Assert.Equal(ConfirmedActionStage.Enqueued, pair.First().Stage);
             Assert.NotNull(pair.First().RequestId);
             Assert.Equal(pair.First().RequestId, pair.Last().RequestId);
-            Assert.Equal(completed != 0, pair.Last().Succeeded.HasValue);
+            Assert.True(pair.Last().Succeeded.HasValue);
+            Assert.Equal(completed == 0, pair.Last().Status == ActionAttemptStatus.Pending);
         }
         Assert.Equal(outcome == "success", result.Status == ReplayReceiptStatus.Succeeded);
     }

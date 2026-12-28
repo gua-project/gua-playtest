@@ -34,6 +34,12 @@ public sealed partial class GuaGameTime
         Status = ActionAttemptStatus.Pending, Reason = "enqueued"
     };
 
+    private static GuardedInputReceipt Rejected(GuardedInputReceipt attempt, GameInputRejectedException failure) => attempt with
+    {
+        State = GuaRemoteDispatchState.Rejected, Stage = ConfirmedActionStage.DispatchAttempted,
+        Status = ActionAttemptStatus.Rejected, Reason = "host-rejected", DispatchError = failure.Code
+    };
+
     private GuardedInputReceipt Completed(GuardedInputReceipt attempt, JsonElement result)
     {
         if (Id(result) != attempt.RequestId || result.GetProperty("sessionEpoch").GetUInt64() != attempt.Guard.SessionEpoch)
@@ -78,13 +84,18 @@ public sealed partial class GuaGameTime
             else { request["actionId"] = attempt.Target; request["confirmed"] = false; }
             var receipt = attempt with { Guard = InputGuard(revision) };
             VerifyLockedAsync(token).AsTask().GetAwaiter().GetResult();
-            var reply = channel.ExchangeAsync(request, token, () => before(receipt)).AsTask().GetAwaiter().GetResult();
-            return Enqueued(receipt, Id(reply));
+            try
+            {
+                var reply = channel.ExchangeAsync(request, token, () => before(receipt)).AsTask().GetAwaiter().GetResult();
+                return Enqueued(receipt, Id(reply));
+            }
+            catch (GameInputRejectedException rejection) { return Rejected(receipt, rejection); }
         }
         finally { gate.Release(); }
     }
 
-    internal GuardedInputReceipt PollPress(GuardedInputReceipt attempt, CancellationToken token)
+    internal GuardedInputReceipt PollPress(GuardedInputReceipt attempt, CancellationToken token,
+        Action<GuardedInputReceipt>? observed = null)
     {
         gate.Wait(token);
         try
@@ -95,6 +106,7 @@ public sealed partial class GuaGameTime
             if (reply.GetProperty("sessionEpoch").GetUInt64() != attempt.Guard.SessionEpoch) throw Refuse("owner");
             if (!reply.GetProperty("completed").GetBoolean()) return attempt;
             var receipt = Completed(attempt, reply);
+            observed?.Invoke(receipt.AwaitConfirmation());
             VerifyLockedAsync(token).AsTask().GetAwaiter().GetResult();
             return receipt;
         }

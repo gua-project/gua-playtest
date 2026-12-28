@@ -79,7 +79,11 @@ internal static class GuardedActionDriver
                     var receipt = await Task.Run(poll, token).ConfigureAwait(false);
                     if (run.Stepping && receipt is { State: GuaRemoteDispatchState.Completed, Succeeded: true } &&
                         !operation.DispatchClosedByGoal)
+                    {
+                        // Preserve the one-shot host reply even if stepping or owner verification fails.
+                        record(receipt.AwaitConfirmation());
                         await run.GameTime!.StepAsync(token, operation.VerifyStepBoundary).ConfigureAwait(false);
+                    }
                     if (receipt.State != GuaRemoteDispatchState.Enqueued) return receipt;
                     await clock.DelayAsync(TimeSpan.FromMilliseconds(25), token);
                 }

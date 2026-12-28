@@ -214,7 +214,7 @@ internal sealed partial class PlayerUiExplore
                 await clock.DelayAsync(TimeSpan.FromMilliseconds(25), token).ConfigureAwait(false);
                 receipt = await calls.PollGuardedAsync(() =>
                 {
-                    verify(); PollsStarted++; var value = pressing!.Poll(id); PollsCompleted++;
+                    verify(); PollsStarted++; var value = pressing!.Poll(id, recordInput); PollsCompleted++;
                     if (value.State != GuaRemoteDispatchState.Enqueued) Receive(value);
                     return value;
                 }, token).ConfigureAwait(false);

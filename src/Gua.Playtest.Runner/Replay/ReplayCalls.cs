@@ -76,7 +76,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
     private ValueTask<T> SendCore<T>(int index, Func<Action<Action?>, ReplaySend<T>> callback, CancellationToken token, Task? published = null)
     {
         Exception? stopped = null;
-        bool began = false;
+        bool began = false, timed = false;
         ReplaySend<T> Submit()
         {
             if (operation.DispatchClosedByGoal) throw new ReplayDispatchClosedException();
@@ -104,7 +104,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
                     try { verify(); }
                     catch (Exception exception) { stopped = exception; throw; }
                 }, replay: true);
-                began = true; next++; dispatched();
+                began = true; timed = verify is not null; next++; dispatched();
             }
         }
         T Account(ReplaySend<T> receipt)
@@ -118,7 +118,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
             }
             if (receipt.ConfirmRejection is { } confirm)
             {
-                if (!began || receipt.Enqueued || published is null)
+                if (!began || receipt.Enqueued || published is null && !timed)
                     throw Failure(RunReason.InvalidContract, RunOrigin.Contract);
                 // The request reached the host but did not enqueue. It consumes
                 // the attempt and cannot advance ConfirmedCount or plan progress.

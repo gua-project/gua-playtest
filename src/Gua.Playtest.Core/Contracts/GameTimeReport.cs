@@ -31,10 +31,11 @@ public sealed record GameTimeReport(
                 item.RealElapsedUs.HasValue != (item.RealMissingReason is null) ||
                 item.RealMissingReason is not (null or "no-running-interval" or "clock-unavailable") ||
                 item.RequiredScope is null || item.AppliedScope is null ||
+                item.TickUs.HasValue != (item.AppliedScope.Length != 0) ||
                 !new GameTimeSettings(item.RequestedMode, item.StepTicks, item.Scale,
                     item.RequiredScope.Length == 0 ? null : item.RequiredScope).Valid ||
                 item.AppliedMode is null && (item.RequestedMode == GameTimeSettings.Real || item.AppliedScope.Length != 0 ||
-                    item.TickUs.HasValue || item.GameElapsedUs.HasValue || item.MissingReason is not ("not-started" or "unconfirmed")) ||
+                    item.RealElapsedUs.HasValue || item.GameElapsedUs.HasValue || item.MissingReason is not ("not-started" or "unconfirmed")) ||
                 item.AppliedMode is not null && item.AppliedMode != item.RequestedMode ||
                 item.AppliedScope.Length > 0 && !GameTimeSettings.ScopeValid(item.AppliedScope) ||
                 item.AppliedMode is GameTimeSettings.Step or GameTimeSettings.Slow &&

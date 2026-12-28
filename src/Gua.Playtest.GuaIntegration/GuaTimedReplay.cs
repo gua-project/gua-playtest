@@ -107,7 +107,8 @@ public sealed class GuaTimedReplay : IReplayPlayback
                 result.NeutralConfirmed && result.CleanupSucceeded &&
                 result.Inputs.Where(i => i.SentMilliseconds is not null).All(i => i.Succeeded == true && i.ResultReceivedMilliseconds is not null) &&
                 PrefixApplicationValid(result.Inputs, policy);
-            var status = result.Outcome == GuaSegmentOutcome.Succeeded || goalPrefixSucceeded ? ReplayReceiptStatus.Succeeded
+            var status = queued.RejectionConfirmed ? ReplayReceiptStatus.Failed
+                : result.Outcome == GuaSegmentOutcome.Succeeded || goalPrefixSucceeded ? ReplayReceiptStatus.Succeeded
                 : result.Inputs.Any(i => i.SentMilliseconds is not null && i.ResultReceivedMilliseconds is null)
                     ? ReplayReceiptStatus.Unconfirmed : ReplayReceiptStatus.Failed;
             return new ReplayReceipt(status, count, result.NeutralConfirmed && result.CleanupSucceeded, queued.OriginalException)
@@ -168,6 +169,7 @@ public sealed class GuaTimedReplay : IReplayPlayback
         private bool dispatchingOnOwner;
         public Exception? OriginalException { get; private set; }
         public bool GoalStopped { get; private set; }
+        public bool RejectionConfirmed { get; private set; }
         // A stopped simulation may never reach the next scheduled offset.
         // Let Gua finish the sent prefix, then use its own independent cleanup.
         public void StopUnsent()
@@ -194,6 +196,7 @@ public sealed class GuaTimedReplay : IReplayPlayback
         public ulong Send(GuaTimedInput input, JsonElement? secret, Action verifySendBoundary)
         {
             ulong request;
+            GuaGameTime.StepHost.RejectedInput? refusal = null;
             try { request = calls.SendTimedAsync(next, beforeSend =>
             {
                 dispatchingOnOwner = true;
@@ -213,9 +216,19 @@ public sealed class GuaTimedReplay : IReplayPlayback
                     }
                     return new ReplaySend<ulong>(id, id != 0);
                 }
+                catch (GuaGameTime.StepHost.RejectedInput error) when (host is GuaGameTime.StepHost)
+                {
+                    refusal = error;
+                    return new ReplaySend<ulong>(0, false)
+                    {
+                        ConfirmRejection = () => { RejectionConfirmed = true; error.Confirm(); }
+                    };
+                }
                 finally { dispatchingOnOwner = false; }
             }, token).AsTask().GetAwaiter().GetResult(); }
             catch (ReplayDispatchClosedException) { GoalStopped = true; throw; }
+            // Let the SDK run its normal safety cleanup. A refusal has no pollable ID.
+            if (refusal is not null) throw refusal;
             return request;
         }
         public GuaTimedCompletion? Poll(ulong requestId)
