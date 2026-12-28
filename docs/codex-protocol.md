@@ -183,12 +183,14 @@ Do not embed the key in a Plan, arguments, artifact or child environment.
 Opening stages a private, hash-checked copy and completes the bounded initialize
 and ephemeral thread checks before returning. Use the adapter as the host's
 `IPreparationPlannerCheck`. It checks local readiness and credential presence
-without a model request. Only a decision can contact the model. The first turn
+without a model request. Only a decision can contact the model. Even on direct
+calls the provider checks a detached snapshot before opening a turn. It requires
+a Player capture, matching session epochs and unique action IDs, and rejects
+private actions. The host still owns projection and redaction. The first turn
 includes the setup messages in its message budget. A budget with fewer than
 two remaining messages cannot cover both the turn-start response and completion,
 so preparation fails before any turn is sent. Actual turns may need more messages.
-Cancellation
-interrupts an identified turn with a bounded `turn/interrupt` attempt. The owner
+Cancellation interrupts an identified turn with a bounded `turn/interrupt` attempt. The owner
 then terminates its process, revokes the model request and removes the private
 socket and copy. An interruption failure cannot replace the caller cancellation.
 Keep any explicit disposal error separate from the primary Run result.

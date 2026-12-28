@@ -115,6 +115,23 @@ public sealed class CodexAppServer : ICodexDecisionBackend, IAsyncDisposable
         }
     }
 
+    // Public callers can invoke the provider without PlannerGate. A well-formed
+    // Debug capture or private definition is not permission to publish it.
+    internal static PlannerInputDocument? PublicSnapshot(PlannerInputDocument input)
+    {
+        var checkedInput = PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(input)), "plannerInput");
+        if (checkedInput.Document is not PlannerInputDocument snapshot) return null;
+        var observation = snapshot.Observation;
+        var definitions = snapshot.ActionDefinitions;
+        var actions = definitions["actions"]!.AsArray();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (observation["profile"]!.GetValue<string>() != "Player" ||
+            observation["sources"]!.AsArray().Any(source => !JsonNode.DeepEquals(source!["sessionEpoch"], definitions["sessionEpoch"])) ||
+            actions.Any(action => action!["agentExposure"]?.GetValue<string>() == "private" || !ids.Add(action["id"]!.GetValue<string>())))
+            return null;
+        return snapshot;
+    }
+
     public async ValueTask<CodexReply> DecideAsync(PlannerInputDocument input, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -124,8 +141,8 @@ public sealed class CodexAppServer : ICodexDecisionBackend, IAsyncDisposable
         {
             if (closing.IsCancellationRequested || close.IsValueCreated) return new(CodexReplyStatus.ConnectionFailure);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, closing.Token);
-            var projection = PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(input)), "plannerInput");
-            if (projection.Document is not PlannerInputDocument snapshot) return new(CodexReplyStatus.OutputInvalid);
+            var snapshot = PublicSnapshot(input);
+            if (snapshot is null) return new(CodexReplyStatus.OutputInvalid);
             var reply = await backend.DecideAsync(snapshot, linked.Token).ConfigureAwait(false);
             linked.Token.ThrowIfCancellationRequested();
             if (bridge.Limited) reply = new(CodexReplyStatus.UsageLimit, Usage: reply.Usage);

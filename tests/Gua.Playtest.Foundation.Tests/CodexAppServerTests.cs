@@ -40,6 +40,39 @@ public sealed class CodexAppServerTests
         }
     }
 
+    [Theory]
+    [InlineData("Debug")]
+    [InlineData("Testing")]
+    [InlineData("private")]
+    [InlineData("epoch")]
+    [InlineData("duplicate")]
+    public void SchemaValidityAloneNeverAuthorizesPublishingAnObservation(string invalid)
+    {
+        var input = NonPublicInput(invalid);
+        Assert.True(PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(input)), "plannerInput").IsValid);
+        Assert.Null(CodexAppServer.PublicSnapshot(input));
+        var player = PlannerGateTests.ProjectLabels();
+        var snapshot = Assert.IsType<PlannerInputDocument>(CodexAppServer.PublicSnapshot(player));
+        player.Observation["profile"] = "Debug";
+        Assert.Equal("Player", snapshot.Observation["profile"]!.GetValue<string>());
+    }
+
+    internal static PlannerInputDocument NonPublicInput(string invalid)
+    {
+        var input = PlannerGateTests.ProjectLabels() with { DecisionRequestId = "direct-" + invalid };
+        var action = JsonNode.Parse("""
+            {"id":"jump","description":"Jump","valueType":"button","active":true,
+             "holdable":false,"bindings":[],"risk":"safe","requiresConfirmation":false}
+            """)!.AsObject();
+        var actions = input.ActionDefinitions["actions"]!.AsArray();
+        actions.Add(action);
+        if (invalid == "private") action["agentExposure"] = "private";
+        else if (invalid == "duplicate") actions.Add(action.DeepClone());
+        else if (invalid == "epoch") input.ActionDefinitions["sessionEpoch"] = 2;
+        else input.Observation["profile"] = invalid;
+        return input;
+    }
+
     [Fact]
     public void HostDoesNotPropagatePrivateActivityBaggageOrAmbientCredentials()
     {

@@ -97,6 +97,28 @@ public sealed class LinuxCodexTests
     }
 
     [LinuxCodexFact]
+    public async Task DirectAndAdapterCallsRejectNonPlayerAndPrivateInputBeforeInference()
+    {
+        var model = new Responses();
+        await using var server = await Open(model);
+        var adapter = new CodexPlannerAdapter(server);
+        foreach (var invalid in new[] { "Debug", "Testing", "private", "epoch", "duplicate" })
+        {
+            var direct = CodexAppServerTests.NonPublicInput(invalid);
+            var adapted = direct with { DecisionRequestId = "adapter-" + invalid };
+            Assert.True(PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(direct)), "plannerInput").IsValid);
+            Assert.True(PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(adapted)), "plannerInput").IsValid);
+            var reply = await server.DecideAsync(direct, default);
+            var mapped = await adapter.DecideAsync(adapted, default);
+            Assert.Empty(model.Requests);
+            Assert.Equal(CodexReplyStatus.OutputInvalid, reply.Status);
+            Assert.Equal(PlannerReplyStatus.OutputInvalid, mapped.Status);
+        }
+        Assert.Equal(CodexReplyStatus.Completed, (await server.DecideAsync(Input("public"), default)).Status);
+        Assert.Single(model.Requests);
+    }
+
+    [LinuxCodexFact]
     public async Task CancellationStopsTheModelAndPermanentlyClosesTheSession()
     {
         var model = new Responses { Block = true };
