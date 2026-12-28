@@ -177,11 +177,14 @@ await using var server = await CodexAppServer.OpenAsync(runId, absoluteCodexBina
 var planner = new CodexPlannerAdapter(server);
 ```
 
-The host resolves only `GUA_PLAYTEST_CODEX_API_KEY` from its own environment.
+The host resolves only `CODEX_API_KEY` from its own environment.
 Actual inference transmits redacted data to OpenAI and can incur charges.
 Do not embed the key in a Plan, arguments, artifact or child environment.
-Opening stages a private, hash-checked copy. The first decision verifies
-initialize and thread settings before transmitting public text. Cancellation
+Opening stages a private, hash-checked copy and completes the bounded initialize
+and ephemeral thread checks before returning. Use the adapter as the host's
+`IPreparationPlannerCheck`. It checks local readiness and credential presence
+without a model request. Only a decision can contact the model. The first turn
+includes the setup messages in its message budget. Cancellation
 interrupts an identified turn with a bounded `turn/interrupt` attempt. The owner
 then terminates its process, revokes the model request and removes the private
 socket and copy. An interruption failure cannot replace the caller cancellation.
@@ -209,7 +212,7 @@ platform fails at open or first decision. No unrestricted retry is available.
   endpoint using the [pinned custom provider](https://github.com/openai/codex/blob/rust-v0.150.1/codex-rs/model-provider-info/src/lib.rs).
   Only this turn's public projection goes to the model. History, model overrides,
   headers, tool definitions, previous response IDs and instructions from the
-  client are discarded. The host uses fixed instructions, no tools, no proxy
+  client are discarded. Ambient tracing headers are disabled. The host uses fixed instructions, no tools, no proxy
   or redirects, store disabled and at most 2,048 output tokens. The relay and
   response stream have separate 4 MiB bounds. HTTP 429 returns UsageLimit.
   Server errors and raw diagnostics stay out of results.

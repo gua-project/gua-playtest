@@ -278,6 +278,44 @@ public sealed class CodexProtocolTests
         var second = await backend.DecideAsync(Input("request-2"), default);
         Assert.Equal(CodexReplyStatus.Completed, second.Status); Assert.Null(second.Usage);
     }
+    [Theory]
+    [InlineData(3, CodexReplyStatus.OutputInvalid)]
+    [InlineData(4, CodexReplyStatus.Completed)]
+    public async Task PreparationReusesVerifiedThreadAndCountsSetupAgainstFirstTurn(int maximum, CodexReplyStatus status)
+    {
+        var transport = Started();
+        transport.Add(Completed(Decision()));
+        var backend = Backend(transport, limits: new(10000, maximum, TimeSpan.FromSeconds(5)));
+        await backend.PrepareAsync(default);
+        Assert.DoesNotContain(transport.Writes, x => x.Contains("turn/start") || x.Contains("public objective"));
+        Assert.Equal(status, (await backend.DecideAsync(Input(), default)).Status);
+        Assert.Single(transport.Writes, x => x.Contains("thread/start"));
+        Assert.Single(transport.Writes, x => x.Contains("turn/start"));
+        Assert.False(await new CodexPlannerAdapter(backend).CheckAsync(default));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StdioPreservesPassiveRawMessagesBeforeAndAfterTheTurnStartReply(bool before)
+    {
+        var frames = Started().Frames.Select(frame => Encoding.UTF8.GetString(frame!)).ToList();
+        frames.Insert(2, """{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}""");
+        var raw = JsonNode.Parse(PassiveTelemetry("rawResponseItem/completed"))!;
+        raw["params"]!["threadId"] = "thread-1";
+        raw["params"]!["turnId"] = "turn-1";
+        frames.Insert(before ? 3 : 4, raw.ToJsonString());
+        frames.Add(Completed(Decision()));
+        using var output = new MemoryStream(Encoding.UTF8.GetBytes(string.Join('\n', frames) + "\n"));
+        var stdio = new CodexStdioTransport(Stream.Null, output, (_, _) => { }, () => { });
+        var backend = new CodexProtocolBackend("run-1", stdio, CodexAppServer.DecisionSchema(),
+            new(10000, 100, TimeSpan.FromSeconds(5)), s => s);
+        var result = await backend.DecideAsync(Input(), default);
+        Assert.Equal(CodexReplyStatus.Completed, result.Status);
+        Assert.Equal(Decision(), Encoding.UTF8.GetString(result.CompletedJson!));
+        Assert.Null(result.Usage);
+    }
+
     private static string PassiveTelemetry(string method) => new JsonObject
     {
         ["method"] = method, ["params"] = method switch

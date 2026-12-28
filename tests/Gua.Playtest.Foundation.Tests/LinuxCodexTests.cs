@@ -36,15 +36,44 @@ public sealed class LinuxCodexTests
             s => s.Replace("PRIVATE_MARKER", "redacted", StringComparison.Ordinal), () => "synthetic-key", responses, default);
 
     [LinuxCodexFact]
+    public async Task InsufficientHandshakeBudgetFailsAtOpenWithoutAProposalOrModelRequest()
+    {
+        var model = new Responses();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var server = await CodexAppServer.StartAsync("run-1", Binary, "gpt-5.4-mini",
+                Limits with { MaximumMessages = 1 }, s => s, () => "synthetic-key", model, default);
+        });
+        Assert.Equal("CodexIsolationUnavailable", error.Message);
+        Assert.Empty(model.Requests);
+    }
+
+    [LinuxCodexFact]
+    public async Task MissingCredentialFailingReadinessNeverRequestsInference()
+    {
+        var model = new Responses();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var server = await CodexAppServer.StartAsync("run-1", Binary, "gpt-5.4-mini",
+                Limits, s => s, () => null, model, default);
+        });
+        Assert.Equal("CodexCredentialUnavailable", error.Message);
+        Assert.Empty(model.Requests);
+    }
+
+    [LinuxCodexFact]
     public async Task StdioTwoDecisionsUseOnePublicRequestEachAndAdapterNeverDispatches()
     {
         var model = new Responses();
         await using var server = await Open(model);
+        var adapter = new CodexPlannerAdapter(server);
+        Assert.True(await adapter.CheckAsync(default));
+        Assert.Empty(model.Requests);
         var first = await server.DecideAsync(Input("request-a"), default);
         Assert.Equal(CodexReplyStatus.Completed, first.Status);
         Assert.True(CodexAppServer.IsSupported(first.CompletedJson!));
         Assert.Equal(new CodexUsage(100, 20, 120), first.Usage);
-        var second = await new CodexPlannerAdapter(server).DecideAsync(Input("request-b"), default);
+        var second = await adapter.DecideAsync(Input("request-b"), default);
         Assert.Equal(PlannerReplyStatus.Completed, second.Status);
         Assert.Equal(2, model.Requests.Count);
         foreach (var (json, id) in model.Requests.Zip(new[] { "request-a", "request-b" }))
@@ -80,6 +109,7 @@ public sealed class LinuxCodexTests
         var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(TimeSpan.FromSeconds(6)));
         Assert.Equal(cancel.Token, error.CancellationToken);
         await model.Canceled.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(await new CodexPlannerAdapter(server).CheckAsync(default));
         Assert.Equal(CodexReplyStatus.ConnectionFailure, (await server.DecideAsync(Input("late"), default)).Status);
         Assert.Single(model.Requests);
     }
@@ -270,7 +300,10 @@ public sealed class LinuxCodexTests
             var input = JsonNode.Parse(JsonNode.Parse(body)!["input"]!.GetValue<string>())!;
             var decision = ContractJson.Serialize(new PlannerDecisionDocument("run-1",
                 input["decisionRequestId"]!.GetValue<string>(), input["basedOnObservationId"]!.GetValue<string>(),
-                new JsonObject { ["kind"] = "finish", ["report"] = Invalid ? "PRIVATE_MARKER" : "goalClaimed" }));
+                Invalid ? JsonNode.Parse("""{"kind":"execute","mode":"single","action":{"kind":"ui","operation":"click","selector":{"id":{"value":"PRIVATE_MARKER"}}}}""")!.AsObject()
+                    : new JsonObject { ["kind"] = "finish", ["report"] = "goalClaimed" }));
+            // The decision must pass the normal schema to isolate the redaction check.
+            Assert.True(CodexAppServer.IsSupported(Encoding.UTF8.GetBytes(decision)));
             var id = "resp_" + Requests.Count;
             var message = "msg_" + Requests.Count;
             var item = new { type = "message", role = "assistant", id = message, phase = "final_answer",

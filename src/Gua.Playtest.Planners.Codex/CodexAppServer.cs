@@ -9,7 +9,7 @@ namespace Gua.Playtest.Planners.Codex;
 /// <summary>Run-scoped, opt-in Linux provider. Only the trusted host can authorize model use.</summary>
 public sealed class CodexAppServer : ICodexDecisionBackend, IAsyncDisposable
 {
-    public const string CredentialVariable = "GUA_PLAYTEST_CODEX_API_KEY";
+    public const string CredentialVariable = "CODEX_API_KEY";
     public const string Version = "0.150.1";
     private readonly CodexProtocolBackend backend;
     private readonly DirectoryInfo directory;
@@ -28,9 +28,16 @@ public sealed class CodexAppServer : ICodexDecisionBackend, IAsyncDisposable
         this.bridge = bridge;
         close = new(StopAsync);
         discard = server.StandardError.BaseStream.CopyToAsync(Stream.Null, closing.Token);
-        var transport = new CodexStdioTransport(server.StandardInput.BaseStream, server.StandardOutput.BaseStream, bridge);
+        var transport = new CodexStdioTransport(server.StandardInput.BaseStream, server.StandardOutput.BaseStream,
+            bridge.Arm, bridge.Revoke);
         backend = new(run, transport, DecisionSchema(), limits, redact);
     }
+
+    internal static SocketsHttpHandler CreateHandler() => new()
+    {
+        AllowAutoRedirect = false, UseCookies = false, UseProxy = false,
+        ActivityHeadersPropagator = null
+    };
 
     public static Task<CodexAppServer> OpenAsync(string runId, string executable, string model,
         CodexProtocolLimits limits, Func<string, string> redact, bool allowExternalApi, bool acceptCharges,
@@ -39,7 +46,6 @@ public sealed class CodexAppServer : ICodexDecisionBackend, IAsyncDisposable
         token.ThrowIfCancellationRequested();
         if (!allowExternalApi || !acceptCharges) throw new InvalidOperationException("CodexConsentRequired");
         static string? Resolve() => Environment.GetEnvironmentVariable(CredentialVariable);
-        if (string.IsNullOrWhiteSpace(Resolve())) throw new InvalidOperationException("CodexCredentialUnavailable");
         return StartAsync(runId, executable, model, limits, redact, Resolve, null, token);
     }
 
@@ -57,18 +63,31 @@ public sealed class CodexAppServer : ICodexDecisionBackend, IAsyncDisposable
         var path = Path.Combine(directory.FullName, "model.sock");
         Process? process = null;
         CodexModelBridge? bridge = null;
+        CodexAppServer? owner = null;
+        bool missingCredential = false;
         try
         {
             await LinuxCodexSandbox.StageAsync(executable, copy, token).ConfigureAwait(false);
-            handler ??= new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = false };
+            handler ??= CreateHandler();
             bridge = new(path, model, resolve, handler);
             token.ThrowIfCancellationRequested();
             process = Process.Start(LinuxCodexSandbox.Launch(copy, path, model))
                 ?? throw new InvalidOperationException();
-            return new CodexAppServer(runId, directory, process, bridge, limits, redact);
+            owner = new CodexAppServer(runId, directory, process, bridge, limits, redact);
+            await owner.backend.PrepareAsync(token).ConfigureAwait(false);
+            missingCredential = !bridge.HasCredential;
+            if (missingCredential || process.HasExited || !bridge.IsListening) throw new InvalidOperationException();
+            token.ThrowIfCancellationRequested();
+            return owner;
         }
         catch
         {
+            if (owner is not null)
+            {
+                await owner.CloseAfterFailureAsync().ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                throw new InvalidOperationException(missingCredential ? "CodexCredentialUnavailable" : "CodexIsolationUnavailable");
+            }
             try
             {
                 try { if (process is not null) Terminate(process); }
@@ -83,6 +102,16 @@ public sealed class CodexAppServer : ICodexDecisionBackend, IAsyncDisposable
             try { Cleanup(directory); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             token.ThrowIfCancellationRequested();
             throw new InvalidOperationException("CodexIsolationUnavailable");
+        }
+    }
+
+    /// <summary>Local readiness only. No network request or billing probe.</summary>
+    public bool IsReady
+    {
+        get
+        {
+            try { return !closing.IsCancellationRequested && !server.HasExited && bridge.IsListening && bridge.HasCredential; }
+            catch (InvalidOperationException) { return false; }
         }
     }
 

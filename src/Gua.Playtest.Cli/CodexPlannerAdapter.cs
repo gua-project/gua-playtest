@@ -2,12 +2,19 @@ using Gua.Playtest.Core;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Planners.Codex;
 using Gua.Playtest.Runner.Planning;
+using Gua.Playtest.Runner.Preparation;
 
 namespace Gua.Playtest.Cli;
 
 /// <summary>Composition adapter only. No process launch, authentication, adoption or game authority.</summary>
-public sealed class CodexPlannerAdapter(ICodexDecisionBackend backend) : IPlanner<PlannerInputDocument, PlannerReply>
+public sealed class CodexPlannerAdapter(ICodexDecisionBackend backend) : IPlanner<PlannerInputDocument, PlannerReply>, IPreparationPlannerCheck
 {
+    public ValueTask<bool> CheckAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(backend is CodexAppServer { IsReady: true });
+    }
+
     public async ValueTask<PlannerReply> DecideAsync(PlannerInputDocument input, CancellationToken cancellationToken)
     {
         var reply = await backend.DecideAsync(input, cancellationToken).ConfigureAwait(false);

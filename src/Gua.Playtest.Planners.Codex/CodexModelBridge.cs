@@ -26,6 +26,8 @@ internal sealed class CodexModelBridge : IAsyncDisposable
     private readonly string model;
     private readonly Func<string?> resolve;
     private Permit? permit;
+    internal bool HasCredential => !string.IsNullOrWhiteSpace(resolve());
+    internal bool IsListening => !loop.IsCompleted;
     internal bool Limited => Volatile.Read(ref permit)?.Limited == true;
     internal bool Delivered => Volatile.Read(ref permit)?.Delivered == true;
     private const string Instructions = """

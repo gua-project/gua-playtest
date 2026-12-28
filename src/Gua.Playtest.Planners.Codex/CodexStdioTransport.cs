@@ -8,7 +8,8 @@ internal interface ICodexInterrupt
 }
 
 /// <summary>One reader for the lifetime of the owned stdio process. No unbounded line reader.</summary>
-internal sealed class CodexStdioTransport(Stream input, Stream output, CodexModelBridge bridge)
+internal sealed class CodexStdioTransport(Stream input, Stream output,
+    Action<JsonElement, CancellationToken> arm, Action revoke)
     : ICodexProtocolTransport, ICodexInterrupt
 {
     private readonly JsonLineReader reader = new(output);
@@ -17,7 +18,7 @@ internal sealed class CodexStdioTransport(Stream input, Stream output, CodexMode
     {
         using var frame = JsonDocument.Parse(jsonLine);
         if (frame.RootElement.GetProperty("method").GetString() == "turn/start")
-            bridge.Arm(frame.RootElement.GetProperty("params"), cancellationToken);
+            arm(frame.RootElement.GetProperty("params"), cancellationToken);
         await input.WriteAsync(jsonLine, cancellationToken).ConfigureAwait(false);
         await input.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -28,7 +29,12 @@ internal sealed class CodexStdioTransport(Stream input, Stream output, CodexMode
         if (line is null) return null;
         using var frame = JsonDocument.Parse(line);
         var root = frame.RootElement;
-        if (root.TryGetProperty("params", out var p)) CheckItems(p);
+        // Raw response telemetry has a separate schema (e.g. "message" vs
+        // ThreadItem "agentMessage"). The converter validates it and never
+        // uses it as a proposal. Only actual thread items are checked here.
+        if (root.TryGetProperty("params", out var p) &&
+            (!root.TryGetProperty("method", out var method) || method.GetString() != "rawResponseItem/completed"))
+            CheckItems(p);
         if (root.TryGetProperty("result", out var r)) CheckItems(r);
         return line;
     }
@@ -48,7 +54,7 @@ internal sealed class CodexStdioTransport(Stream input, Stream output, CodexMode
 
     public async Task InterruptAsync(string threadId, string turnId)
     {
-        bridge.Revoke();
+        revoke();
         using var bound = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new { id = 0, method = "turn/interrupt", @params = new { threadId, turnId } });
         await input.WriteAsync(new ReadOnlyMemory<byte>([.. bytes, (byte)'\n']), bound.Token).ConfigureAwait(false);
