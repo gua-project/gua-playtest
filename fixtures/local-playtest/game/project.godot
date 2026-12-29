@@ -1,0 +1,12 @@
+config_version=5
+
+[application]
+config/name="Gua Local Playtest"
+run/main_scene="res://main.tscn"
+
+[display]
+window/size/viewport_width=600
+window/size/viewport_height=240
+
+[rendering]
+renderer/rendering_method="gl_compatibility"

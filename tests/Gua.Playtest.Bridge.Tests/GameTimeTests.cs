@@ -48,6 +48,8 @@ public sealed class GameTimeTests
     {
         internal readonly List<string> Commands = [];
         internal bool Supported = true, Disconnected, Held, FailHold, Closed;
+        internal bool Paired;
+        public bool Authenticated { get; init; }
         internal string? Reject;
         internal string Profile = "debug", Source = "source";
         internal ulong Epoch = 7;
@@ -96,7 +98,7 @@ public sealed class GameTimeTests
             if (type.StartsWith("guarded_", StringComparison.Ordinal))
             {
                 Assert.Equal(7UL, request["expectedSessionEpoch"]!.GetValue<ulong>());
-                Assert.Equal(0, request["expectedProfile"]!.GetValue<int>());
+                Assert.Equal(Paired ? 1 : 0, request["expectedProfile"]!.GetValue<int>());
                 Assert.Equal(type == "guarded_press_physical_key" || operation == "guarded_press_physical_key" ? 0UL : 12UL, request["expectedRevision"]!.GetValue<ulong>());
             }
             if (type == Reject)
@@ -106,7 +108,8 @@ public sealed class GameTimeTests
             {
                 case "get_version":
                     return Reply(new { protocolSchemaVersion = "2", abiVersion = 1,
-                        capabilities = new[] { "observe_v1", "guarded_dispatch_v1", "semantic_game_input_v1", "raw_keyboard_input_v1", Supported ? "game_time_v1" : "unknown" } });
+                        capabilities = new[] { "observe_v1", "guarded_dispatch_v1", "semantic_game_input_v1", "raw_keyboard_input_v1",
+                            Supported ? "game_time_v1" : "unknown", Paired ? "local_playtest_v1" : "version_v1" } });
                 case "get_observe_snapshot":
                     return Reply(new { document = new { profile = Profile, sourceId = Source, sessionEpoch = Epoch } });
                 case "get_game_input_actions":
@@ -174,12 +177,32 @@ public sealed class GameTimeTests
     }
 
     [Theory]
-    [InlineData(40)]
-    [InlineData(800)]
-    [InlineData(2400)]
-    public async Task SameHorizontalMoveIgnoresDecisionLatencyAndUsesOnlyOneTimedOwner(int latencyMs)
+    [InlineData("another-game", 7, "source")]
+    [InlineData("source", 8, "epoch")]
+    public async Task DifferentGameOrRestartHasDistinctDiagnosticAndNeverAcquires(string source, int epoch, string diagnostic)
     {
-        var wire = new Wire();
+        var wire = new Wire { Source = source, Epoch = (ulong)epoch };
+        using var control = Open(wire);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            control.PrepareAsync("source", 7, Budget, default).AsTask());
+        Assert.Equal("TimeControlUnavailable", error.Message);
+        Assert.Equal(["get_version", "get_observe_snapshot"], wire.Commands);
+        Assert.True(await control.ReleaseAsync(default));
+        var result = control.Report(null);
+        Assert.Null(result.AppliedMode);
+        Assert.Equal("not-required", result.Restoration);
+        Assert.Equal(diagnostic, result.Diagnostic);
+        Assert.NotNull(GameTimeReport.Read(JsonSerializer.SerializeToElement(result, JsonSerializerOptions.Web)));
+    }
+
+    [Theory]
+    [InlineData(40, false)]
+    [InlineData(800, false)]
+    [InlineData(2400, false)]
+    [InlineData(800, true)]
+    public async Task SameHorizontalMoveIgnoresDecisionLatencyAndUsesOnlyOneTimedOwner(int latencyMs, bool paired)
+    {
+        var wire = new Wire { Paired = paired, Authenticated = paired };
         using var control = Open(wire);
         await control.PrepareAsync("source", 7, Budget, default);
         var host = new GuaGameTime.StepHost(control, ["right"], 10);
@@ -209,6 +232,22 @@ public sealed class GameTimeTests
         Assert.Equal(20UL, result.AdvancedTicks); Assert.Equal(400000UL, result.GameElapsedUs);
         Assert.Equal("confirmed", result.Restoration); Assert.Equal("confirmed", result.InputRelease);
         Assert.False(wire.State["paused"]!.GetValue<bool>());
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ControlCapabilityMustMatchTheAuthenticatedPlayerPair(bool paired, bool authenticated)
+    {
+        var wire = new Wire { Paired = paired, Authenticated = authenticated };
+        using var control = Open(wire);
+        await Assert.ThrowsAsync<InvalidDataException>(() => control.PrepareAsync("source", 7, Budget, default).AsTask());
+        Assert.Equal(["get_version"], wire.Commands);
+        var report = control.Report(null);
+        Assert.Null(report.AppliedMode);
+        Assert.Equal("authentication", report.Diagnostic);
+        Assert.Equal("not-required", report.Restoration);
+        Assert.True(await control.ReleaseAsync(default));
     }
 
     [Theory]

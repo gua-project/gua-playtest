@@ -1,0 +1,27 @@
+{
+  "kind": "environment",
+  "schemaVersion": 1,
+  "environmentId": "course.player",
+  "buildId": "sha256-0000000000000000000000000000000000000000000000000000000000000000",
+  "connection": { "endpoint": "ws://127.0.0.1:8765" },
+  "profile": "Player",
+  "limits": {
+    "maxDurationMilliseconds": 15000, "maxActions": 4, "maxDecisions": 8,
+    "prepareTimeoutMilliseconds": 15000, "cleanupTimeoutMilliseconds": 5000,
+    "plannerTimeoutMilliseconds": 3000, "waitTimeoutMilliseconds": 15000,
+    "maxSegmentMilliseconds": 15000, "maxLatenessMilliseconds": 0,
+    "maxObservationNodes": 1000, "maxObservationBytes": 1048576,
+    "regexTimeoutMilliseconds": 100, "regexMaxPatternLength": 1024,
+    "stagnationActionLimit": 12, "stagnationRepeatLimit": 4, "recoveryDecisionLimit": 2,
+    "traceMaxBytes": 8388608, "traceMaxEvents": 10000, "traceQueueCapacity": 1024, "traceMaxAttachmentBytes": 1048576
+  },
+  "permissions": {
+    "actionIds": ["dash", "right"],
+    "rawInput": false,
+    "reads": [{
+      "region": "standard", "valueType": { "type": "string" }, "field": "text",
+      "target": { "selector": { "id": { "value": "position_label" } }, "source": "ui" }
+    }]
+  },
+  "trace": { "captureMode": "recent", "savePolicy": "always" }
+}

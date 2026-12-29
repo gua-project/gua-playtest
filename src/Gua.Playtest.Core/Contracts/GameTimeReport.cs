@@ -49,7 +49,8 @@ public sealed record GameTimeReport(
                 item.TickUs is < 100 or > 1000000 || item.RealElapsedUs < 0 ||
                 item.MissingReason is not (null or "not-started" or "not-advertised" or "unconfirmed") ||
                 item.Diagnostic is not (null or "unsupported" or "scope" or "step" or "scale" or "lease" or
-                    "owner" or "transport" or "recovery" or "input" or "clock") ||
+                    "owner" or "transport" or "recovery" or "input" or "clock" or
+                    "source" or "epoch" or "authentication" or "timeout") ||
                 item.InputRelease is not ("not-required" or "unconfirmed" or "confirmed" or "failed") ||
                 item.Restoration is not ("not-required" or "unconfirmed" or "confirmed" or "failed") ||
                 item.GameElapsedUs.HasValue != item.AdvancedTicks.HasValue ||

@@ -116,7 +116,7 @@ public static class CliApplication
             help += "\ngua-playtest click-run (same launch options as observe-run) --target-id <explicit-ui-id> (one guarded UI click; see docs/single-ui-runtime.md)";
             help += "\ngua-playtest input-run (same launch options) --press-action <button-id> ... or --press-key <code> ... or --hold-action <button-id> (Step-based only)";
             help += "\nLocal Run time policy (or Environment.timeControl) --time-mode real-time | step-based --step-ticks <N> | slow-motion --time-scale <ratio>";
-            help += "\nControlled modes require --time-scope gameLogic[,timers,physics] and a matching Debug game_time_v1 owner (see docs/game-time.md).";
+            help += "\nControlled modes require --time-scope gameLogic[,timers,physics]. Windows Player auto-pairs a local_playtest_v1 development/QA host. Optional --time-control-port <port> selects an explicit listener (see docs/game-time.md).";
             help += "\nApproved fixture load on action commands requires --setup-click <fixture-id>=<ui-id> for launch or --attach-setup-click <fixture-id>=<ui-id> for authenticated attach.";
             help += "\ngua-playtest fixed-click-run (Windows Player launch options) --target-id <id> ... (ordered guarded clicks; see docs/guild-herb.md)";
             help += "\ngua-playtest scripted-explore-run (explicit Windows launch options) --target-id <ui-id> (Player-only scripted Planner/Explore; see docs/scripted-explore-runtime.md)";

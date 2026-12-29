@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "decisions": [{
+    "kind": "execute", "mode": "timed",
+    "segment": {
+      "schemaVersion": 1, "durationMilliseconds": 200, "clock": 1,
+      "maxLatenessMilliseconds": 0, "executionTimeoutMilliseconds": 8000, "cleanupTimeoutMilliseconds": 2500,
+      "inputs": [
+        { "offsetMilliseconds": 0, "kind": 1, "operation": 2, "target": "right",
+          "semanticValueType": 1, "value": true, "leaseMilliseconds": 9000 },
+        { "offsetMilliseconds": 200, "kind": 1, "operation": 3, "target": "right" }
+      ]
+    }
+  }]
+}

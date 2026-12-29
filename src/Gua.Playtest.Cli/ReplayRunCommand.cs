@@ -77,9 +77,8 @@ internal static class ReplayRunCommand
             using var recordingLock = LockInput(recordingFile);
             PackageCompatibility.CheckNative();
             var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
-            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, environment.Profile == "Player", token, deployment);
-            var redactor = resolvedSecrets.Count == 0 ? target.CreateRedactor()
-                : new PersistenceRedactor(resolvedSecrets, ["password", "token", "authorization", "secretValue"]);
+            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, timeSettings, token, deployment);
+            var redactor = target.CreateRunRedactor(resolvedSecrets);
             if (resolvedSecrets.Count != 0 && (target.Launch is null ||
                 args.Any(arg => redactor.Redact(arg) != arg) ||
                 !redactor.IsSafeUtf8(environmentReport.Files.Values.Single().CopyBytes()) ||
@@ -153,7 +152,7 @@ internal static class ReplayRunCommand
                     capturesDisabled = !replayTrace.Record(artifacts, beforeStep, receipt);
                 }
             }
-            var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value, supplies.Variables);
+            var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value, supplies.Variables, target.Pair?.Launch);
             using var time = GameTimeOptions.Create(timeSettings, target, launcher, limits);
             var connector = new RuntimeRunConnector(address =>
             {
@@ -181,7 +180,7 @@ internal static class ReplayRunCommand
                             return capturesDisabled ? null : observation;
                         }
                     }, replay.StepCount != 0, precondition, false, target.Network, target.Profile)
-                { Timing = observationTiming, TimeControl = target.Network is null ? time : null,
+                { Timing = observationTiming, TimeControl = target.Network is null ? time : null, Pair = target.Pair,
                     ReplayInitial = replay.Initial, Dispatch = artifacts.Dispatch,
                     ScenarioCheckpoints = replay.ScenarioProgress.Checkpoints };
             });
@@ -238,19 +237,20 @@ internal static class ReplayRunCommand
             var exit = completion.ExitCode(outcome.Run);
             if (exit == 0 && replay.Completion == CompletionPolicy.AfterPlan && trialState != "Saved") exit = 11;
             var qaReport = await QaRunReport.PublishAsync(store, exit);
+            var localPlaytest = target.Pair?.Diagnostic(store.TimeControl, outcome.Run.Primary.Cause);
             return await CommandOutput.WriteAsync(output, diagnostics, json, outcome.Run.Primary.Status.ToString(), outcome.Run.Primary.Cause.Reason.ToString(), exit,
                 new { runId = store.RunId, artifactDirectory = store.DirectoryPath, qaReport, connection = connector.Status(outcome.Run.Primary.Cause.Reason), ownedProcessId = launcher.Process?.ProcessId,
                     preparation = artifacts.PreparationSummary, setupClick = artifacts.SetupResult, currentRestorable = false,
                     phase = outcome.Run.Primary.Cause.Phase.ToString(), origin = outcome.Run.Primary.Cause.Origin.ToString(),
                     effectiveEnvironmentSha256 = runtimeHash, driver = driverName, click = lastClick,
                     progress = outcome.Progress, completion = plan.Completion, timing = replay.Timing,
-                    timeControl = store.TimeControl, checkpoints = CommandOutput.Checkpoints(outcome.Run, redactor),
+                    timeControl = store.TimeControl, localPlaytest, checkpoints = CommandOutput.Checkpoints(outcome.Run, redactor),
                     planSha256 = replay.PlanSha256, scenarioSha256 = replay.ScenarioSha256, recordingSha256 = replay.RecordingSha256,
                     trialId, trialState, acceptedAtStart = accepted, observationTiming = includeTimingDiagnostics ? observationTiming.Snapshot() : null,
                     lifecycleTiming = includeTimingDiagnostics ? lifecycleTiming?.Snapshot() : null,
                     postProcessingComplete = exit == 0 || outcome.Run.PostProcessingComplete && completion.Persistence.Saved &&
                         !completion.Persistence.PostProcessingIncomplete && trialState != "SaveFailed",
-                    persistence = completion.Persistence.Failure.ToString() }, redactor);
+                    persistence = completion.Persistence.Failure.ToString() }, redactor, localPlaytest);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         { return await Failure("Interrupted", "CommandInterrupted", 4); }
@@ -316,7 +316,7 @@ internal static class ReplayRunCommand
     }
     private static readonly HashSet<string> Refusals = new(StringComparer.Ordinal)
     {
-        "TimeControlInvalid", "TimeControlHostRequired", "InvalidRuntimeProfile", "DeviceBusy", "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
+        "TimeControlPortConflict", "TimeControlInvalid", "TimeControlHostRequired", "InvalidRuntimeProfile", "DeviceBusy", "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
         "RuntimeExecutableOutsideRoots", "RuntimeWorkingDirectoryOutsideRoots", "RuntimeOutputOutsideRoots", "RuntimeBuildIdentityInvalid",
         "RuntimeBuildHashMismatch", "WindowsLoopbackRequired", "RuntimeChildEnvironmentInvalid", "RuntimeSaveOutsideRoots",
         "RuntimeStorageUnavailable", "ObservationOnlyCapabilityUnavailable", "RuntimeArgumentsInvalid", "RunAdmissionRejected", "RunAdmissionFailed",

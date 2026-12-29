@@ -26,15 +26,18 @@ public sealed class SystemProcessLauncher : IProcessLauncher
     private readonly Guid deviceId;
     private readonly string? expectedHash;
     private readonly string[] privateVariables = [];
+    private readonly LocalPlaytestLaunch? playtest;
     internal IOwnedProcessIdentity? Process { get; private set; }
 
     public SystemProcessLauncher() => deviceId = Guid.NewGuid();
 
-    internal SystemProcessLauncher(Uri endpoint, string expectedHash, IEnumerable<string>? privateVariables = null)
+    internal SystemProcessLauncher(Uri endpoint, string expectedHash, IEnumerable<string>? privateVariables = null,
+        LocalPlaytestLaunch? playtest = null)
     {
         deviceId = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(endpoint.AbsoluteUri)).AsSpan(0, 16));
         this.expectedHash = expectedHash;
         this.privateVariables = privateVariables?.ToArray() ?? [];
+        this.playtest = playtest;
     }
 
     public ValueTask<IOwnedProcess> LaunchAsync(LaunchCommand command, CancellationToken cancellationToken)
@@ -56,7 +59,7 @@ public sealed class SystemProcessLauncher : IProcessLauncher
         var host = new ExecutionHost(Path.Combine(DeviceReservation.DirectoryPath, "desktop"), Path.GetDirectoryName(command.Executable)!);
         var ready = new TaskCompletionSource<Session>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var lifetime = host.RunAsync(new ExistingProduct(new Product(name, name, hash)), new Device(deviceId, command, privateVariables),
+        var lifetime = host.RunAsync(new ExistingProduct(new Product(name, name, hash)), new Device(deviceId, command, privateVariables, playtest),
             new StartMode.Launch(), (context, _) =>
             {
                 ready.SetResult((Session)context.Session);
@@ -68,15 +71,15 @@ public sealed class SystemProcessLauncher : IProcessLauncher
         return Process = new Owned(session, release, lifetime, token);
     }
 
-    private sealed class Device(Guid id, LaunchCommand command, string[] privateVariables) : IDeviceProvider
+    private sealed class Device(Guid id, LaunchCommand command, string[] privateVariables, LocalPlaytestLaunch? playtest) : IDeviceProvider
     {
         public Guid DeviceId => id;
-        public IDeviceSession Open() => new Session(command, privateVariables);
+        public IDeviceSession Open() => new Session(command, privateVariables, playtest);
     }
 
     // QA 1.0 LocalProcessDevice assumes the executable directory, inherits the console and
     // kills a process tree. Playtest requires per-game settings and ownership of one handle.
-    private sealed class Session(LaunchCommand command, string[] privateVariables) : ILaunchedProcessSession
+    private sealed class Session(LaunchCommand command, string[] privateVariables, LocalPlaytestLaunch? playtest) : ILaunchedProcessSession
     {
         private Process? child;
         public int ProcessId { get; private set; }
@@ -103,6 +106,7 @@ public sealed class SystemProcessLauncher : IProcessLauncher
                 foreach (var pair in environment) start.Environment[pair.Key] = pair.Value;
             }
             RemovePlannerCredentials(start);
+            LocalPlaytestLaunch.Configure(start, playtest);
             token.ThrowIfCancellationRequested();
             child = System.Diagnostics.Process.Start(start) ?? throw new IOException("ProcessCreationFailed");
             ProcessId = child.Id;

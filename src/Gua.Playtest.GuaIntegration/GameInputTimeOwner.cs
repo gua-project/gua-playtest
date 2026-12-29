@@ -20,6 +20,8 @@ internal sealed class GameInputTimeOwner(IGameTimeChannel wire) : IGameTimeOwner
     public async ValueTask<(GuaVersion Version, JsonElement Snapshot)> OpenAsync(CancellationToken token)
     {
         var version = GuaVersion.Parse((await wire.ExchangeAsync(Command("get_version"), token).ConfigureAwait(false)).GetRawText());
+        if (version.Capabilities.Contains("local_playtest_v1") != wire.Authenticated)
+            throw new InvalidDataException("TimeAuthenticationFailed");
         if (!version.Capabilities.Contains("game_time_v1")) return (version, default);
         var snapshot = await wire.ExchangeAsync(Command("get_observe_snapshot"), token).ConfigureAwait(false);
         return (version, snapshot.GetProperty("document"));

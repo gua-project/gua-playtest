@@ -29,6 +29,12 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
     public GuaGameTime(GameTimeSettings settings, Uri endpoint, TimeSpan requestTimeout, int maxBytes, Action verify)
         : this(settings, new SdkTimeOwner(endpoint, requestTimeout, maxBytes, verify), requestTimeout) { }
 
+    // The local pair authenticates the exact socket that owns the lease. The
+    // SDK bootstrap would open a separate socket without the OS peer check.
+    public static GuaGameTime ForLocalPlayer(GameTimeSettings settings, Func<(Uri Endpoint, string? Key)> resolve,
+        TimeSpan requestTimeout, int maxBytes, Action verify, Action<int> verifyPeer) =>
+        new(settings, new GameInputTimeOwner(new GameTimeChannel(resolve, requestTimeout, maxBytes, verify, verifyPeer)), requestTimeout);
+
     /// <summary>Choose at preparation time for runs with semantic or raw game input. Never switch an active lease.</summary>
     public static GuaGameTime ForGameInput(GameTimeSettings settings, Uri endpoint, TimeSpan requestTimeout,
         int maxBytes, Action verify)
@@ -79,6 +85,8 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
     private async ValueTask CheckSourceAsync(IGameTimeOwner connection, string sourceId, ulong epoch, CancellationToken token)
     {
         var (version, snapshot) = await connection.OpenAsync(token).ConfigureAwait(false);
+        if (version.Capabilities.Contains("local_playtest_v1") != (connection is GameInputTimeOwner { Wire.Authenticated: true }))
+            throw Refuse("authentication");
         if (!version.Capabilities.Contains("game_time_v1")) throw Refuse("unsupported");
         version.EnsureCompatible("2", 1, ["observe_v1", "guarded_dispatch_v1", "game_time_v1"]);
         if (ReferenceEquals(connection, channel))
@@ -86,9 +94,11 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
             semantic = version.Capabilities.Contains("semantic_game_input_v1");
             keyboard = version.Capabilities.Contains("raw_keyboard_input_v1");
         }
-        if (snapshot.GetProperty("profile").GetString() != "debug" || string.IsNullOrEmpty(sourceId) ||
-            snapshot.GetProperty("sourceId").GetString() != sourceId || snapshot.GetProperty("sessionEpoch").GetUInt64() != epoch)
-            throw Refuse("owner");
+        if (snapshot.GetProperty("profile").GetString() != "debug") throw Refuse("owner");
+        if (string.IsNullOrWhiteSpace(sourceId) || snapshot.GetProperty("sourceId").GetString() != sourceId)
+            throw Refuse("source");
+        if (epoch is 0 or > 9007199254740991 || snapshot.GetProperty("sessionEpoch").GetUInt64() != epoch)
+            throw Refuse("epoch");
     }
 
     // The observation source and OS-verified listener are fixed before any mutation.
@@ -103,7 +113,8 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
             await CheckSourceAsync(channel, sourceId, epoch, ct).ConfigureAwait(false);
             verifiedSource = sourceId;
             var prior = await StateAsync(ct).ConfigureAwait(false);
-            if (prior.SessionEpoch != epoch || prior.Faulted) throw Refuse("owner");
+            if (prior.SessionEpoch != epoch) throw Refuse("epoch");
+            if (prior.Faulted) throw Refuse("owner");
             if (!Controlled) { start = current = prior; return; }
             if (prior.Controlled) throw Refuse("owner");
             RequireCapability(prior, runAndCleanup);
@@ -137,6 +148,8 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
             start = current = applied;
         }
         catch (Exception) when (!Controlled && !ct.IsCancellationRequested) { diagnostic = "unsupported"; }
+        catch (InvalidDataException error) when (error.Message == "TimeAuthenticationFailed") { throw Refuse("authentication"); }
+        catch (TimeoutException) { throw Refuse("timeout"); }
         catch (Exception) { Refuse("transport"); throw; }
         finally { gate.Release(); }
     }

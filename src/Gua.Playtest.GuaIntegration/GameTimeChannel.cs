@@ -1,4 +1,8 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -7,6 +11,7 @@ namespace Gua.Playtest.GuaIntegration;
 // A bounded, non-reconnecting loopback owner for controlled Runs.
 internal interface IGameTimeChannel : IDisposable
 {
+    bool Authenticated => false;
     ValueTask<JsonElement> ExchangeAsync(JsonObject request, CancellationToken token, Action? beforeSend = null);
     IGameTimeChannel? NewObserver() => null;
 }
@@ -25,8 +30,12 @@ internal sealed class GameInputRejectedException(string code) : Exception("GameI
     }
 }
 
-internal sealed class GameTimeChannel(Uri endpoint, TimeSpan timeout, int maxBytes, Action verify) : IGameTimeChannel
+internal sealed class GameTimeChannel(Func<(Uri Endpoint, string? Key)> resolve, TimeSpan timeout, int maxBytes,
+    Action verify, Action<int>? verifyPeer) : IGameTimeChannel
 {
+    internal GameTimeChannel(Uri endpoint, TimeSpan timeout, int maxBytes, Action verify)
+        : this(() => (endpoint, null), timeout, maxBytes, verify, null) { }
+
     internal static void RequireLocal(Uri endpoint)
     {
         if (endpoint.Scheme != "ws" || endpoint.Host != "127.0.0.1" || endpoint.Port <= 0 ||
@@ -35,30 +44,91 @@ internal sealed class GameTimeChannel(Uri endpoint, TimeSpan timeout, int maxByt
     }
 
     private readonly ClientWebSocket socket = new();
+    private HttpMessageInvoker? transport;
     private readonly byte[] buffer = new byte[16384];
     private int sequence;
+    public bool Authenticated { get; private set; }
+
+    private async ValueTask ConnectPairAsync(Uri endpoint, string key, CancellationToken token)
+    {
+        if (verifyPeer is null) throw new InvalidOperationException("TimeControlPeerRequired");
+        // Pin this exact TCP connection. A listener may be replaced between a
+        // port check and a WebSocket upgrade. Never follow redirects or proxies.
+        int sourcePort = 0;
+        transport = new(new SocketsHttpHandler
+        {
+            UseProxy = false, AllowAutoRedirect = false, UseCookies = false,
+            ConnectCallback = async (_, ct) =>
+            {
+                var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                try
+                {
+                    await client.ConnectAsync(IPAddress.Loopback, endpoint.Port, ct).ConfigureAwait(false);
+                    sourcePort = ((IPEndPoint)client.LocalEndPoint!).Port;
+                    return new NetworkStream(client, ownsSocket: true);
+                }
+                catch { client.Dispose(); throw; }
+            }
+        });
+        await socket.ConnectAsync(endpoint, transport, token).ConfigureAwait(false);
+        verify();
+        verifyPeer(sourcePort);
+        await AuthenticateAsync(key, token).ConfigureAwait(false);
+    }
+
+    private async ValueTask AuthenticateAsync(string key, CancellationToken token)
+    {
+        if (key.Length != 64 || !key.All(char.IsAsciiHexDigitLower)) throw new InvalidDataException("TimeAuthenticationFailed");
+        var bytes = Encoding.ASCII.GetBytes(key);
+        try
+        {
+            await socket.SendAsync(bytes.AsMemory(), WebSocketMessageType.Text, true, token).ConfigureAwait(false);
+            int length = 0;
+            while (true)
+            {
+                var part = await socket.ReceiveAsync(buffer.AsMemory(length, 128 - length), token).ConfigureAwait(false);
+                length += part.Count;
+                if (part.MessageType != WebSocketMessageType.Text || length >= 128)
+                    throw new InvalidDataException("TimeAuthenticationFailed");
+                if (part.EndOfMessage) break;
+            }
+            if (!buffer.AsSpan(0, length).SequenceEqual("{\"type\":\"authenticated\"}"u8))
+                throw new InvalidDataException("TimeAuthenticationFailed");
+            Authenticated = true;
+        }
+        catch (WebSocketException) { throw new InvalidDataException("TimeAuthenticationFailed"); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
 
     public async ValueTask<JsonElement> ExchangeAsync(JsonObject request, CancellationToken token, Action? beforeSend = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(timeout);
         var ct = deadline.Token;
+        bool checkingBoundary = false;
         try
         {
             ct.ThrowIfCancellationRequested();
             verify();
             if (sequence == 0)
             {
+                var (endpoint, key) = resolve();
                 RequireLocal(endpoint);
-                socket.Options.Proxy = null;
-                await socket.ConnectAsync(endpoint, ct).ConfigureAwait(false);
+                if (key is null)
+                {
+                    socket.Options.Proxy = null;
+                    await socket.ConnectAsync(endpoint, ct).ConfigureAwait(false);
+                }
+                else await ConnectPairAsync(endpoint, key, ct).ConfigureAwait(false);
                 verify();
             }
             var id = checked(++sequence);
             request["id"] = id;
             var bytes = JsonSerializer.SerializeToUtf8Bytes(request);
             ct.ThrowIfCancellationRequested();
+            checkingBoundary = true;
             beforeSend?.Invoke();
+            checkingBoundary = false;
             await socket.SendAsync(bytes.AsMemory(), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
             using var message = new MemoryStream();
             while (true)
@@ -84,6 +154,9 @@ internal sealed class GameTimeChannel(Uri endpoint, TimeSpan timeout, int maxByt
                 return result;
             }
         }
+        // A local veto happens before any write. Keep the owner available for
+        // neutralization and restoration, even if the dispatch budget expired.
+        catch when (checkingBoundary) { throw; }
         catch (GameInputRejectedException) { throw; } // A correlated refusal leaves the lease connection usable.
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
@@ -121,6 +194,6 @@ internal sealed class GameTimeChannel(Uri endpoint, TimeSpan timeout, int maxByt
         return result.Clone();
     }
 
-    public IGameTimeChannel NewObserver() => new GameTimeChannel(endpoint, timeout, maxBytes, verify);
-    public void Dispose() => socket.Dispose();
+    public IGameTimeChannel NewObserver() => new GameTimeChannel(resolve, timeout, maxBytes, verify, verifyPeer);
+    public void Dispose() { socket.Dispose(); transport?.Dispose(); }
 }
