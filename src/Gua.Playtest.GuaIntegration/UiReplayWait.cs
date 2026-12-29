@@ -96,7 +96,7 @@ internal sealed class UiReplayWait(GuaRecording recording, IReadOnlyCollection<s
 
     // Validate the exact sample returned to Gua. A later, valid selector
     // resolution cannot establish the identity of a previous wait sample.
-    internal string ReadTree(IGuaContext context, GuardedUiReplayPolicy? policy = null)
+    internal string ReadTree(IGuaContext context, GuardedUiReplayPolicy? policy = null, ulong minimumFrame = 0)
     {
         var before = context.GetContextStatus();
         var json = context.GetUiTreeJson();
@@ -110,6 +110,7 @@ internal sealed class UiReplayWait(GuaRecording recording, IReadOnlyCollection<s
         if ((policy is not null && nodes.GetArrayLength() > policy.MaxNodes) ||
             nodes.EnumerateArray().Select(n => n.GetProperty("id").GetString()).Distinct(StringComparer.Ordinal).Count() != nodes.GetArrayLength() ||
             !MatchesEpoch(before.SessionEpoch) || before.SessionEpoch != after.SessionEpoch || before.Revision != after.Revision ||
+            tree.GetProperty("frameSequence").GetUInt64() < minimumFrame ||
             tree.GetProperty("revision").GetUInt64() != after.Revision ||
             tree.TryGetProperty("sessionEpoch", out var epoch) && epoch.GetUInt64() != after.SessionEpoch)
         {

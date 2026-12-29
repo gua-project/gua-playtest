@@ -84,21 +84,23 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             // A consistent tree from another session still cannot authorize
             // this prepared dispatch. Advancing may replace the guard only.
             var click = owner();
+            if (step is not null && !click.CanStep) throw new InvalidOperationException("ReplayStepOwnerRequired");
             source ??= click.SourceId;
             if (source != click.SourceId) throw new InvalidDataException("ReplayTreeChanged");
             wait.RequireEpoch(click.SessionEpoch);
             return click;
         }
 
-        private T Read<T>(Func<IGuaContext, T> read) => calls.ReadAsync(() =>
+        private T Read<T>(Func<IGuaContext, ulong, T> read) => calls.ReadAsync(() =>
         {
             gate.CheckRead();
             verify();
-            return CurrentOwner().ReadForRecording(read);
+            var current = CurrentOwner();
+            return current.ReadForRecording(context => read(context, current.MinimumFrame));
         }, token).AsTask().GetAwaiter().GetResult();
 
-        public GuaVersion GetVersion() => Read(c => c.GetVersion());
-        public GuaContextStatus GetContextStatus() => Read(c => c.GetContextStatus());
+        public GuaVersion GetVersion() => Read((c, _) => c.GetVersion());
+        public GuaContextStatus GetContextStatus() => Read((c, _) => c.GetContextStatus());
         public string GetUiTreeJson()
         {
             wait.BeforeTreeRead();
@@ -107,7 +109,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             if (active?.Receipt is { State: GuaRemoteDispatchState.Rejected }
                 or { State: GuaRemoteDispatchState.Completed, Succeeded: false })
                 throw new JsonException("ReplayDiagnosticUnavailable");
-            return Read(c => wait.ReadTree(c, policy));
+            return Read((c, minimumFrame) => wait.ReadTree(c, policy, minimumFrame));
         }
 
         public GuaQueryResult Query(GuaSelector selector)
@@ -118,7 +120,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             var target = recording.Steps[Completed].Target!;
             if (selector != BridgeSelectors.Ui(GuardedUiReplayPolicy.Selector(target)))
                 throw new InvalidOperationException("ReplaySelectorChanged");
-            return Read(c => wait.CheckQuery(c.Query(selector)));
+            return Read((c, _) => wait.CheckQuery(c.Query(selector)));
         }
 
         public GuaActionError EnqueueAction(GuaActionRequest request, out ulong requestId)

@@ -194,7 +194,11 @@ gua-playtest input-run --scenario <scenario.json> --environment <environment.jso
 Published Gua.Testing 1.5.5 includes `CreateGuardedDispatchSession` and
 `GuaRemoteGuardedSession.SendUi` / `SendGameInput` / `Poll`, backed by the
 `guarded_dispatch_v1` capability. See the [pinned upstream API](https://github.com/gua-project/gua/blob/f2800d9167b0784383bda32759ee6103a55cbec0/bindings/dotnet/src/Gua.Testing/GuaRemoteGuardedDispatch.cs).
-The explicit [single UI click Run](single-ui-runtime.md) uses that remote API.
+The explicit [single UI click Run](single-ui-runtime.md) uses that API in Real-time.
+For Step-based and Slow-motion, [ControlledUiChannel](../src/Gua.Playtest.GuaIntegration/ControlledUiChannel.cs)
+checks the full guarded UI reply on the original UI endpoint and profile. The 1.5.5
+guarded UI helpers hide contradictory error/result fields. A lost or inconsistent
+reply cannot trigger a retry or advance. The clock lease stays on its own connection.
 [GuardedGameInput](../src/Gua.Playtest.GuaIntegration/GuardedGameInput.cs)
 uses a dedicated connection per owner. It admits explicit semantic button
 press, hold and release, plus explicitly allowed physical key presses. The

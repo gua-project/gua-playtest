@@ -277,6 +277,16 @@ public sealed class GameTimeTests
         }
     }
 
+    [Theory]
+    [InlineData("guarded_press_game_input_action", """{"requestId":91,"RequestId":92}""")]
+    [InlineData("guarded_poll_game_input", """{"requestId":91,"sessionEpoch":7,"completed":true,"succeeded":true,"Succeeded":false,"errorCode":0}""")]
+    [InlineData("get_game_input_state", """{"held":[],"Held":["right"]}""")]
+    public void ConflictingResultFieldsCannotAuthorizeProgressOrCleanup(string command, string json)
+    {
+        var reply = JsonSerializer.SerializeToElement(new { id = 32, ok = true, result = JsonSerializer.Deserialize<JsonElement>(json) });
+        Assert.Throws<InvalidDataException>(() => GameTimeChannel.ParseReply(reply, 32, command));
+    }
+
     [Fact]
     public void OnlyUnambiguousCorrelatedInputErrorsAreRejections()
     {

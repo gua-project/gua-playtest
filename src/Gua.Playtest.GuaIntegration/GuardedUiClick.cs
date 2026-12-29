@@ -70,7 +70,11 @@ public sealed record GuardedUiReceipt(GuaRemoteDispatchState State, bool Dispatc
 public sealed class GuardedUiClick : IDisposable
 {
     private readonly GuaWebSocketContext observation;
-    private readonly GuaRemoteGuardedSession dispatch;
+    private readonly GuaRemoteGuardedSession? dispatch;
+    private readonly ControlledUiChannel? controlled;
+    internal ulong MinimumFrame => controlled?.MinimumFrame ?? 0;
+    internal bool CanStep => controlled?.CanStep == true;
+    private JsonElement? Completion => controlled?.Completion ?? attempt?.Completion;
     private readonly GuaObservationProfile profile;
     private readonly object gate = new();
     private GuaRemoteDispatchAttempt? attempt;
@@ -82,16 +86,18 @@ public sealed class GuardedUiClick : IDisposable
     private readonly RuntimeNetworkProfile? networkProfile;
     private readonly GuardedDispatchProgress<GuardedUiReceipt>? progress;
     internal GuardedUiClick(GuaWebSocketContext observation, GuaObservationProfile profile, BridgeSessionIdentity identity,
-        RuntimeNetworkProfile? networkProfile = null, GuardedDispatchProgress<GuardedUiReceipt>? progress = null)
+        RuntimeNetworkProfile? networkProfile = null, GuardedDispatchProgress<GuardedUiReceipt>? progress = null,
+        ControlledUiChannel? controlled = null)
     {
         this.progress = progress;
         this.networkProfile = networkProfile;
         this.observation = observation; this.profile = profile;
-        // Public factory verifies guarded_dispatch_v1 and source identity on both connections.
-        dispatch = observation.CreateGuardedDispatchSession(identity.SourceId);
+        this.controlled = controlled;
+        if (controlled is null) dispatch = observation.CreateGuardedDispatchSession(identity.SourceId);
+        SourceId = identity.SourceId;
         SessionEpoch = identity.SessionEpoch;
     }
-    public string SourceId => dispatch.SourceId;
+    public string SourceId { get; }
     public ulong SessionEpoch { get; }
     public GuardedUiReceipt? Receipt { get { lock (gate) return receipt; } }
 
@@ -101,7 +107,7 @@ public sealed class GuardedUiClick : IDisposable
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            return dispatch.GetGameInputActionsJson();
+            return controlled?.Actions() ?? dispatch!.GetGameInputActionsJson();
         }
     }
 
@@ -158,22 +164,25 @@ public sealed class GuardedUiClick : IDisposable
             }
             var after = observation.GetContextStatus();
             var revision = tree.RootElement.GetProperty("revision").GetUInt64();
-            if (revision != status.Revision || after.Revision != revision || status.SessionEpoch != after.SessionEpoch ||
+            if (tree.RootElement.GetProperty("frameSequence").GetUInt64() < MinimumFrame ||
+                revision != status.Revision || after.Revision != revision || status.SessionEpoch != after.SessionEpoch ||
                 tree.RootElement.TryGetProperty("sessionEpoch", out var epoch) && epoch.GetUInt64() != status.SessionEpoch)
                 return receipt = receipt with { Reason = "stale-target" };
             var guard = new GuaDispatchGuard(status.SessionEpoch, profile, revision, SourceId);
             receipt = receipt with { SessionEpoch = guard.SessionEpoch, Revision = revision, NodeId = matches.Matches[0].Id };
             actionType = request.Action;
-            attempt = dispatch.SendUi(guard, request with { RequestId = 0 }, () =>
+            void Begin()
             {
                 token.ThrowIfCancellationRequested();
                 beforeDispatch();
-                // Publish the irreversible boundary before the synchronous SDK
+                // Publish the irreversible boundary before the synchronous transport
                 // waits for a reply. Neither enqueue nor request ID is known yet.
                 receipt = receipt with { DispatchBegan = true, State = GuaRemoteDispatchState.Uncertain, Reason = "unconfirmed" };
                 progress?.Publish(receipt);
                 published?.TrySetResult();
-            });
+            }
+            if (controlled is not null) return receipt = controlled.Send(receipt, guard, request, Begin, token);
+            attempt = dispatch!.SendUi(guard, request with { RequestId = 0 }, Begin);
             return receipt = Snapshot();
         }
     }
@@ -182,7 +191,9 @@ public sealed class GuardedUiClick : IDisposable
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (attempt is not null && attempt.State == GuaRemoteDispatchState.Enqueued) dispatch.Poll(attempt);
+            if (controlled is not null && receipt is { State: GuaRemoteDispatchState.Enqueued })
+                return receipt = controlled.Poll(receipt, profile, actionType);
+            if (attempt is not null && attempt.State == GuaRemoteDispatchState.Enqueued) dispatch!.Poll(attempt);
             return receipt = Snapshot();
         }
     }
@@ -205,13 +216,13 @@ public sealed class GuardedUiClick : IDisposable
             // A real correlated completion remains immutable after owned disconnect.
             // Only the execution owner polls the transport. Artifact continuations
             // consume retained evidence without adding I/O or stealing its window.
-            if (attempt?.Completion is null)
+            if (Completion is null)
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
             }
-            if (attempt?.State == GuaRemoteDispatchState.Uncertain)
+            if (receipt?.State == GuaRemoteDispatchState.Uncertain)
                 throw new InvalidOperationException("RecordingCompletionUnconfirmed");
-            if (attempt?.Completion is not { } completion) { result = default; return false; }
+            if (Completion is not { } completion) { result = default; return false; }
             result = JsonSerializer.Deserialize<GuaActionEvent>(completion.GetRawText(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             var expected = receipt ?? throw new InvalidOperationException("RecordingReceiptMissing");
             if (result.RequestId != requestId || result.SessionEpoch != expected.SessionEpoch || result.NodeId != expected.NodeId ||
@@ -233,5 +244,5 @@ public sealed class GuardedUiClick : IDisposable
     }
     internal static string? SafeCode(string? value) => value is null ? null : value.Length is > 0 and <= 128 &&
         value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or ':' or '.') ? value : "invalid-error-code";
-    public void Dispose() { lock (gate) { if (disposed) return; disposed = true; dispatch.Dispose(); } }
+    public void Dispose() { lock (gate) { if (disposed) return; disposed = true; dispatch?.Dispose(); controlled?.Dispose(); } }
 }

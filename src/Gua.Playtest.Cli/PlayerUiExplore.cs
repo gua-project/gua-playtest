@@ -244,9 +244,9 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
     // allow one fresh handshake under the same deadline. Never retry a click,
     // a protocol or identity mismatch, or an interrupted observation.
     internal static GuardedUiClick AcquireClick(BridgeObservations source, GuardedDispatchProgress<GuardedUiReceipt>? progress,
-        Action verify, Action<Exception> connectionFailure, CancellationToken token)
+        Action verify, Action<Exception> connectionFailure, CancellationToken token, GuaGameTime? time = null)
     {
-        try { return source.CreateGuardedUiClick(progress); }
+        try { return source.CreateGuardedUiClick(progress, time, verify); }
         catch (WebSocketException error) when (error.InnerException is HttpRequestException
             { HttpRequestError: HttpRequestError.ConnectionError, InnerException: SocketException })
         {
@@ -254,7 +254,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
             token.ThrowIfCancellationRequested();
             verify();
             token.ThrowIfCancellationRequested();
-            return source.CreateGuardedUiClick(progress);
+            return source.CreateGuardedUiClick(progress, time, verify);
         }
     }
 
@@ -268,7 +268,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
             try
             {
                 var dispatch = judgement().Dispatch;
-                click = AcquireClick(source, dispatch.Click, verify, connectionFailure, token);
+                click = AcquireClick(source, dispatch.Click, verify, connectionFailure, token, judgement().TimeControl);
                 token.ThrowIfCancellationRequested();
                 // Stage the immutable basis before entering the SDK. Only the
                 // guard's separate publication establishes a dispatch attempt.

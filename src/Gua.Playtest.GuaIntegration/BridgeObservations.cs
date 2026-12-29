@@ -38,6 +38,8 @@ public sealed record PlayerFrame(byte[] Png, ulong FrameSequence);
 public sealed class BridgeObservations : IDisposable
 {
     private readonly GuaWebSocketContext context;
+    private readonly string endpoint;
+    private readonly TimeSpan requestTimeout;
     private readonly GuaObservationProfile profile;
     private readonly int maxNodes, maxBytes;
     private GuaRemoteObserveSubscription? subscription;
@@ -59,6 +61,7 @@ public sealed class BridgeObservations : IDisposable
         if (profile is not (GuaObservationProfile.Debug or GuaObservationProfile.Player) ||
             requestTimeout <= TimeSpan.Zero || maxNodes <= 0 || maxBytes <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxNodes));
+        this.endpoint = endpoint; this.requestTimeout = requestTimeout;
         this.profile = profile; this.maxNodes = maxNodes; this.maxBytes = maxBytes;
         if ((network is null) != (networkProfile is null) ||
             network is not null && (network.Address != networkProfile!.Endpoint || network.Address != new Uri(endpoint)))
@@ -216,11 +219,18 @@ public sealed class BridgeObservations : IDisposable
     /// <summary>Same-source public guarded UI owner; no local lifecycle lease is invented.</summary>
     public GuardedUiClick CreateGuardedUiClick() => CreateGuardedUiClick(null);
     public GuardedUiClick CreateGuardedUiClick(GuardedDispatchProgress<GuardedUiReceipt>? progress)
+        => CreateGuardedUiClick(progress, null, static () => { });
+
+    public GuardedUiClick CreateGuardedUiClick(GuardedDispatchProgress<GuardedUiReceipt>? progress,
+        GuaGameTime? time, Action verifyOwner)
     {
         lock (gate)
         {
             var identity = Identify();
-            return new(context, profile, identity, networkProfile, progress);
+            if (time is not { Controlled: true }) return new(context, profile, identity, networkProfile, progress);
+            if (networkProfile is not null) throw new InvalidOperationException("LocalTimeHostRequired");
+            var ui = new ControlledUiChannel(new Uri(endpoint), requestTimeout, maxBytes, verifyOwner, identity, time);
+            return new(context, profile, identity, null, progress, ui);
         }
     }
 
@@ -290,6 +300,10 @@ public sealed class BridgeObservations : IDisposable
     /// the bound profile, never a global absence claim. A limited World query may
     /// return verified matches with Truncated. Public projections stay opaque.</summary>
     public IReadOnlyList<BridgeReadCollection> ReadConditionBatch(IReadOnlyList<JsonObject> reads, BridgeSessionIdentity scope)
+        => ReadConditionBatch(reads, scope, 0);
+
+    public IReadOnlyList<BridgeReadCollection> ReadConditionBatch(IReadOnlyList<JsonObject> reads, BridgeSessionIdentity scope,
+        ulong minimumUiFrame)
     {
         if (scope.Profile != ProfileName) throw new ArgumentException("ConditionProfileMismatch");
         if (reads.Count == 0 || reads.Count > maxNodes) throw new ArgumentOutOfRangeException(nameof(reads));
@@ -297,7 +311,7 @@ public sealed class BridgeObservations : IDisposable
             read["region"]?.GetValue<string>() == "standard";
         var bound = (scope.SourceId, scope.SessionEpoch);
         var ui = reads.Where(Ui).ToArray();
-        if (ui.Length == 0 || ui.Length == reads.Count) return ReadBatchCore(reads, ui.Length != 0, bound);
+        if (ui.Length == 0 || ui.Length == reads.Count) return ReadBatchCore(reads, ui.Length != 0, bound, minimumUiFrame: minimumUiFrame);
 
         // Cursor loss says nothing about a fresh standard UI tree. Read both
         // groups under one connection lock and one aggregate observation limit.
@@ -308,7 +322,7 @@ public sealed class BridgeObservations : IDisposable
             try
             {
                 budget.TakeNodes(reads.Count);
-                var points = ReadBatchCore(ui, true, bound, budget);
+                var points = ReadBatchCore(ui, true, bound, budget, minimumUiFrame);
                 var cursor = ReadBatchCore(reads.Where(read => !Ui(read)).ToArray(), false, bound, budget);
                 int i = 0, j = 0;
                 return Array.AsReadOnly(reads.Select(read => Ui(read) ? points[i++] : cursor[j++]).ToArray());
@@ -322,7 +336,7 @@ public sealed class BridgeObservations : IDisposable
         Array.AsReadOnly(reads.Select(_ => Failure(ReadAvailability.Truncated, "observation-limit")).ToArray());
 
     private IReadOnlyList<BridgeReadCollection> ReadBatchCore(IReadOnlyList<JsonObject> reads, bool uiPoints,
-        (string SourceId, ulong Epoch)? conditionScope = null, ObservationBudget? shared = null)
+        (string SourceId, ulong Epoch)? conditionScope = null, ObservationBudget? shared = null, ulong minimumUiFrame = 0)
     {
         lock (gate)
         {
@@ -335,6 +349,10 @@ public sealed class BridgeObservations : IDisposable
                     var snapshot = ReadUiSnapshot(reads, completeSearch: conditionScope.HasValue);
                     if (conditionScope is { } expected && expected != (snapshot.Identity.SourceId, snapshot.Identity.SessionEpoch))
                         throw new InvalidOperationException("UiConditionScopeChanged");
+                    // Complete searches can return an empty list. Absence is evidence
+                    // only when the tree itself includes the completed simulation step.
+                    if (snapshot.Identity.FrameSequence < minimumUiFrame)
+                        throw new InvalidDataException("TimeObservationStale");
                     var points = snapshot.Collections;
                     var pointBudget = shared ?? new ObservationBudget(maxNodes, maxBytes);
                     foreach (var point in points)

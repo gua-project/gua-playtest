@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 
 namespace Gua.Playtest.GuaIntegration;
 
-// Used only when game input and time control must share a verified owner.
+// A bounded, non-reconnecting loopback owner for controlled Runs.
 internal interface IGameTimeChannel : IDisposable
 {
     ValueTask<JsonElement> ExchangeAsync(JsonObject request, CancellationToken token, Action? beforeSend = null);
@@ -72,8 +72,7 @@ internal sealed class GameTimeChannel(Uri endpoint, TimeSpan timeout, int maxByt
                 using var doc = JsonDocument.Parse(message.GetBuffer().AsMemory(0, (int)message.Length),
                     new JsonDocumentOptions { AllowDuplicateProperties = false });
                 var root = doc.RootElement;
-                if (root.EnumerateObject().Select(field => field.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
-                    root.EnumerateObject().Count()) throw new InvalidDataException("TimeReplyInvalid");
+                RequireDistinct(root);
                 if (!root.TryGetProperty("id", out var correlation) &&
                     root.TryGetProperty("type", out var type) && type.GetString() == "snapshot")
                 {
@@ -94,6 +93,14 @@ internal sealed class GameTimeChannel(Uri endpoint, TimeSpan timeout, int maxByt
         catch { Dispose(); throw; }
     }
 
+    private static void RequireDistinct(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object) return;
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in value.EnumerateObject())
+            if (!keys.Add(field.Name)) throw new InvalidDataException("TimeReplyInvalid");
+    }
+
     internal static JsonElement ParseReply(JsonElement reply, int id, string command)
     {
         if (reply.GetProperty("id").GetInt32() != id) throw new InvalidDataException("TimeReplyInvalid");
@@ -101,14 +108,17 @@ internal sealed class GameTimeChannel(Uri endpoint, TimeSpan timeout, int maxByt
         if (reply.TryGetProperty("error", out var error))
         {
             if (accepted || reply.EnumerateObject().Count() != 3 || error.ValueKind != JsonValueKind.String ||
-                string.IsNullOrWhiteSpace(error.GetString()) ||
-                command is not ("guarded_press_physical_key" or "guarded_press_game_input_action" or
+                string.IsNullOrWhiteSpace(error.GetString())) throw new InvalidDataException("TimeReplyInvalid");
+            if (ControlledUiChannel.IsDispatch(command)) throw new ControlledUiChannel.Rejection(error.GetString()!);
+            if (command is not ("guarded_press_physical_key" or "guarded_press_game_input_action" or
                     "guarded_set_game_input_action" or "guarded_release_game_input_action"))
                 throw new InvalidDataException("TimeReplyInvalid");
             throw GameInputRejectedException.FromHost(error.GetString()!);
         }
         if (!accepted) throw new InvalidDataException("TimeReplyInvalid");
-        return reply.GetProperty("result").Clone();
+        var result = reply.GetProperty("result");
+        RequireDistinct(result);
+        return result.Clone();
     }
 
     public IGameTimeChannel NewObserver() => new GameTimeChannel(endpoint, timeout, maxBytes, verify);

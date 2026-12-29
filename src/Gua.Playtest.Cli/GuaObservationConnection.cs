@@ -137,7 +137,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         // running Scenario permission to continue in a different game session.
         boundSession ??= (identity.SourceId, identity.SessionEpoch);
         RequireBoundSession(identity.SourceId, identity.SessionEpoch);
-        if (enableClick && Click is null) Click = observations.CreateGuardedUiClick(Dispatch.Click);
+        if (enableClick && Click is null) Click = observations.CreateGuardedUiClick(Dispatch.Click, TimeControl, verifyOwner);
         if (Click is not null) RequireBoundSession(Click.SourceId, Click.SessionEpoch);
         Input ??= CreateInput?.Invoke(observations);
         if (Input is not null) RequireBoundSession(Input.SourceId, Input.SessionEpoch);
@@ -354,7 +354,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             throw new PreparationException(PreparationStage.Identity, PreparationCode.OutstandingRequests);
         if (includePrecondition && !observations.SubscriptionMatches(before))
             throw new PreparationException(PreparationStage.Synchronize, PreparationCode.StaleObservation);
-        IReadOnlyList<BridgeReadCollection> collections = requests.Count == 0 ? [] : observations.ReadConditionBatch(requests, before);
+        IReadOnlyList<BridgeReadCollection> collections = requests.Count == 0 ? [] : observations.ReadConditionBatch(requests, before, minimumFrame);
         if (minimumFrame > 0 && collections.SelectMany(c => c.Reads).Any(r =>
             r.Identity is { Source: "ui" } ui && ui.FrameSequence < minimumFrame))
             throw new InvalidOperationException("TimeObservationStale");
@@ -503,7 +503,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             if (Click?.Receipt is not { State: GuaRemoteDispatchState.Completed, Succeeded: true })
                 throw new InvalidOperationException("PreviousClickUnconfirmed");
             Click.Dispose();
-            Click = observations.CreateGuardedUiClick(Dispatch.Click);
+            Click = observations.CreateGuardedUiClick(Dispatch.Click, TimeControl, verifyOwner);
             RequireBoundSession(Click.SourceId, Click.SessionEpoch);
             return true;
         });
