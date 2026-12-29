@@ -73,7 +73,7 @@ public sealed class GuaRunArtifactWriter : IAsyncDisposable
                 MaxQueueItems = options.MaxQueueItems, MaxArtifactBytes = options.MaxArtifactBytes,
                 MaxAttachmentBytes = options.MaxAttachmentBytes, MaxEventBytes = options.MaxEventBytes,
                 FlushTimeout = options.FlushTimeout
-            }), redact, sensitiveField, redactText, maxStringChars, maxFileBytes, maxJsonNodes);
+            }), redact, sensitiveField, redactText, maxStringChars, maxFileBytes, maxJsonNodes, profile);
         }
         catch
         {

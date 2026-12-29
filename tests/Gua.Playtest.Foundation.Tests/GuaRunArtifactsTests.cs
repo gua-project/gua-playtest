@@ -390,6 +390,57 @@ public sealed partial class GuaRunArtifactsTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => capture.CompleteAsync(Outcome(primary), DateTimeOffset.UtcNow));
     }
 
+    [Theory]
+    [InlineData("none")]
+    [InlineData("simulationScope")]
+    [InlineData("requestId")]
+    public async Task TimedResultsKeepSeparateBudgetsAndTruncatedEvidenceWithoutValues(string sensitive)
+    {
+        var redactor = new PersistenceRedactor([Secret], [sensitive]);
+        var store = RunArtifactStore.Create(root, Limits, redactor);
+        await using var capture = new GuaRunArtifacts(store, Metadata, Limits, Options(), redactor);
+        var first = new GuaTimedInputResult(0, 0, 5, 101, 10, null, true, 0);
+        var result = new GuaTimedSegmentResult(GuaSegmentOutcome.Succeeded,
+            [first, new(1, 200, 31, 102, 36, null, true, 0)], true, true, null)
+        {
+            Clock = GuaSegmentClock.Simulation, SimulationScope = "gameLogic",
+            MaxLatenessMilliseconds = 50, ExecutionTimeoutMilliseconds = 700, CleanupTimeoutMilliseconds = 250
+        };
+        capture.RecordTimedResult(result);
+        capture.RecordTimedResult(result with
+        {
+            Outcome = GuaSegmentOutcome.Cancelled, FailureCode = "caller-cancelled", MaxLatenessMilliseconds = 0,
+            Inputs = [first with { RequestId = 103 }, new(1, 200, null, null, null, null, null, null)]
+        });
+        var primary = Primary(true); await Confirm(capture, primary);
+        var completed = await capture.CompleteAsync(Outcome(primary), DateTimeOffset.UtcNow);
+        if (sensitive != "none")
+        {
+            Assert.Equal(ArtifactState.CaptureFailed, completed.Receipts[0].State);
+            Assert.Null(completed.Receipts[0].FileName);
+            return;
+        }
+        Assert.Equal(ArtifactState.Saved, completed.Receipts[0].State);
+        Assert.Empty(GuaTraceReader.Read(capture.Trace.ArtifactPath).Issues);
+        var results = Directory.GetFiles(Path.Combine(capture.Trace.ArtifactPath, "attachments"), "*.json")
+            .Select(path => JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(path)).GetProperty("result"))
+            .OrderByDescending(item => item.GetProperty("maxLatenessMilliseconds").GetInt32()).ToArray();
+        Assert.Equal([50, 0], results.Select(x => x.GetProperty("maxLatenessMilliseconds").GetInt32()));
+        Assert.All(results, item =>
+        {
+            Assert.Equal("gameLogic", item.GetProperty("simulationScope").GetString());
+            Assert.Equal(700, item.GetProperty("executionTimeoutMilliseconds").GetInt32());
+            Assert.Equal(250, item.GetProperty("cleanupTimeoutMilliseconds").GetInt32());
+            var input = item.GetProperty("inputs")[0];
+            Assert.Equal(5, input.GetProperty("sentMilliseconds").GetDouble());
+            Assert.Equal(10, input.GetProperty("resultReceivedMilliseconds").GetDouble());
+            Assert.Equal(JsonValueKind.Null, input.GetProperty("hostAppliedMilliseconds").ValueKind);
+            Assert.False(input.TryGetProperty("value", out _));
+        });
+        Assert.Equal("103", results[1].GetProperty("inputs")[0].GetProperty("requestId").GetString());
+        Assert.Equal(JsonValueKind.Null, results[1].GetProperty("inputs")[1].GetProperty("sentMilliseconds").ValueKind);
+    }
+
     [Fact]
     public async Task Underlying_attachment_limit_cannot_become_a_saved_or_omitted_receipt()
     {

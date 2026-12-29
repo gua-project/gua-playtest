@@ -25,7 +25,7 @@ internal static class SingleUiDriver
         {
             var capture = createRecording?.Invoke(click);
             return capture is null ? click.Click(targetId, before, caller) : capture.Start(before, run.Limits.WaitTimeout, caller);
-        }, click.Poll, record, () => { verifyOwner(); connection.VerifySequenceDispatch(click); }, caller, waitForGoal,
+        }, click.Poll, record, () => { verifyOwner(); connection.VerifySequenceDispatch(click, caller); }, caller, waitForGoal,
             connection.RetireAfterConfirmation(click));
     }
 }
@@ -77,6 +77,13 @@ internal static class GuardedActionDriver
                     // Poll only the dedicated guarded connection. A synchronous
                     // first poll must not prevent the monitor from arming its timer.
                     var receipt = await Task.Run(poll, token).ConfigureAwait(false);
+                    if (run.Stepping && receipt is { State: GuaRemoteDispatchState.Completed, Succeeded: true } &&
+                        !operation.DispatchClosedByGoal)
+                    {
+                        // Preserve the one-shot host reply even if stepping or owner verification fails.
+                        record(receipt.AwaitConfirmation());
+                        await run.GameTime!.StepAsync(token, operation.VerifyStepBoundary).ConfigureAwait(false);
+                    }
                     if (receipt.State != GuaRemoteDispatchState.Enqueued) return receipt;
                     await clock.DelayAsync(TimeSpan.FromMilliseconds(25), token);
                 }

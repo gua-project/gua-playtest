@@ -1,4 +1,4 @@
-# Windows, Godot 4.7 and a trusted gua-sample-godot checkout plus the Windows Gua 1.4.1 add-on.
+# Windows, Godot 4.7 and a trusted gua-sample-godot checkout plus the Windows Gua 1.5.5 add-on.
 # Run an isolated copy. Never accept a plan, reset a running game, or reuse a user's save.
 param(
     [Parameter(Mandatory)][string]$Cli,

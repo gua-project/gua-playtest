@@ -52,6 +52,7 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
     private readonly List<ObservationReference> observations = [];
     private readonly List<DecisionReference> decisions = [];
     private readonly List<DispatchReference> dispatches = [];
+    private readonly List<GuaTimedSegmentResult> timedResults = [];
     private readonly PersistenceRedactor redactor;
     internal DispatchReference[] Dispatches { get { lock (gate) return dispatches.ToArray(); } }
     private readonly Dictionary<string, string> observationIds = new(StringComparer.Ordinal);
@@ -89,6 +90,19 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
             new("recordVideo", recordVideo ? "true" : "false", recordVideo ? "explicit-command" : "default-off")
         ];
     }
+    // The SDK has frozen its inputs. Retain each returned two-edge result,
+    // including a truncated prefix. Defer schema validation and Trace I/O until
+    // postprocessing so capture cannot spend the remaining execution window.
+    internal void RecordTimedResult(GuaTimedSegmentResult result)
+    {
+        lock (gate)
+        {
+            if (completionAttempted || captureFailed) return;
+            if (timedResults.Count >= maxReferences || result.Inputs.Count > 2) { captureFailed = true; return; }
+            timedResults.Add(result);
+        }
+    }
+
     /// <summary>Storage failure evidence only; never changes the Run's primary outcome.</summary>
     public void MarkCaptureFailure() { lock (gate) captureFailed = true; }
 
@@ -432,6 +446,7 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
             if (completionAttempted || primary != original.Primary) throw new InvalidOperationException("TraceCompletionStateInvalid");
             completionAttempted = true;
             cleanup = observations.Where(x => x.Boundary == ObservationBoundary.AfterCleanup).ToArray();
+            foreach (var result in timedResults) Trace.AttachTimedResult(result);
             var step = Trace.BeginStep(GuaTraceStepKind.Lifecycle, "Postprocessing");
             captureFailed |= !Trace.RecordStructural(step, "runner.postprocessing", JsonSerializer.SerializeToElement(new
                 { complete = original.PostProcessingComplete, reasons = original.PostProcessing.Select(x => x.Reason.ToString()).ToArray() }));

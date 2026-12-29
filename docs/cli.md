@@ -4,6 +4,8 @@
 
 ## コマンドを選ぶ
 
+実行種別と独立に [Real-time、Step-based、Slow-motion](game-time.md) を指定できます。対応するローカル起動でのみ時間制御を利用できます。
+
 | コマンド | ゲームへの接続と入力 | 結果の読み方 |
 | --- | --- | --- |
 | [`init`](authoring.md#init) | なし | 購入例、ローカルスキーマと一括検証の設定を生成します。`--agent codex` で [Codex Skill](authoring.md#codex-skill) を追加できます。 |
@@ -52,6 +54,7 @@ plan review --managed-root <private-root> --plan <managed-plan.json> [--trial <t
 plan accept --managed-root <private-root> --plan <managed-plan.json> --trial <trial-id> --approve --approve-expectations
 report --allow-root <existing-directory> --trace <saved-trace-directory> [--output <new-html>]
 report --allow-root <existing-directory> --run <saved-run-directory> [--output <new.html>]
+report --allow-root <existing-directory> --run <saved-run-directory> --json --time-summary
 report --allow-root <existing-directory> --run <saved-run-directory> --json --qa-checkpoint <id> [--qa-checkpoint <id> ...] --approve-sharing <run-id> --reviewed-for-secrets
 explore --allow-root <existing-directory> --scenario <file> --environment <file>
 replay --allow-root <existing-directory> --plan <file> --environment <file>
@@ -137,7 +140,7 @@ QA の回数は初期成立を含み、時刻はマイクロ秒です。確認�
 
 操作を実行する信頼済みの呼び出し側は、Environment v1 にない起動方式、実行ファイル、基準となる時計、認証ポリシーを明示し、実際のゲームビルドを確認します。Plan の時間規則（シミュレーションを含む）を守り、許可と資源上限を現在のホスト権限に合わせて絞ります。準備と保存に渡す秘密は必要なものに限ります。実行時に適用した秘密を含まない条件のハッシュと、入力 Environment のハッシュは個別に保持します。不足する入力を既定値で補うことはできません。
 
-Gua.Testing 1.4.1 の API を使う経路でも、ホスト側で状態確認と操作受付を一体として行える必要があります。ローカルのロックや形式だけのリースではその保証を満たせません。一般の Explore を実ゲームへつなぐには、承認済みの隔離された実 Codex プロバイダーも必要です。Run や試行の成功は実際の実行結果から記録します。
+Gua.Testing 1.5.5 の API を使う経路でも、ホスト側で状態確認と操作受付を一体として行える必要があります。ローカルのロックや形式だけのリースではその保証を満たせません。一般の Explore を実ゲームへつなぐには、承認済みの隔離された実 Codex プロバイダーも必要です。Run や試行の成功は実際の実行結果から記録します。
 
 ## Run の終了コード
 
@@ -368,7 +371,7 @@ IP、共有キー、ビルド、保存先を変更したら、同じ実機を選
 
 #### 接続プロファイルを明示する場合
 
-Windows または macOS で Gua 1.4.1 の開発用ゲームを前面に置き、上記の手順で共有キーを登録する。
+Windows または macOS で Gua 1.5.5 の開発用ゲームを前面に置き、上記の手順で共有キーを登録する。
 Environment の `connection.endpoint` と `buildId` はローカルプロファイルの `endpoint` と `build` に合わせる。
 `connection.credential` は省略する。Run は端末を予約し、観測と guarded dispatch の接続ごとに SDK で認証する。
 接続解放を確認できない場合や Runner が異常終了した場合は端末予約が残る。復旧前に [端末予約の確認手順](preparation.md#ios-開発端末への配置) に従う。ゲームの起動・終了は端末側で行う。プロファイル、入力、出力先は明示した許可ルートの配下に置く。

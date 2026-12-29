@@ -135,6 +135,9 @@ public sealed class RunSession
     public bool GoalVerified => State is ExecutionState.Completing or ExecutionState.Finished ? frozenGoalVerified : goalVerified;
     internal bool HasSuccessCondition => success is not null;
     public TimeSpan? RunningOrigin { get; private set; }
+    private long? realElapsedUs;
+    internal IGameTimeBoundary? GameTime { get; }
+    internal bool Stepping => GameTime?.Settings.Mode == GameTimeSettings.Step;
     public TimeSpan NextRealEvaluationAt => State == ExecutionState.Preparing ? preparationOrigin + Limits.PreparationTimeout :
         operations.Where(x => x.IsOpen).Select(x => x.NextDeadline).Append(RunningOrigin!.Value + Limits.MaxDuration).Min();
     public IReadOnlyList<RunEvent> Events => events.AsReadOnly();
@@ -205,11 +208,13 @@ public sealed class RunSession
     public bool ActionsClosing => State != ExecutionState.Running || executorClosing || callerCancellation.IsCancellationRequested || IsConfirmingWork || HasPendingTerminalEvidence || approvalsClosing || Budget.Exhaustion.HasValue;
     public RunSession(RunLimits limits, IClock realClock, IClock conditionClock,
         PreparedCondition? success = null, PreparedCondition? failure = null,
-        CompletionPolicy policy = CompletionPolicy.OnGoal, ProgressDefinitions? scenarioProgress = null)
+        CompletionPolicy policy = CompletionPolicy.OnGoal, ProgressDefinitions? scenarioProgress = null,
+        IGameTimeBoundary? gameTime = null)
     {
         ArgumentNullException.ThrowIfNull(limits); ArgumentNullException.ThrowIfNull(realClock);
         ArgumentNullException.ThrowIfNull(conditionClock);
         if (!Enum.IsDefined(policy)) throw new ArgumentOutOfRangeException(nameof(policy));
+        GameTime = gameTime;
         Limits = limits; this.realClock = realClock; this.conditionClock = conditionClock;
         validatedRealClock = new ValidatedClock(this, false); validatedConditionClock = new ValidatedClock(this, true);
         this.success = success; this.failure = failure; this.policy = policy;
@@ -640,6 +645,14 @@ public sealed class RunSession
                 IsConfirmingWork || HasQueuedTerminalEvidence || now >= RunningOrigin!.Value + Limits.MaxDuration || Budget.Closed ||
                 (!finalPlannerPermit && ActionsClosingWithoutProbe)) return null;
             var actionTimeout = segment.ExecutionTimeout is { } proposed ? Min(proposed, Limits.ActionTimeout) : Limits.ActionTimeout;
+            if (segment.ReservedCleanup > TimeSpan.Zero && segment.ExecutionTimeout is { } execution)
+            {
+                var cap = Min(now + Min(window, Limits.ActionTimeout), RunningOrigin.Value + Limits.MaxDuration);
+                var required = execution + segment.ReservedCleanup;
+                if (cap - now <= required) return null;
+                segment = segment with { LatestStart = cap - required };
+                actionTimeout = required;
+            }
             if (segment.Duration > TimeSpan.Zero)
             {
                 var deadline = Min(now + Min(window, actionTimeout), RunningOrigin.Value + Limits.MaxDuration);
@@ -670,13 +683,16 @@ public sealed class RunSession
         public bool ConfirmResponse() => !consumed && request.ConfirmResult();
         public ApprovedOperation? Approve(int actionCount, TimeSpan observationWindow)
             => ApproveCore(actionCount, observationWindow, null);
+        internal ApprovedOperation? ApproveStepWait(TimeSpan observationWindow)
+            => ApproveCore(0, observationWindow, null, requiresSettlement: true);
         internal ApprovedOperation? Approve(int actionCount, TimeSpan observationWindow, SegmentWindow segment)
             => ApproveCore(actionCount, observationWindow, null, segment);
         /// <summary>One finite elapsed wait followed by a separately bounded observation allowance.
         /// Both ceilings and the original global deadline remain enforced; no new decision is charged.</summary>
         public ApprovedOperation? ApproveElapsedWait(TimeSpan duration, TimeSpan observationWindow)
             => ApproveCore(0, observationWindow, duration);
-        private ApprovedOperation? ApproveCore(int actionCount, TimeSpan observationWindow, TimeSpan? elapsedWait, SegmentWindow segment = default)
+        private ApprovedOperation? ApproveCore(int actionCount, TimeSpan observationWindow, TimeSpan? elapsedWait,
+            SegmentWindow segment = default, bool requiresSettlement = false)
         {
             var approvalDeadline = request.NextDeadline;
             if (owner.IsConfirmingWork || consumed || !request.IsOpen || owner.ReadReal() >= approvalDeadline || owner.State != ExecutionState.Running) return null;
@@ -684,7 +700,7 @@ public sealed class RunSession
             if (owner.lastReal >= approvalDeadline) return null;
             return owner.Approve(actionCount, observationWindow, true, approvalDeadline,
                 new(request.ResultConfirmed ? RunReason.WaitExpired : RunReason.PlannerTimeout, RunPhase.Execution,
-                    request.ResultConfirmed ? RunOrigin.Host : RunOrigin.Planner), elapsedWait, segment: segment);
+                    request.ResultConfirmed ? RunOrigin.Host : RunOrigin.Planner), elapsedWait, requiresSettlement, segment);
         }
         public void CompleteWithoutOperation() { consumed = true; request.Complete(); }
     }
@@ -694,6 +710,7 @@ public sealed class RunSession
         private readonly RunSession owner;
         public TimeSpan Deadline { get; }
         public TimeSpan ResultDeadline { get; }
+        private TimeSpan DispatchDeadline => ResultDeadline - segment.ReservedCleanup;
         internal TimeSpan ResultWindow { get; }
         private TimeSpan resultConfirmedAt;
         private readonly TimeSpan? waitCompletesAt, observationWindow;
@@ -724,6 +741,21 @@ public sealed class RunSession
         // Correlation settles exactly one delivery. Keep AwaitsSettlement
         // for the whole operation until playback also confirms its cleanup.
         internal bool HasReplayReceipt(int index) => replayReceipts?.Contains(index) == true;
+        internal void VerifyStepBoundary()
+        {
+            // Probe outside the short authority gate. Both the lifecycle probe
+            // and the clock can publish a terminal cause or cancel this caller.
+            owner.SampleLifecycle();
+            var now = owner.ReadReal();
+            lock (owner.arbitrationGate)
+            {
+                owner.callerCancellation.ThrowIfCancellationRequested();
+                if (!IsOpen || ResultConfirmed || owner.State != ExecutionState.Running || owner.AbandonedEvaluation ||
+                    DispatchClosedByGoal || owner.executorClosing || owner.HasQueuedTerminalEvidence ||
+                    now >= DispatchDeadline || owner.lastReal >= DispatchDeadline)
+                    throw new InvalidOperationException("StepWindowClosed");
+            }
+        }
         internal int? ConfirmReplayAction(int index, bool succeeded)
         {
             // The transport poll may itself cross the result deadline.
@@ -731,7 +763,7 @@ public sealed class RunSession
             lock (owner.arbitrationGate)
             {
                 if (!IsOpen || owner.State != ExecutionState.Running || owner.AbandonedEvaluation ||
-                    now >= ResultDeadline || owner.lastReal >= ResultDeadline) return null;
+                    now >= DispatchDeadline || owner.lastReal >= DispatchDeadline) return null;
                 if (ResultConfirmed || Actions?.Deliveries[index] != DeliveryState.Sent || !(replayReceipts ??= []).Add(index))
                     throw new InvalidOperationException("ReplayReceiptInvalid");
                 failedReplayAction |= !succeeded;
@@ -815,34 +847,43 @@ public sealed class RunSession
             // The second probe can block for any send, including a release or
             // the last offset. No delivery may cross its result deadline.
             var sampled = owner.ReadReal();
-            if (replay && sampled >= ResultDeadline)
+            if (replay && sampled >= DispatchDeadline)
+            {
+                // Before the first timed input, only the cleanup reserve remains.
+                // Preserve the budget refusal while the result window is still open.
+                if (index == 0 && verifySchedule is not null && sampled < ResultDeadline)
+                    throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
                 throw new RunFailureException(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
+            }
             // Gua records the send timestamp inside the schedule guard. Reject
             // known shortfalls first. Keep the post-guard check for a slow probe.
-            if (verifySchedule is not null && index == 0 && sampled < ResultDeadline &&
-                ResultDeadline - sampled <= segment.AfterFirstInput)
+            if (index == 0 && sampled >= segment.LatestStart)
+                throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
+            if (verifySchedule is not null && index == 0 && sampled < DispatchDeadline &&
+                DispatchDeadline - sampled <= segment.AfterFirstInput)
                 throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
             // Run Gua's one-shot schedule guard after *all* provider probes.
             // Never call another provider between this guard and reservation.
             var guardStart = verifySchedule is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
-            if (verifySchedule is not null && sampled < ResultDeadline) verifySchedule();
+            if (verifySchedule is not null && sampled < DispatchDeadline) verifySchedule();
             lock (owner.postedExceptionGate)
             {
                 var cancelled = owner.callerCancellation.IsCancellationRequested;
                 if (replay && cancelled) throw new OperationCanceledException(owner.callerCancellation);
                 if (owner.IsConfirmingWork || owner.executorClosing || cancelled || owner.HasQueuedTerminalEvidence ||
-                    !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running || now >= ResultDeadline || owner.lastReal >= ResultDeadline)
+                    !IsOpen || ResultConfirmed || DispatchClosedByGoal || owner.State != ExecutionState.Running || now >= DispatchDeadline || owner.lastReal >= DispatchDeadline)
                     throw new InvalidOperationException("OperationClosed");
                 // A blocking simulation probe cannot extend the remaining
                 // real-time budget or leave too little time for a release.
-                var remaining = ResultDeadline - owner.lastReal;
+                var remaining = DispatchDeadline - owner.lastReal;
                 if (verifySchedule is not null)
                 {
-                    remaining = Min(remaining, ResultDeadline - sampled - System.Diagnostics.Stopwatch.GetElapsedTime(guardStart));
+                    remaining = Min(remaining, DispatchDeadline - sampled - System.Diagnostics.Stopwatch.GetElapsedTime(guardStart));
                     if (remaining <= TimeSpan.Zero)
                         throw new RunFailureException(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
                 }
-                if (index == 0 && remaining <= segment.AfterFirstInput)
+                if (index == 0 && (remaining <= segment.AfterFirstInput ||
+                    segment.LatestStart is { } latest && DispatchDeadline - remaining >= latest))
                     throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
                 // Reuse the last validated real clock. No provider may intervene after the schedule guard.
                 Actions!.BeginDispatch(index, owner.lastReal);
@@ -939,7 +980,7 @@ public sealed class RunSession
         // completion evidence eligible even though the provider unit was revoked.
         // Collect only already-known completion; never infer it from a stalled task.
         if (State == ExecutionState.Running) CollectCompletionEvidence(cycle, active.ExecutionComplete || executionComplete);
-        return PublishPrimary(cycle.Distinct().ToList(), lastReal);
+        return PublishPrimary(cycle.Distinct().ToList(), lastReal, terminalSample: false);
     }
     private void RecordEmergencyException(Exception exception)
         => RecordExceptionCore(exception, emergency: true);
@@ -1087,7 +1128,7 @@ public sealed class RunSession
                     cycle.AddRange(pendingEvents); pendingEvents.Clear();
                     CollectCompletionEvidence();
                 }
-                if (cycle.Count == 0 || closingSampleComplete) return PublishPrimary(cycle, lastReal);
+                if (cycle.Count == 0 || closingSampleComplete) return PublishPrimary(cycle, lastReal, terminalSample: !clockRejected);
                 if (currentEvaluation.Value is { } frame) frame.Evidence = cycle.ToArray();
             }
             // Late token/deadline evidence takes the same closing sample as an
@@ -1110,7 +1151,7 @@ public sealed class RunSession
         else if (State == ExecutionState.Preparing && lastReal >= preparationOrigin + Limits.PreparationTimeout)
             Add(new(RunReason.PreparationTimeout, RunPhase.Preparation, RunOrigin.Clock));
     }
-    private PrimaryResult? PublishPrimary(List<RunEvent> cycle, TimeSpan now)
+    private PrimaryResult? PublishPrimary(List<RunEvent> cycle, TimeSpan now, bool terminalSample)
     {
         // Budget exhaustion is terminal only after the final approved result/observation opportunity.
         // A verified success in that final unit wins over mere exhaustion; errors/cancel/deadline still win.
@@ -1128,6 +1169,7 @@ public sealed class RunSession
             .OrderBy(x => Priority(x.Reason)).ThenBy(x => x.Reason).ThenBy(x => x.Phase).ThenBy(x => x.Origin).FirstOrDefault();
         if (chosen is not null)
         {
+            if (terminalSample && RunningOrigin is { } origin && now >= origin) realElapsedUs = (now - origin).Ticks / 10;
             frozenGoalVerified = goalVerified;
             frozenCheckpoints = CheckpointMonitor?.Snapshot() ?? [];
             Primary = new(Status(chosen.Reason), chosen); State = ExecutionState.Completing;
@@ -1333,7 +1375,10 @@ public sealed class RunSession
     {
         Require(ExecutionState.Completing); State = ExecutionState.Finished;
         return new(Primary!, Array.AsReadOnly(events.ToArray()), Array.AsReadOnly(postProcessing.ToArray()), Array.AsReadOnly(exceptions.ToArray()))
-            { Checkpoints = frozenCheckpoints };
+            {
+                Checkpoints = frozenCheckpoints, RealElapsedUs = realElapsedUs,
+                RealMissingReason = realElapsedUs.HasValue ? null : RunningOrigin.HasValue ? "clock-unavailable" : "no-running-interval"
+            };
     }
     public RunSnapshot CapturePrimary()
     {

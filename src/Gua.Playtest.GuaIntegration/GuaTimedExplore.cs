@@ -50,6 +50,7 @@ public sealed class GuaTimedExplore(IGuaTimedSegmentHost host, GuaReplayTimingPo
                     i.Kind == GuaGameInputKind.Cleanup || i.Operation == GuaGameInputOperation.Reset)) return false;
             // Gua owns target, value, lease, hold pairing, offsets and finite execution/cleanup validation.
             GuaTimedSegmentFile.Validate(segment);
+            if (host is GuaGameTime.StepHost step && !step.Supports(segment)) return false;
             prepared = segment with { Inputs = Array.AsReadOnly(segment.Inputs.ToArray()) };
             return true;
         }

@@ -58,6 +58,12 @@ public interface IApprovedSetup
         return ExecuteOperationAsync(index, connection, cancellationToken);
     }
 }
+/// <summary>Optional, registered host control after Setup and before Planner readiness and the synchronized initial sample.</summary>
+public interface IPreparationGameTime
+{
+    bool PrepareGameTime { get; }
+    ValueTask<bool> PrepareTimeAsync(HostIdentity identity, TimeSpan runAndCleanup, CancellationToken token);
+}
 public interface IPreparationConnection
 {
     ValueTask<HostIdentity> IdentifyAsync(CancellationToken cancellationToken);

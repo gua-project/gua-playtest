@@ -91,6 +91,7 @@ public static class CliApplication
             var help = "gua-playtest validate [--diagnostics] --allow-root <existing-directory> <json-or-yaml-file>\ngua-playtest validate --gua-schema <packaged-schema-name> <json-file>\ngua-playtest doctor --native\ngua-playtest plan create|review|accept (see docs/cli.md)\ngua-playtest report --allow-root <root> (--trace <saved-trace-directory> | --run <saved-run-directory>) [--output <new-html>]\ngua-playtest explore --allow-root <root> --scenario <file> --environment <file>\ngua-playtest replay --allow-root <root> --plan <file> --environment <file>\ngua-playtest dashboard --registry <file> --artifact-root <root> --allow-root <root> --port <1024..65535> [--max-file-bytes <256..16777216>]\nUse --json for one final JSON document. Execution requires an approved runtime composition.";
             help += "\ngua-playtest report --run <saved-run-directory> --allow-root <root> --json --qa-checkpoint <id> --approve-sharing <run-id> --reviewed-for-secrets";
             help += "\ngua-playtest report --run <saved-run-directory> --allow-root <root> --json --video-frames <first..last|all>";
+            help += "\ngua-playtest report --run <saved-run-directory> --allow-root <root> --json --time-summary";
             help += "\ngua-playtest report --run <saved-run-directory> --allow-root <root> --json --qa-video preview|<approved-sha256> [--qa-output-root <private-dir> --approve-sharing <run-id> --reviewed-for-secrets]";
             help += "\ngua-playtest explain <diagnostic-code>";
             help += "\ngua-playtest schema export --output <local-directory>";
@@ -113,7 +114,9 @@ public static class CliApplication
             help += "\ngua-playtest cloud-auth forget --origin <https-origin> --project <id> (Windows)";
             help += "\ngua-playtest observe-run --scenario <file> --environment <file> --executable <game.exe> --executable-sha256 <hash> --working-directory <dir> --output-root <private-dir> --allow-root <root> (Windows, observation-only; see docs/observation-runtime.md)";
             help += "\ngua-playtest click-run (same launch options as observe-run) --target-id <explicit-ui-id> (one guarded UI click; see docs/single-ui-runtime.md)";
-            help += "\ngua-playtest input-run (same launch options) --press-action <button-id> ... or --press-key <code> ... (see docs/gua-bridge.md)";
+            help += "\ngua-playtest input-run (same launch options) --press-action <button-id> ... or --press-key <code> ... or --hold-action <button-id> (Step-based only)";
+            help += "\nLocal Run time policy (or Environment.timeControl) --time-mode real-time | step-based --step-ticks <N> | slow-motion --time-scale <ratio>";
+            help += "\nControlled modes require --time-scope gameLogic[,timers,physics] and a matching Debug game_time_v1 owner (see docs/game-time.md).";
             help += "\nApproved fixture load on action commands requires --setup-click <fixture-id>=<ui-id> for launch or --attach-setup-click <fixture-id>=<ui-id> for authenticated attach.";
             help += "\ngua-playtest fixed-click-run (Windows Player launch options) --target-id <id> ... (ordered guarded clicks; see docs/guild-herb.md)";
             help += "\ngua-playtest scripted-explore-run (explicit Windows launch options) --target-id <ui-id> (Player-only scripted Planner/Explore; see docs/scripted-explore-runtime.md)";

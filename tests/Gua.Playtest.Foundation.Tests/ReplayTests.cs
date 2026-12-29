@@ -1481,6 +1481,67 @@ public sealed class ReplayTests
         Assert.DoesNotContain(outcome.Run.Events, e => e.Reason == RunReason.ActionUnconfirmed);
     }
 
+    private sealed class SimulationBoundaryPlayback(CheckpointBoundaryClock clock, int receiptAt, int advanceAt) : IReplayPlayback
+    {
+        public bool UsesSimulationClock => true;
+        public TimeSpan CleanupTimeout => TimeSpan.FromMilliseconds(600);
+        public int Receipts, Advances, Cleanups;
+        public ReplayCheck Check(ReplayBatch batch, bool starting = true) => ReplayCheck.Approved;
+        public async ValueTask<ReplayReceipt> PlayAsync(ReplayBatch batch, IReplayCalls calls, CancellationToken token)
+        {
+            try
+            {
+                // Begin starts later than Runner approval. Its delay cannot extend the execution window.
+                clock.MoveTo(TimeSpan.FromMilliseconds(100));
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    await calls.SendTimedAsync(i, begin =>
+                    {
+                        begin(() => { });
+                        return new ReplaySend<bool>(true, true);
+                    }, token);
+                    var reply = await calls.PollAsync(i, () =>
+                    {
+                        if (i == 0) clock.MoveTo(TimeSpan.FromMilliseconds(receiptAt));
+                        return (true, true, true);
+                    }, token);
+                    if (!reply.Found) return new(ReplayReceiptStatus.Unconfirmed, Receipts, true);
+                    Receipts++;
+                    if (i != 0) continue;
+                    bool allowed = await calls.ReadAsync(() =>
+                    {
+                        clock.MoveTo(TimeSpan.FromMilliseconds(advanceAt));
+                        try { calls.VerifyStepBoundary(); return true; }
+                        catch (InvalidOperationException error) when (error.Message == "StepWindowClosed") { return false; }
+                    }, token);
+                    if (!allowed) return new(ReplayReceiptStatus.Failed, Receipts, true);
+                    Advances++;
+                }
+                return new(ReplayReceiptStatus.Succeeded, Receipts, true);
+            }
+            finally { Cleanups++; }
+        }
+    }
+
+    [Theory]
+    [InlineData(399, 399, 2, 1)]
+    [InlineData(400, 400, 0, 0)]
+    [InlineData(450, 450, 0, 0)]
+    [InlineData(399, 400, 1, 0)]
+    [InlineData(399, 450, 1, 0)]
+    public async Task SimulationReplayKeepsCleanupOutsideConfirmationAndAdvance(int receiptAt, int advanceAt, int receipts, int advances)
+    {
+        using var files = new Fixture(gameInput: true);
+        var clock = new CheckpointBoundaryClock();
+        var playback = new SimulationBoundaryPlayback(clock, receiptAt, advanceAt);
+        var outcome = await Run(await files.Load(), new(clock), playback, clock);
+        Assert.Equal(1, playback.Cleanups);
+        Assert.Equal(receipts, playback.Receipts);
+        Assert.Equal(advances, playback.Advances);
+        Assert.Equal(advances == 1 ? 2 : 1, outcome.Progress.DispatchedSteps);
+        Assert.Equal(advances == 1, outcome.Run.Primary.Status == ResultStatus.Passed);
+    }
+
     [Fact]
     public async Task InsufficientCleanupAtEnqueueCannotCreatePhantomTimedSend()
     {

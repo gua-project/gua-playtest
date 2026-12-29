@@ -21,6 +21,14 @@ public sealed partial class RunArtifactStore
     private long usedBytes;
     private PrimaryResult? primary;
     private bool completionAttempted;
+    public GameTimeReport? TimeControl { get; private set; }
+
+    public void OfferTimeControl(GameTimeReport report)
+    {
+        if (completionAttempted || TimeControl is not null) throw new InvalidOperationException("TimeEvidenceClosed");
+        TimeControl = GameTimeReport.Read(JsonSerializer.SerializeToElement(report, Json))
+            ?? throw new InvalidDataException("TimeEvidenceInvalid");
+    }
     private bool persistenceIncomplete;
     private (RunIdentity Identity, string Hash, JsonElement Copy)? checkpointSource;
     private IReadOnlyList<CheckpointResult>? frozenCheckpoints;
@@ -361,7 +369,7 @@ public sealed partial class RunArtifactStore
             artifacts.Any(x => x.State is ArtifactState.CaptureFailed or ArtifactState.SaveFailed))
             issues.Add(new(PostProcessingReason.ArtifactFailed));
         var completion = Encode(new { kind = "playtestCompletionStorage", storageVersion = 1, runId = RunId,
-            artifacts, observations = cleanupObservations, postProcessing = issues, checkpoints, goalVerified, video });
+            artifacts, observations = cleanupObservations, postProcessing = issues, checkpoints, goalVerified, video, timeControl = TimeControl });
         var document = new ResultDocument(RunId, outcome.Primary.Status, outcome.Primary.Cause.Phase.ToString(),
             outcome.Primary.Cause.Origin.ToString(), outcome.Primary.Cause.Reason.ToString(),
             new(issues.All(x => x.Reason == PostProcessingReason.Cancelled), issues.Select(x => x.Reason.ToString()).Distinct().ToArray()), finishedAt);

@@ -10,7 +10,8 @@ namespace Gua.Playtest.GuaIntegration;
 /// completion. Each step borrows a fresh single-attempt guard from the prepared owner.</summary>
 public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<GuardedUiClick> owner,
     Action<CancellationToken> advance, Action verifyOwner, Action<GuardedUiClick> verifyDispatch,
-    Action<int, GuardedUiReceipt> record, TimeSpan pollInterval) : IReplayPlayback
+    Action<int, GuardedUiReceipt> record, TimeSpan pollInterval,
+    Func<CancellationToken, Action, ValueTask>? step = null) : IReplayPlayback
 {
     private int next;
     private ReplayBatch? approved;
@@ -37,7 +38,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             if (pollInterval <= TimeSpan.Zero || pollInterval > TimeSpan.FromSeconds(1)) throw new ArgumentOutOfRangeException(nameof(pollInterval));
             using var gate = new UiReplayGate(calls, token);
             var context = new Context(policy, owner, advance, verifyOwner, verifyDispatch, record, batch.BeforeStep,
-                recording, calls, gate, token);
+                recording, calls, gate, token, step);
             try
             {
                 await GuaReplayer.ReplayAsync(context, recording, new GuaReplayOptions
@@ -69,7 +70,8 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
 
     private sealed class Context(GuardedUiReplayPolicy policy, Func<GuardedUiClick> owner, Action<CancellationToken> advance,
         Action verify, Action<GuardedUiClick> verifyDispatch, Action<int, GuardedUiReceipt> record, int start,
-        GuaRecording recording, IReplayCalls calls, UiReplayGate gate, CancellationToken token) : IGuaContext
+        GuaRecording recording, IReplayCalls calls, UiReplayGate gate, CancellationToken token,
+        Func<CancellationToken, Action, ValueTask>? step) : IGuaContext
     {
         private GuardedUiClick? active;
         private bool pending;
@@ -82,21 +84,23 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             // A consistent tree from another session still cannot authorize
             // this prepared dispatch. Advancing may replace the guard only.
             var click = owner();
+            if (step is not null && !click.CanStep) throw new InvalidOperationException("ReplayStepOwnerRequired");
             source ??= click.SourceId;
             if (source != click.SourceId) throw new InvalidDataException("ReplayTreeChanged");
             wait.RequireEpoch(click.SessionEpoch);
             return click;
         }
 
-        private T Read<T>(Func<IGuaContext, T> read) => calls.ReadAsync(() =>
+        private T Read<T>(Func<IGuaContext, ulong, T> read) => calls.ReadAsync(() =>
         {
             gate.CheckRead();
             verify();
-            return CurrentOwner().ReadForRecording(read);
+            var current = CurrentOwner();
+            return current.ReadForRecording(context => read(context, current.MinimumFrame));
         }, token).AsTask().GetAwaiter().GetResult();
 
-        public GuaVersion GetVersion() => Read(c => c.GetVersion());
-        public GuaContextStatus GetContextStatus() => Read(c => c.GetContextStatus());
+        public GuaVersion GetVersion() => Read((c, _) => c.GetVersion());
+        public GuaContextStatus GetContextStatus() => Read((c, _) => c.GetContextStatus());
         public string GetUiTreeJson()
         {
             wait.BeforeTreeRead();
@@ -105,7 +109,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             if (active?.Receipt is { State: GuaRemoteDispatchState.Rejected }
                 or { State: GuaRemoteDispatchState.Completed, Succeeded: false })
                 throw new JsonException("ReplayDiagnosticUnavailable");
-            return Read(c => wait.ReadTree(c, policy));
+            return Read((c, minimumFrame) => wait.ReadTree(c, policy, minimumFrame));
         }
 
         public GuaQueryResult Query(GuaSelector selector)
@@ -116,7 +120,7 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
             var target = recording.Steps[Completed].Target!;
             if (selector != BridgeSelectors.Ui(GuardedUiReplayPolicy.Selector(target)))
                 throw new InvalidOperationException("ReplaySelectorChanged");
-            return Read(c => wait.CheckQuery(c.Query(selector)));
+            return Read((c, _) => wait.CheckQuery(c.Query(selector)));
         }
 
         public GuaActionError EnqueueAction(GuaActionRequest request, out ulong requestId)
@@ -204,6 +208,10 @@ public sealed class GuaGuardedUiReplay(GuardedUiReplayPolicy policy, Func<Guarde
                 pending = false;
                 if (result.Succeeded)
                 {
+                    // Worker thread, after the existing owner has accepted the
+                    // correlated completion and before any subsequent wait/read.
+                    if (step is not null && !calls.DispatchClosed.IsCancellationRequested)
+                        step(token, calls.VerifyStepBoundary).AsTask().GetAwaiter().GetResult();
                     wait.Succeeded(Completed);
                     gate.Succeeded();
                 }

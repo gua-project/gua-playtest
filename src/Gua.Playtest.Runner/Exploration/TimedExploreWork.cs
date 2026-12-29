@@ -46,6 +46,15 @@ public sealed class TimedExploreWork(
     {
         internal int Sent { get; private set; }
         public CancellationToken DispatchClosed => calls.DispatchClosed;
+        public void VerifyStepBoundary() => calls.VerifyStepBoundary();
+        public ValueTask<(bool Found, T Result, bool Succeeded)> PollAsync<T>(int index,
+            Func<(bool Found, T Result, bool Succeeded)> poll, CancellationToken token) => calls.ReadAsync(() =>
+        {
+            var reply = poll();
+            if (reply.Found && !calls.AcceptTimedResult(index, reply.Succeeded))
+                throw new InvalidOperationException("TimedResultExpired");
+            return reply;
+        }, token);
         public ValueTask<T> ReadAsync<T>(Func<T> read, CancellationToken token) => calls.ReadAsync(read, token);
         public ValueTask<T> SendAsync<T>(int index, Func<Action, ReplaySend<T>> send, CancellationToken token)
             => throw new InvalidOperationException("TimedGuardRequired");
@@ -53,12 +62,21 @@ public sealed class TimedExploreWork(
         {
             try
             {
-                return await calls.SendTimedAsync(index, before =>
+                Action? rejection = null;
+                var result = await calls.SendTimedAsync(index, before =>
                 {
                     var reply = send(before);
                     if (reply.Enqueued) Sent++;
-                    return new ExploreSend<T>(reply.Value, reply.Enqueued);
+                    else rejection = reply.ConfirmRejection;
+                    return new ExploreSend<T>(reply.Value, reply.Enqueued || rejection is not null);
                 }, token).ConfigureAwait(false);
+                if (rejection is not null)
+                    await calls.ReadAsync(() =>
+                    {
+                        if (calls.AcceptTimedResult(index, false)) rejection();
+                        return true;
+                    }, token).ConfigureAwait(false);
+                return result;
             }
             catch (ExploreDispatchClosedByGoalException) { throw new ReplayDispatchClosedException(); }
         }

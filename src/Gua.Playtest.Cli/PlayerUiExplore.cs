@@ -29,6 +29,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
     private readonly IClock clock;
     private readonly ScriptedExploreOptions? program;
     private readonly Action<GuardedInputReceipt>? recordInput;
+    private readonly Action<Gua.Testing.Recording.GuaTimedSegmentResult>? recordSegment;
     private readonly int maxNodes, maxBytes;
     private readonly Action verify;
     private readonly Action<Exception> connectionFailure;
@@ -43,6 +44,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
     private volatile bool settling;
     private ProjectedPlannerState? latest;
     private PlannerGate? plannerGate;
+    private GuaTimedExplore? timed;
     private ProgressSummary? lastProgress;
     private long sequence;
     private int released;
@@ -59,11 +61,12 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         string[] targets, int maxNodes, int maxBytes, TimeSpan timeout, Action verify, Action<Exception> connectionFailure,
         Action<GuardedUiReceipt> record, Func<GuardedUiClick, GuardedClickRecording> createRecording,
         Action<string, UiSnapshotReads> recordPublic, LivePlanner? live = null,
-        ScriptedExploreOptions? program = null, Action<GuardedInputReceipt>? recordInput = null)
+        ScriptedExploreOptions? program = null, Action<GuardedInputReceipt>? recordInput = null,
+        Action<Gua.Testing.Recording.GuaTimedSegmentResult>? recordSegment = null)
     {
         if (program is not null && live is not null) throw new InvalidOperationException("ExploreProviderConflict");
         this.judgement = judgement; this.clock = clock; this.program = program; this.maxBytes = maxBytes; this.maxNodes = maxNodes;
-        this.recordInput = recordInput;
+        this.recordInput = recordInput; this.recordSegment = recordSegment;
         this.verify = verify; this.record = record; this.createRecording = createRecording;
         this.connectionFailure = connectionFailure;
         this.recordPublic = recordPublic;
@@ -143,7 +146,9 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         verify();
         // Values belong to one immutable native tree bracketed by actual
         // source/profile/epoch checks, rather than separate per-field RPCs.
+        var minimumFrame = judgement().TimeControl?.PublishedFrame ?? 0;
         var snapshot = publicSource.ReadPlayerSnapshot(reads);
+        if (snapshot.Identity.FrameSequence < minimumFrame) throw new InvalidOperationException("TimeObservationStale");
         var capturedAt = clock.Elapsed;
         using var metadata = publicSource.CreateGuardedUiClick();
         var definitionsJson = metadata.GetGameInputActionsJson();
@@ -239,9 +244,9 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
     // allow one fresh handshake under the same deadline. Never retry a click,
     // a protocol or identity mismatch, or an interrupted observation.
     internal static GuardedUiClick AcquireClick(BridgeObservations source, GuardedDispatchProgress<GuardedUiReceipt>? progress,
-        Action verify, Action<Exception> connectionFailure, CancellationToken token)
+        Action verify, Action<Exception> connectionFailure, CancellationToken token, GuaGameTime? time = null)
     {
-        try { return source.CreateGuardedUiClick(progress); }
+        try { return source.CreateGuardedUiClick(progress, time, verify); }
         catch (WebSocketException error) when (error.InnerException is HttpRequestException
             { HttpRequestError: HttpRequestError.ConnectionError, InnerException: SocketException })
         {
@@ -249,7 +254,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
             token.ThrowIfCancellationRequested();
             verify();
             token.ThrowIfCancellationRequested();
-            return source.CreateGuardedUiClick(progress);
+            return source.CreateGuardedUiClick(progress, time, verify);
         }
     }
 
@@ -263,18 +268,19 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
             try
             {
                 var dispatch = judgement().Dispatch;
-                click = AcquireClick(source, dispatch.Click, verify, connectionFailure, token);
+                click = AcquireClick(source, dispatch.Click, verify, connectionFailure, token, judgement().TimeControl);
                 token.ThrowIfCancellationRequested();
                 // Stage the immutable basis before entering the SDK. Only the
                 // guard's separate publication establishes a dispatch attempt.
                 dispatch.ClickProposal = DecisionReference ?? throw new InvalidOperationException("ExploreProposalMissing");
-                if (Live is null)
-                    return selected is null ? createRecording(click).Start(before, timeout, token) : click.Click(selected, before, token);
-                return click.Click(selected!, () =>
+                void Guard()
                 {
-                    if (!Live.BeginDispatch(dispatch.ClickProposal.DecisionRequestId, before))
+                    if (judgement().TimeControl is { Controlled: true }) judgement().VerifySequenceDispatch(click, token);
+                    if (Live is null) before();
+                    else if (!Live.BeginDispatch(dispatch.ClickProposal.DecisionRequestId, before))
                         throw new RunFailureException(new(RunReason.PlannerConnectionFailure, RunPhase.Execution, RunOrigin.Planner));
-                }, token);
+                }
+                return selected is null ? createRecording(click).Start(Guard, timeout, token) : click.Click(selected, Guard, token);
             }
             finally { Volatile.Write(ref activeRead, null); }
         }
@@ -296,7 +302,21 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         IPlanner<PlannerInputDocument, PlannerReply> planner = Live is not null ? Live :
             new Script(program?.Proposals.Decisions ?? [clicks.Values.Single()], program is null && !hasSuccess);
         var gate = plannerGate = new PlannerGate(run, clock, this, runId, publicObjective, limits, publicCheckpoints);
-        return ExploreDriver.ExecuteRunningAsync(run, gate, planner, this, new Work(this, run.Limits.WaitTimeout),
+        IExploreWork work = new Work(this, run.Limits.WaitTimeout);
+        if (program is not null && judgement().TimeControl is { SupportsTimedSegments: true } time)
+        {
+            var host = new GuaGameTime.StepHost(time, program.Buttons, maxNodes,
+                () => JsonSerializer.SerializeToElement(latest!.ActionDefinitions), new(runId, () =>
+                {
+                    var progress = judgement().Dispatch;
+                    progress.InputDecisionId = DecisionReference!.DecisionRequestId;
+                    return progress.Input;
+                }, recordInput!, recordSegment));
+            timed = new(host, new(limits.MaxSegmentMilliseconds, limits.MaxLatenessMilliseconds,
+                limits.CleanupTimeoutMilliseconds, Gua.Testing.Recording.GuaSegmentClock.Simulation, false, false));
+            work = new TimedExploreWork(timed.PlayAsync, work);
+        }
+        return ExploreDriver.ExecuteRunningAsync(run, gate, planner, this, work,
             progress, limits, Frame(prepared.Boundary.InitialObservation, new(latest!, null)),
             _ => ValueTask.FromResult(true), cleanup, caller, summary => lastProgress = summary);
     }
@@ -410,15 +430,18 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
     private string? Target(JsonObject proposal) =>
         clicks.FirstOrDefault(pair => JsonNode.DeepEquals(pair.Value, proposal)).Key;
 
-    public bool InputsNeutral => true; // Only instantaneous clicks/presses. No owner may acquire a hold.
+    public bool InputsNeutral => timed?.InputsNeutral ?? true;
     public bool RequiresResynchronization => Volatile.Read(ref released) != 0 || latest is null ||
         program is not null && latest.Observation["reads"]!.AsArray().Any(r => r!["status"]!.GetValue<string>() is "stale" or "gap");
     private bool Finish(JsonObject proposal) => Live is null && proposal["kind"]?.GetValue<string>() == "finish";
     public bool CheckPermissions(JsonObject proposal) => program is null ? Finish(proposal) || Target(proposal) is not null
         : Permitted(program, proposal);
-    public bool CheckDefinitions(JsonObject proposal) => program is null ? CheckPermissions(proposal) : DefinitionsCurrent(proposal, latest!);
-    public bool CheckClock(JsonObject proposal) => program is null ? CheckPermissions(proposal) : proposal["mode"]?.GetValue<string>() != "timed";
-    public bool CheckInputBoundary(JsonObject proposal) => CheckPermissions(proposal);
+    public bool CheckDefinitions(JsonObject proposal) => program is null ? CheckPermissions(proposal) :
+        timed is null && proposal["segment"] is not null || DefinitionsCurrent(proposal, latest!);
+    public bool CheckClock(JsonObject proposal) => program is null ? CheckPermissions(proposal) :
+        proposal["mode"]?.GetValue<string>() != "timed" || timed?.CheckClock(proposal) == true;
+    public bool CheckInputBoundary(JsonObject proposal) => CheckPermissions(proposal) &&
+        (proposal["mode"]?.GetValue<string>() != "timed" || timed?.CheckInputBoundary(proposal) == true);
     public bool CheckContext(JsonObject proposal, ProjectedPlannerState basis)
     {
         if (program is not null) return RelevantContextCurrent(proposal, basis);

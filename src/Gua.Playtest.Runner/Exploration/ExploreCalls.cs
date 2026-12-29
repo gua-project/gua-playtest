@@ -15,6 +15,9 @@ internal sealed class ExploreCalls(ApprovedDecision decision) : IExploreCalls, I
     private readonly CancellationTokenSource closed = new();
     private readonly CancellationTokenSource goal = new();
     internal CancellationToken DispatchClosed => goal.Token;
+    internal ValueTask<bool> SingleSentAsync(CancellationToken token) => Enqueue(() => decision.SingleSent, token);
+    internal void VerifyStepBoundary() => decision.VerifyStepBoundary();
+    internal bool AcceptTimedResult(int index, bool success) => decision.AcceptTimedResult(index, success);
     private readonly GuardedSubmission submission = new();
     internal Task ObservationReady => submission.Ready;
     public ValueTask<T> ReadAsync<T>(Func<T> read, CancellationToken token) => Enqueue(read, token);

@@ -139,6 +139,8 @@ public static class ExploreDriver
         {
             run.Evaluate(cancelled: cancellationToken.IsCancellationRequested);
             if (run.Primary is not null) break;
+            if (run.GameTime is { Active: false })
+                throw new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Clock));
             if (gate.RequiresResynchronization())
             {
                 if (!await RecoverObservationAsync().ConfigureAwait(false)) return false;
@@ -279,12 +281,19 @@ public static class ExploreDriver
             }
         }
 
-        async ValueTask<ExploreReceipt> ExecuteWorkAsync(JsonObject proposal, IExploreCalls ownerCalls, CancellationToken token)
+        async ValueTask<ExploreReceipt> ExecuteWorkAsync(JsonObject proposal, ExploreCalls ownerCalls, CancellationToken token)
         {
             var kind = proposal["kind"]!.GetValue<string>();
             if (kind == "finish") return new(ExploreWorkStatus.Completed, true);
             if (kind == "wait" && proposal["durationMilliseconds"] is { } duration)
             {
+                if (run.Stepping)
+                {
+                    // A finite neutral window advances exactly one approved quantum.
+                    // Never delay against a stopped simulation clock.
+                    await run.GameTime!.StepAsync(token, ownerCalls.VerifyStepBoundary).ConfigureAwait(false);
+                    return new(ExploreWorkStatus.Completed, true);
+                }
                 var span = TimeSpan.FromMilliseconds(duration.GetValue<long>());
                 var boundary = run.AuthoritativeConditionClock.Elapsed + span;
                 await run.AuthoritativeConditionClock.DelayAsync(span, token).ConfigureAwait(false);
@@ -292,7 +301,23 @@ public static class ExploreDriver
                     throw new RunFailureException(new(RunReason.InvalidContract, RunPhase.Execution, RunOrigin.Clock));
                 return new(ExploreWorkStatus.Completed, true);
             }
-            try { return await work.ExecuteAsync((JsonObject)proposal.DeepClone(), ownerCalls, token).ConfigureAwait(false); }
+            try
+            {
+                var result = await work.ExecuteAsync((JsonObject)proposal.DeepClone(), ownerCalls, token).ConfigureAwait(false);
+                // Timed work owns its entire interval, including the normal release.
+                // A single instantaneous input leaves no hold to carry into the step.
+                if (run.Stepping && kind == "execute" && proposal["mode"]?.GetValue<string>() == "single" &&
+                    result is { Status: ExploreWorkStatus.Completed, InputsNeutral: true } &&
+                    !ownerCalls.DispatchClosed.IsCancellationRequested)
+                {
+                    // An adapter can catch a guard failure or report success without a send.
+                    // Only the owner's accounting can authorize a tick after one input.
+                    if (!await ownerCalls.SingleSentAsync(token).ConfigureAwait(false))
+                        return result with { Status = ExploreWorkStatus.Unconfirmed };
+                    await run.GameTime!.StepAsync(token, ownerCalls.VerifyStepBoundary).ConfigureAwait(false);
+                }
+                return result;
+            }
             catch (ExploreNotSentException) { return new(ExploreWorkStatus.NotSent, true); }
             catch (OperationCanceledException exception) when (token.IsCancellationRequested && exception.CancellationToken == token) { throw; }
             catch (Exception exception) { throw exception as RunFailureException ?? new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host), exception); }

@@ -18,6 +18,8 @@ Explore と Replay では、開始時の所持、実行中の取得・再取得�
 Windows で起動する Player の演出を後から確認するには、実行時に [自動録画](docs/run-video.md) を指定する。ゲームの公開画面だけを音声なしで保存し、オフラインで操作や到達時刻から映像を探せる。既定は録画なし。録画だけで外部 AI や Cloud への送信は始まらない。
 
 Windowsの明示的な固定1クリックと公式Recording保存は [click-run](docs/single-ui-runtime.md)、読取専用実行は [observe-run](docs/observation-runtime.md) を参照する。
+[ゲーム時間の設定](docs/game-time.md) · [Game time in English](docs/game-time.en.md)
+
 ゲームが公開したボタンや物理キーの入力には [input-run](docs/gua-bridge.md#input-run) を使う。[開始条件とロードの承認](docs/preparation.md#fixture-load) は起動時と既存ゲームへの接続時で分ける。
 保存済みの UI 操作列を再生し、初期条件・途中の検証点・Goal を確認するには [replay / replay-run](docs/replay-runtime.md) を参照する。
 採用前は [plan review](docs/cli.md#plan-候補の作成と採用) で、候補のハッシュ・検証点と完走した試行の Run ID を照合できる。
@@ -54,7 +56,7 @@ Playtest から削除した認証操作は保存用の `store` だけだ。`gua-
 
 ### 開発環境
 
-`global.json` は SDK 10.0.301 以降の同一 major/minor feature band を許可する。Gua は公開 NuGet **1.4.1** を固定し、依存 lock の content hash を保存する。Gua checkout、`../gua`、Node、engine、Codex 認証は build と offline validate に不要。
+`global.json` は SDK 10.0.301 以降の同一 major/minor feature band を許可する。Gua は公開 NuGet **1.5.5** を固定し、依存 lock の content hash を保存する。Gua checkout、`../gua`、Node、engine、Codex 認証は build と offline validate に不要。
 
 Windows の統合テストは購入回数と Trace の照合に Node.js 24（CI と同じ版）を使う。
 外部検証器は `JSON.parse` の `context.source` で変換前の数値表記を検査する。
@@ -137,7 +139,7 @@ Codex の [protocol converter](docs/codex-protocol.md) と CLI adapter は、相
 
 Trace writer/reader/詳細 Viewer は Gua の `GuaTraceSession` / `GuaTraceReader` / `GuaTraceReport` をそのまま使う。[Run 成果物](docs/artifacts.md) には Preparing からの記録、実効設定、判定の根拠と後処理、Trace・操作 Recording・任意の動画の保存状態が残る。検証範囲は [実行記録](docs/run-evidence.md) を参照する。
 
-[Replay composition](docs/replay.md) は保持した Plan/Recording bytes、既存 Run owner、初期・中間条件、全操作完了を接続する。GuaIntegration の公開 `Gua.Testing.Recording` 1.4.1 adapter が Gua の UI/Timed Segment scheduler を消費する。CLI の UI 再生は各操作の受付時にリモート側で対象と状態を一括照合する。従来のローカル UI adapter には host 全体の lifecycle lease が必要。記録時刻を使う再生は必要な時計・順序保証を持つ Timed Segment host に限る。native/transport fixture は実 engine/Planner の受け入れと区別する。
+[Replay composition](docs/replay.md) は保持した Plan/Recording bytes、既存 Run owner、初期・中間条件、全操作完了を接続する。GuaIntegration の公開 `Gua.Testing.Recording` 1.5.5 adapter が Gua の UI/Timed Segment scheduler を消費する。CLI の UI 再生は各操作の受付時にリモート側で対象と状態を一括照合する。従来のローカル UI adapter には host 全体の lifecycle lease が必要。記録時刻を使う再生は必要な時計・順序保証を持つ Timed Segment host に限る。native/transport fixture は実 engine/Planner の受け入れと区別する。
 
 PR/push CI は build、tests、実際に zip 展開した self-contained archive と独立 tool-path への .NET Tool install を実行する。公開/release job はない。現 smoke は早期実行試験であり、最終配布、ライセンス閉包、engine、実 Codex、全 E2E の完了は #18 で確認する。[要件対応と残件](foundation-evidence.md)。
 

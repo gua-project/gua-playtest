@@ -5,6 +5,7 @@ using Gua.Core;
 using Gua.Runtime;
 using Gua.Testing;
 using Gua.Playtest.Core;
+using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.GuaIntegration;
 using Xunit;
 
@@ -48,6 +49,299 @@ public sealed class GuardedReplayTests
             after?.Invoke(); return ValueTask.FromResult(result.Value);
         }
     }
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task ResolvingUiDuringTakeoverMustNotSendOrReserve(bool replay, bool slow)
+    {
+        using var host = new GuaRuntime();
+        using var observation = new BridgeObservations(Start(host), GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        using var click = observation.CreateGuardedUiClick();
+        var wire = new GameTimeTests.Wire { Source = click.SourceId, Epoch = click.SessionEpoch };
+        wire.State["sessionEpoch"] = click.SessionEpoch;
+        var settings = slow ? new GameTimeSettings(GameTimeSettings.Slow, Scale: .5, RequiredScope: ["gameLogic"])
+            : new GameTimeSettings(GameTimeSettings.Step, 10, RequiredScope: ["gameLogic"]);
+        using var time = new GuaGameTime(settings, new GameInputTimeOwner(wire), TimeSpan.FromSeconds(2));
+        await time.PrepareAsync(click.SourceId, click.SessionEpoch, TimeSpan.FromSeconds(5), default);
+        time.VerifyUiBoundary(click.SourceId, click.SessionEpoch, default);
+        int checks = 0;
+        void Guard(GuardedUiClick target)
+        {
+            Assert.Equal("start", target.Receipt!.NodeId);
+            wire.State["owned"] = false;
+            checks++;
+            time.VerifyUiBoundary(target.SourceId, target.SessionEpoch, default);
+        }
+        var calls = new Calls();
+        if (replay)
+        {
+            var playback = new GuaGuardedUiReplay(new(["click"], [], 100, 65536), () => click,
+                _ => throw new InvalidOperationException("UnexpectedSuffix"), () => { }, Guard, (_, _) => { }, TimeSpan.FromMilliseconds(5));
+            var batch = Batch();
+            Assert.Equal(ReplayCheck.Approved, playback.Check(batch));
+            Assert.NotEqual(ReplayReceiptStatus.Succeeded, (await playback.PlayAsync(batch, calls, default)).Status);
+        }
+        else Assert.False(click.Click("start", () => { Guard(click); calls.Sends++; }, default).DispatchBegan);
+        Assert.Equal(1, checks);
+        Assert.Equal(0, calls.Sends);
+        Assert.False(host.TryConsumeAction(GuaActionType.Click, "start", out _));
+        Assert.DoesNotContain("game_time_step", wire.Commands);
+    }
+
+    private static GameTimeTests.Wire TimeWire(BridgeSessionIdentity identity)
+    {
+        var wire = new GameTimeTests.Wire { Source = identity.SourceId, Epoch = identity.SessionEpoch };
+        wire.State["sessionEpoch"] = identity.SessionEpoch;
+        return wire;
+    }
+
+    [Fact]
+    public async Task StepReplayRefusesAnOrdinaryClickOwnerBeforeDispatch()
+    {
+        using var host = new GuaRuntime();
+        using var observation = new BridgeObservations(Start(host), GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        using var click = observation.CreateGuardedUiClick();
+        var calls = new Calls();
+        var steps = 0;
+        var replay = new GuaGuardedUiReplay(new(["click"], [], 100, 65536), () => click,
+            _ => throw new InvalidOperationException("UnexpectedSuffix"), () => { }, _ => { }, (_, _) => { },
+            TimeSpan.FromMilliseconds(5), (_, _) => { steps++; return ValueTask.CompletedTask; });
+        var batch = Batch();
+        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () => await replay.PlayAsync(batch, calls, default));
+        Assert.Equal("ReplayStepOwnerRequired", error.Message);
+        Assert.Equal(0, calls.Sends);
+        Assert.Equal(0, steps);
+        Assert.False(host.TryConsumeAction(GuaActionType.Click, "start", out _));
+    }
+
+    [Theory]
+    [InlineData(GuaActionType.Click)]
+    [InlineData(GuaActionType.Focus)]
+    [InlineData(GuaActionType.SetValue)]
+    [InlineData(GuaActionType.SetChecked)]
+    [InlineData(GuaActionType.Select)]
+    [InlineData(GuaActionType.Scroll)]
+    [InlineData(GuaActionType.PressKey)]
+    [InlineData(GuaActionType.Expand)]
+    [InlineData(GuaActionType.Collapse)]
+    public async Task ControlledUiDispatchMatchesTheSdkOnTheSameHost(GuaActionType action)
+    {
+        using var host = new GuaRuntime();
+        if (action is GuaActionType.Expand or GuaActionType.Collapse)
+            host.EnableCompositeUi(GuaUiFeatures.TreeItems);
+        var endpoint = Start(host);
+        var role = action switch
+        {
+            GuaActionType.SetValue or GuaActionType.PressKey => "textbox",
+            GuaActionType.SetChecked => "checkbox",
+            GuaActionType.Select => "combobox",
+            GuaActionType.Scroll => "scrollarea",
+            GuaActionType.Expand or GuaActionType.Collapse => "treeitem",
+            _ => "button"
+        };
+        host.BeginFrame("controls");
+        if (role == "treeitem")
+        {
+            host.RegisterNode(new("tree", "tree", "Tree", new(0, 0, 10, 10)) { Lifetime = 1 });
+            host.RegisterNode(new("start", role, "Start", new(0, 0, 10, 10), ParentId: "tree", Selected: false)
+                { Lifetime = 2, Expanded = action == GuaActionType.Collapse });
+        }
+        else host.RegisterNode(new("start", role, "Start", new(0, 0, 10, 10)));
+        host.EndFrame();
+        using var observation = new BridgeObservations(endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        var identity = observation.Identify();
+        var wire = TimeWire(identity);
+        using var time = new GuaGameTime(new(GameTimeSettings.Slow, Scale: .5, RequiredScope: ["gameLogic"]),
+            new GameInputTimeOwner(wire), TimeSpan.FromSeconds(2));
+        await time.PrepareAsync(identity.SourceId, identity.SessionEpoch, TimeSpan.FromSeconds(5), default);
+        var request = new GuaActionRequest(action, "start");
+        request = action switch
+        {
+            GuaActionType.SetValue => request with { Value = "fixture-value", Sensitive = true },
+            GuaActionType.SetChecked => request with { BoolValue = true },
+            GuaActionType.Select => request with { Value = "one" },
+            GuaActionType.Scroll => request with { DeltaX = -1, DeltaY = 2, ScrollUnit = 1 },
+            GuaActionType.PressKey => request with { Key = "A", Modifiers = 1 },
+            _ => request
+        };
+        var selector = JsonNode.Parse("""{"id":{"value":"start"}}""")!.AsObject();
+        (GuaRemoteDispatchState State, bool Began, GuaActionRequest? Received) Send(GuaGameTime? owner)
+        {
+            using var click = observation.CreateGuardedUiClick(null, owner, () => { });
+            var receipt = click.Dispatch(selector, request, () => { }, default);
+            if (receipt.State == GuaRemoteDispatchState.Rejected) return (receipt.State, receipt.DispatchBegan, null);
+            Assert.Equal(GuaRemoteDispatchState.Enqueued, receipt.State);
+            Assert.True(host.TryConsumeAction(action, "start", out var delivered));
+            Assert.Equal(receipt.RequestId, delivered.RequestId);
+            host.EmitActionResult(delivered, true);
+            var completed = click.Poll();
+            Assert.True(completed.Succeeded);
+            Assert.DoesNotContain("fixture-value", System.Text.Json.JsonSerializer.Serialize(completed));
+            return (completed.State, completed.DispatchBegan, delivered with { RequestId = 0 });
+        }
+        var reference = Send(null);
+        Assert.Equal(GuaRemoteDispatchState.Completed, reference.State);
+        Assert.Equal(reference, Send(time));
+        Assert.True(await time.ReleaseAsync(default));
+    }
+
+    [Fact]
+    public void EmptyUiSearchStillRequiresThePublishedFrame()
+    {
+        using var host = new GuaRuntime();
+        using var observation = new BridgeObservations(Start(host), GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        var basis = observation.Identify();
+        var read = JsonNode.Parse("""{"target":{"source":"ui","selector":{"id":{"value":"absent"}}},"region":"standard","field":"visible","valueType":{"type":"bool"}}""")!.AsObject();
+        var frame = observation.ReadUiSnapshot([read]).Identity.FrameSequence;
+        var current = Assert.Single(observation.ReadConditionBatch([read], basis, frame));
+        Assert.Equal(ReadAvailability.Available, current.Availability);
+        Assert.Empty(current.Reads);
+        Assert.Equal("TimeObservationStale", Assert.Throws<InvalidDataException>(() =>
+            observation.ReadConditionBatch([read], basis, frame + 1)).Message);
+    }
+
+    [Theory]
+    [InlineData(false, "get_ui_tree", 1)]
+    [InlineData(true, "get_ui_tree", 2)]
+    [InlineData(false, "poll_observations", 1)]
+    [InlineData(true, "poll_observations", 1)]
+    [InlineData(false, "get_observe_snapshot", 1)]
+    [InlineData(true, "get_observe_snapshot", 3)]
+    [InlineData(false, "get_observe_snapshot", 2)]
+    [InlineData(true, "get_observe_snapshot", 4)]
+    public async Task EmptyObserveSearchRequiresThePublishedUiFrameEvenInMixedBatches(bool mixed, string stale, int occurrence)
+    {
+        using var host = new GuaRuntime();
+        int remaining = 0, replacements = 0;
+        await using var proxy = new GuardedReplyProxy(Start(host), _ => false, (command, bytes) =>
+        {
+            if (command != stale || Interlocked.Decrement(ref remaining) != 0) return bytes;
+            var reply = JsonNode.Parse(bytes)!.AsObject();
+            if (command == "get_ui_tree") reply["result"]!["frameSequence"] = 0;
+            else reply["result"]!["document"]!["uiFrame"] = 0;
+            Interlocked.Increment(ref replacements);
+            return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(reply);
+        });
+        using var observation = new BridgeObservations(proxy.Endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        var basis = observation.Identify();
+        var standard = JsonNode.Parse("""{"target":{"source":"ui","selector":{"id":{"value":"absent"}}},"region":"standard","field":"visible","valueType":{"type":"bool"}}""")!.AsObject();
+        var observe = JsonNode.Parse("""{"target":{"source":"ui","selector":{"id":{"value":"absent"}}},"region":"observe","name":"flag","valueType":{"type":"bool"}}""")!.AsObject();
+        var frame = observation.ReadUiSnapshot([standard]).Identity.FrameSequence;
+        Assert.True(frame > 0);
+        JsonObject[] reads = mixed ? [standard, observe] : [observe];
+        var current = observation.ReadConditionBatch(reads, basis, frame);
+        Assert.Equal(reads.Length, current.Count);
+        Assert.All(current, collection =>
+        {
+            Assert.Equal(ReadAvailability.Available, collection.Availability);
+            Assert.Empty(collection.Reads);
+        });
+
+        // The standard group reads one tree bracketed by two snapshots.
+        // Only the cursor group is stale, and its query has no identities to check.
+        Interlocked.Exchange(ref remaining, occurrence);
+        var error = Record.Exception(() => observation.ReadConditionBatch(reads, basis, frame));
+        Assert.Equal(1, replacements);
+        Assert.Equal("TimeObservationStale", Assert.IsType<InvalidDataException>(error).Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReplayAfterStepRequiresAPublishedTreeBeforeWaitingOrSending(bool publish)
+    {
+        using var host = new GuaRuntime();
+        var endpoint = Start(host);
+        using var reader = new GuaWebSocketContext(endpoint);
+        using var observation = new BridgeObservations(endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        var identity = observation.Identify();
+        var wire = TimeWire(identity);
+        using var time = new GuaGameTime(new(GameTimeSettings.Step, 3, RequiredScope: ["gameLogic"]),
+            new GameInputTimeOwner(wire), TimeSpan.FromSeconds(2));
+        await time.PrepareAsync(identity.SourceId, identity.SessionEpoch, TimeSpan.FromSeconds(5), default);
+        await time.StepAsync(default);
+        var frame = reader.GetContextStatus().FrameSequence;
+        Assert.True(frame < time.PublishedFrame);
+        if (publish)
+        {
+            for (; frame < time.PublishedFrame; frame++)
+            {
+                host.BeginFrame("title");
+                host.RegisterNode(new("start", "button", "Start", new(0, 0, 10, 10)));
+                host.EndFrame();
+            }
+            Assert.Equal(time.PublishedFrame, reader.GetContextStatus().FrameSequence);
+        }
+        using var click = observation.CreateGuardedUiClick(null, time, () => { });
+        var policy = new GuardedUiReplayPolicy(["click"], [], 100, 65536);
+        var batch = Batch();
+        var wait = new UiReplayWait(policy.Parse(batch), []);
+        if (publish) Assert.NotEmpty(wait.ReadTree(reader, policy, time.PublishedFrame));
+        else Assert.Equal("ReplayTreeChanged", Assert.Throws<InvalidDataException>(() =>
+            wait.ReadTree(reader, policy, time.PublishedFrame)).Message);
+        var calls = new Calls(after: () =>
+        {
+            if (!publish) return;
+            Assert.True(host.TryConsumeAction(GuaActionType.Click, "start", out var request));
+            host.EmitActionResult(request, true);
+        });
+        var replay = new GuaGuardedUiReplay(policy, () => click, _ => throw new InvalidOperationException(),
+            () => { }, _ => { }, (_, _) => { }, TimeSpan.FromMilliseconds(5), time.StepAsync);
+        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        var result = await replay.PlayAsync(batch, calls, default);
+        Assert.Equal(publish ? 1 : 0, calls.Sends);
+        Assert.Equal(publish, result.Status == ReplayReceiptStatus.Succeeded);
+        Assert.Equal(publish ? 2 : 1, wire.Commands.Count(c => c == "game_time_step"));
+        Assert.False(host.TryConsumeAction(GuaActionType.Click, "start", out _));
+        Assert.True(await time.ReleaseAsync(default));
+    }
+
+    [Theory]
+    [InlineData("guarded_click_node")]
+    [InlineData("guarded_poll_action")]
+    public async Task AmbiguousUiReplyCannotAdvanceTheClock(string fault)
+    {
+        using var host = new GuaRuntime();
+        int replacements = 0, steps = 0;
+        await using var proxy = new GuardedReplyProxy(Start(host), _ => false, (command, bytes) =>
+        {
+            if (command != fault) return bytes;
+            var reply = JsonNode.Parse(bytes)!.AsObject();
+            if (reply["result"] is null) return bytes;
+            Interlocked.Increment(ref replacements);
+            reply["error"] = "failure";
+            return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(reply);
+        });
+        using var observation = new BridgeObservations(proxy.Endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        var identity = observation.Identify();
+        var wire = TimeWire(identity);
+        using var time = new GuaGameTime(new(GameTimeSettings.Step, 3, RequiredScope: ["gameLogic"]),
+            new GameInputTimeOwner(wire), TimeSpan.FromSeconds(2));
+        await time.PrepareAsync(identity.SourceId, identity.SessionEpoch, TimeSpan.FromSeconds(5), default);
+        using var click = observation.CreateGuardedUiClick(null, time, () => { });
+        var calls = new Calls(after: () =>
+        {
+            Assert.True(host.TryConsumeAction(GuaActionType.Click, "start", out var request));
+            host.EmitActionResult(request, true);
+        });
+        var replay = new GuaGuardedUiReplay(new(["click"], [], 100, 65536), () => click,
+            _ => throw new InvalidOperationException("UnexpectedSuffix"), () => { }, _ => { }, (_, _) => { },
+            TimeSpan.FromMilliseconds(5), (_, _) => { steps++; return ValueTask.CompletedTask; });
+        var batch = Batch();
+        Assert.Equal(ReplayCheck.Approved, replay.Check(batch));
+        var result = await replay.PlayAsync(batch, calls, default);
+        Assert.True(await time.ReleaseAsync(default));
+        Assert.Equal(1, replacements);
+        Assert.Equal(1, calls.Sends);
+        Assert.Equal(0, steps);
+        Assert.Equal(GuaRemoteDispatchState.Uncertain, click.Receipt!.State);
+        Assert.NotEqual(ReplayReceiptStatus.Succeeded, result.Status);
+        Assert.False(host.TryConsumeAction(GuaActionType.Click, "start", out _));
+    }
+
     [Fact]
     public async Task An_owner_rejected_poll_cannot_publish_a_confirmed_replay_step()
     {

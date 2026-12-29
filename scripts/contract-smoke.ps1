@@ -8,9 +8,9 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 $published = Join-Path $stage 'published'
 & dotnet publish (Join-Path $root 'src/Gua.Playtest.Cli/Gua.Playtest.Cli.csproj') -c Release --no-restore --self-contained false -o $published
 if ($LASTEXITCODE) { throw 'Contract CLI publish failed' }
-$nativeNames = @('gua.dll','gua_runtime.dll','libgua.so','libgua_runtime.so','libgua.dylib','libgua_runtime.dylib')
+$nativeNames = @('gua.dll','gua_runtime.dll','gua_testing.dll','libgua.so','libgua_runtime.so','libgua_testing.so','libgua.dylib','libgua_runtime.dylib','libgua_testing.dylib')
 $native = @(Get-ChildItem -LiteralPath $published -Recurse -File | Where-Object Name -In $nativeNames)
-if ($native.Count -lt 2) { throw 'Expected actual native payload before removal' }
+if ($native.Count -lt 3 -or !($native.Name -match 'gua_testing\.')) { throw 'Expected actual native payload before removal' }
 foreach ($file in $native) {
     $target = [IO.Path]::GetFullPath($file.FullName)
     if (!$target.StartsWith($published + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Native removal escaped smoke publish directory' }
@@ -62,7 +62,7 @@ try {
 [pscustomobject]@{
     head = (& git -C $root rev-parse HEAD)
     sdk = (& dotnet --version)
-    guaVersion = '1.4.1'
+    guaVersion = '1.5.5'
     nativeFilesRemoved = $native.Count
     authoring = @{ export=$manifest.code; diagnosticVersion=$report.details.version; errors=$report.details.diagnostics.Count
         init=$init.code; skillExample=$weapon.code; project=$project.code; catalog=$catalog.code; analysis=$analysis.code; lint=$lint.code }

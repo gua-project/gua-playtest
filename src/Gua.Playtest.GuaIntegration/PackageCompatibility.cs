@@ -7,13 +7,13 @@ namespace Gua.Playtest.GuaIntegration;
 
 public static class PackageCompatibility
 {
-    public const string PackageVersion = "1.4.1";
-    public const string SourceCommit = "909f1f5fbeef5b03bb7358a977477b09e554675f";
+    public const string PackageVersion = "1.5.5";
+    public const string SourceCommit = "f2800d9167b0784383bda32759ee6103a55cbec0";
 
-    /// <summary>Checks packaged native core/runtime only. Does not attach, launch or operate a game.</summary>
+    /// <summary>Checks packaged native core, runtime and testing libraries. Does not attach, launch or operate a game.</summary>
     public static void CheckNative()
     {
-        foreach (var name in new[] { "GUA_NATIVE_DIR", "GUA_RUNTIME_NATIVE_DIR" })
+        foreach (var name in new[] { "GUA_NATIVE_DIR", "GUA_RUNTIME_NATIVE_DIR", "GUA_TESTING_NATIVE_DIR" })
             if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name)))
                 throw new InvalidOperationException("Native package overrides are unsupported.");
         NativePackageIdentity.ValidateDirectory(NativePackageIdentity.FindDirectory());

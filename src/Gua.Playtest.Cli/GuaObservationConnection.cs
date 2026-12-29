@@ -16,7 +16,7 @@ namespace Gua.Playtest.Cli;
 
 /// <summary>Snapshot observation feed with an optional explicit guarded UI owner.
 /// Initial conditions are read-only. Only revision-bracketed World properties can prove continuity.</summary>
-internal sealed class GuaObservationConnection : IPreparationConnection, IReplayObservationFeed
+internal sealed class GuaObservationConnection : IPreparationConnection, IReplayObservationFeed, IPreparationGameTime
 {
     private readonly Func<BridgeObservations> createObservations;
     private BridgeObservations? currentObservations;
@@ -46,11 +46,14 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         if (expected != (source, epoch)) throw new InvalidOperationException("ClickSequenceHostChanged");
     }
 
-    internal void VerifySequenceDispatch(GuardedUiClick click)
+    internal void VerifySequenceDispatch(GuardedUiClick click, CancellationToken token = default)
     {
         if (!synchronized || boundSession is not { } expected || click.Receipt is not { } receipt)
             throw new InvalidOperationException("ClickSequenceGuardMissing");
         RequireSameSequenceHost(expected, receipt.SourceId, receipt.SessionEpoch);
+        // Target resolution can span a takeover without changing UI revision.
+        // Check the lease on its own connection immediately before reservation.
+        TimeControl?.VerifyUiBoundary(receipt.SourceId, receipt.SessionEpoch, token);
     }
     internal GuardedUiClick? Click { get; private set; }
     internal static readonly TimeSpan PlayerConnectionLifetime = TimeSpan.FromSeconds(20);
@@ -75,6 +78,24 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
     internal string? ConnectionFailure => Click?.BuildMismatchObserved == true || Input?.BuildMismatchObserved == true
         ? "build_mismatch" : connectionFailure;
     internal HostIdentity? LastIdentity { get; private set; }
+    internal GuaGameTime? TimeControl { get; init; }
+    private bool offersTime;
+    public bool PrepareGameTime => TimeControl is { } time && (time.Controlled || offersTime);
+    internal Func<CancellationToken, ValueTask>? CheckInputs { get; init; }
+
+    public async ValueTask<bool> PrepareTimeAsync(HostIdentity identity, TimeSpan runAndCleanup, CancellationToken token)
+    {
+        if (TimeControl is not { } time || !time.Controlled && !offersTime) return true;
+        try
+        {
+            await time.PrepareAsync(identity.SourceId, ulong.Parse(identity.Epoch, System.Globalization.CultureInfo.InvariantCulture),
+                runAndCleanup, token).ConfigureAwait(false);
+            if (time.Controlled && CheckInputs is not null) await CheckInputs(token).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception) when (!token.IsCancellationRequested)
+        { return false; }
+    }
 
     internal GuaObservationConnection(Uri endpoint, string build, string profile, IClock clock,
         PreparedCondition? success, PreparedCondition? failure, int maxNodes, int maxBytes, TimeSpan timeout, Action verifyOwner,
@@ -111,15 +132,16 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         ObjectDisposedException.ThrowIf(closed, this); verifyOwner();
         if (LocalPlayer && !scopedSnapshots) renewAt ??= clock.Elapsed + PlayerConnectionLifetime;
         var identity = session = observations.Identify();
+        offersTime = identity.HasGameTime;
         // A fresh socket, a recreated UI node or another frame never gives a
         // running Scenario permission to continue in a different game session.
         boundSession ??= (identity.SourceId, identity.SessionEpoch);
         RequireBoundSession(identity.SourceId, identity.SessionEpoch);
-        if (enableClick && Click is null) Click = observations.CreateGuardedUiClick(Dispatch.Click);
+        if (enableClick && Click is null) Click = observations.CreateGuardedUiClick(Dispatch.Click, TimeControl, verifyOwner);
         if (Click is not null) RequireBoundSession(Click.SourceId, Click.SessionEpoch);
         Input ??= CreateInput?.Invoke(observations);
         if (Input is not null) RequireBoundSession(Input.SourceId, Input.SessionEpoch);
-        LastIdentity = new(build, "2", profile, "real", enableClick || Input is not null ? new HashSet<string> { "observe_v1", "guarded_dispatch_v1" } : new HashSet<string> { "observe_v1" },
+        LastIdentity = new(build, "2", profile, "real", enableClick || Input is not null || CheckInputs is not null && identity.HasGuardedDispatch ? new HashSet<string> { "observe_v1", "guarded_dispatch_v1" } : new HashSet<string> { "observe_v1" },
             identity.SourceId, identity.SessionEpoch.ToString(System.Globalization.CultureInfo.InvariantCulture), identity.HasOutstandingRequests);
         verifyOwner(); return LastIdentity;
     }
@@ -200,6 +222,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             var unit = Capture(ReplayInitial, includePrecondition: true);
             InitialUnit = ReplayInitial is null ? null : unit.Checkpoint;
             var observation = unit.Run;
+            TimeControl?.RequireRunningLease();
             synchronized = true;
             return new InitialBoundary(LastIdentity!, true, initialReady, requestId, observation.CapturedAt,
                 "gua-subscription-and-fresh-read", observation, this, false);
@@ -321,12 +344,20 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             currentObservations = createObservations();
             renewAt = null;
         }
+        // A superseded observation token cannot tear down the shared control socket.
+        // The socket has its own real deadline and is interrupted at Run closure.
+        if (TimeControl is { Controlled: true } time)
+            time.VerifyAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
+        var minimumFrame = TimeControl?.PublishedFrame ?? 0;
         var identity = Identify(out var before);
         if (includePrecondition && identity.HasOutstandingRequests)
             throw new PreparationException(PreparationStage.Identity, PreparationCode.OutstandingRequests);
         if (includePrecondition && !observations.SubscriptionMatches(before))
             throw new PreparationException(PreparationStage.Synchronize, PreparationCode.StaleObservation);
-        IReadOnlyList<BridgeReadCollection> collections = requests.Count == 0 ? [] : observations.ReadConditionBatch(requests, before);
+        IReadOnlyList<BridgeReadCollection> collections = requests.Count == 0 ? [] : observations.ReadConditionBatch(requests, before, minimumFrame);
+        if (minimumFrame > 0 && collections.SelectMany(c => c.Reads).Any(r =>
+            r.Identity is { Source: "ui" } ui && ui.FrameSequence < minimumFrame))
+            throw new InvalidOperationException("TimeObservationStale");
         if (includePrecondition && collections.Any(c => c.Reads.Any(r =>
             r.Reason is "stale-source" or "stale-session" or "observation-unconfirmed")))
             throw new PreparationException(PreparationStage.Synchronize, PreparationCode.StaleObservation);
@@ -472,7 +503,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
             if (Click?.Receipt is not { State: GuaRemoteDispatchState.Completed, Succeeded: true })
                 throw new InvalidOperationException("PreviousClickUnconfirmed");
             Click.Dispose();
-            Click = observations.CreateGuardedUiClick(Dispatch.Click);
+            Click = observations.CreateGuardedUiClick(Dispatch.Click, TimeControl, verifyOwner);
             RequireBoundSession(Click.SourceId, Click.SessionEpoch);
             return true;
         });

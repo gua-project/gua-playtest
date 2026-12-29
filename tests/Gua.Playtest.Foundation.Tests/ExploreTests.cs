@@ -365,8 +365,9 @@ public sealed class ExploreTests
         public bool CheckClock(JsonObject proposal) => !proposal.ContainsKey("segment") || Timing?.CheckClock(proposal) != false;
         public bool CheckInputBoundary(JsonObject proposal) => !proposal.ContainsKey("segment") || Timing?.CheckInputBoundary(proposal) != false;
     }
-    private sealed class Feed(Clock clock) : IExploreResynchronizingFeed
+    private sealed class Feed(Clock clock) : IExploreResynchronizingFeed, IRunObservationFeed
     {
+        ValueTask<RunObservation> IRunObservationFeed.CaptureAsync(CancellationToken token) => ValueTask.FromResult(Frame().Run);
         public int Captures;
         public bool Goal;
         public bool Failure;
@@ -388,7 +389,9 @@ public sealed class ExploreTests
                 JsonNode.Parse("""{"schemaVersion":1,"sessionEpoch":1,"revision":1,"context":"fixture","actions":[]}""")!.AsObject(), [], []);
             var progress = Progress(clock, PrivateMetric, situation: Situation());
             if (PrivateMilestone is not null) progress = progress with { Milestones = new Dictionary<string, ConditionObservationUnit> { ["milestone"] = PrivateMilestone } };
-            return new(new(clock.Elapsed, Unit(Goal), Unit(Failure)), state, progress);
+            // The Planner can advance the fake clock concurrently. The private and
+            // public projections describe one atomic observation.
+            return new(new(progress.CapturedAt, Unit(Goal), Unit(Failure)), state, progress);
         }
         public ValueTask<ExploreObservation> CaptureAsync(CancellationToken token) { token.ThrowIfCancellationRequested(); Captures++; var frame = Frame(); return ValueTask.FromResult(TransformCapture?.Invoke(frame) ?? frame); }
         public async ValueTask WaitForChangeAsync(CancellationToken token) { if (WaitOverride is { } wait) await wait(token); else await Task.Delay(Timeout.Infinite, token); }
@@ -425,13 +428,14 @@ public sealed class ExploreTests
         public readonly ResourceLimits Limits;
         public readonly ProgressDefinitions Definitions;
         public readonly OwnedCleanup Cleanup = new();
-        public Setup(bool success = false, bool failure = false, ResourceLimits? limits = null, ProgressDefinitions? definitions = null)
+        public Setup(bool success = false, bool failure = false, ResourceLimits? limits = null, ProgressDefinitions? definitions = null,
+            IGameTimeBoundary? time = null)
         {
             Limits = limits ?? ExploreTests.Limits();
             Definitions = definitions ?? new([], []);
             Run = new(new RunLimits(TimeSpan.FromMilliseconds(Limits.MaxDurationMilliseconds), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1),
                 TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1), Limits.MaxActions, Limits.MaxDecisions, Limits.RecoveryDecisionLimit, 1024),
-                Clock, Clock, success ? Condition() : null, failure ? Condition() : null);
+                Clock, Clock, success ? Condition() : null, failure ? Condition() : null, gameTime: time);
             Run.BeginPreparation(); Run.BeginRunning();
             Gate = new(Run, Clock, Authority, "run-1", "public objective", Limits); Feed = new(Clock);
         }
@@ -1045,6 +1049,282 @@ public sealed class ExploreTests
         Assert.Equal(0, s.Run.Budget.Snapshot.ReservedActions);
     }
 
+    [Theory]
+    [InlineData(4700, 400, 200, 0, "adopt")]
+    [InlineData(0, 1000, 1000, 0, "adopt")]
+    [InlineData(0, 700, 200, 150, "send")]
+    [InlineData(0, 700, 200, 10, "allowed")]
+    public async Task StepSegmentReservesExecutionAndCleanupOnRealClock(int at, int execution, int cleanup, int lag, string expected)
+    {
+        var time = new GameTime();
+        var s = new Setup(time: time);
+        s.Clock.At(at);
+        var proposal = JsonNode.Parse("""
+            {"kind":"execute","mode":"timed","segment":{"schemaVersion":1,"durationMilliseconds":200,"clock":1,
+            "maxLatenessMilliseconds":0,"executionTimeoutMilliseconds":1000,"cleanupTimeoutMilliseconds":1000,
+            "inputs":[{"offsetMilliseconds":0,"kind":1,"operation":2,"target":"right","semanticValueType":1,"value":true,"leaseMilliseconds":5000},
+             {"offsetMilliseconds":200,"kind":1,"operation":3,"target":"right"}]}}
+            """)!.AsObject();
+        proposal["segment"]!["executionTimeoutMilliseconds"] = execution;
+        proposal["segment"]!["cleanupTimeoutMilliseconds"] = cleanup;
+        var request = s.Gate.Begin(s.Feed.Frame().Public)!;
+        var reply = await new Planner(_ => proposal).DecideAsync(request.CopyInput(), default);
+        var admission = s.Gate.Adopt(request, reply.CompletedJson!);
+        if (expected == "adopt")
+        {
+            Assert.Equal(PlannerFeedbackCode.BudgetDenied, admission.Code);
+            Assert.Null(admission.Approved);
+        }
+        else
+        {
+            var decision = Assert.IsType<ApprovedDecision>(admission.Approved);
+            s.Clock.At(at + lag);
+            Assert.Equal(expected == "allowed" ? PlannerFeedbackCode.Approved : PlannerFeedbackCode.BudgetDenied,
+                decision.BeginDispatch(0));
+        }
+        Assert.Equal(0, time.Ticks);
+        Assert.Equal(expected == "allowed" ? 1 : 0, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(expected == "allowed" ? 1 : 0, s.Run.Budget.Snapshot.ReservedActions);
+    }
+
+    [Fact]
+    public async Task StepSingleWithoutAnOwnedSendCannotAdvance()
+    {
+        var time = new GameTime();
+        var s = new Setup(time: time);
+        var work = new Work((_, _, _) => ValueTask.FromResult(new ExploreReceipt(ExploreWorkStatus.Completed, true)));
+        Assert.False(await s.Execute(new Planner(i => i == 1 ? Action() : Finish()), work));
+        Assert.Equal(0, time.Ticks);
+        Assert.Equal(0, s.Run.Budget.Snapshot.Actions);
+    }
+
+    [Theory]
+    [InlineData(399, true)]
+    [InlineData(400, false)]
+    [InlineData(500, false)]
+    public async Task StepInputProtectsCleanupAtReceiptAndAdvance(int receiptAt, bool expected)
+    {
+        var time = new GameTime();
+        var s = new Setup(time: time);
+        bool? accepted = null, permitted = null;
+        bool cleanup = false;
+        var result = await StepInput.ExecuteAsync(s.Run, s.Clock, s.Feed, TimeSpan.FromMilliseconds(600),
+            async (window, calls, token) =>
+            {
+                Assert.Equal(TimeSpan.FromSeconds(1), window);
+                try
+                {
+                    s.Clock.At(150); // preflight and delayed start
+                    await calls.SendTimedAsync(0, begin => { begin(() => { }); return new ReplaySend<bool>(true, true); }, token);
+                    accepted = (await calls.PollAsync(0, () => { s.Clock.At(receiptAt); return (true, true, true); }, token)).Found;
+                    permitted = await calls.ReadAsync(() =>
+                    {
+                        try { calls.VerifyStepBoundary(); return true; }
+                        catch (InvalidOperationException) { return false; }
+                    }, token);
+                    if (accepted != true || permitted != true) return new(ReplayReceiptStatus.Unconfirmed, 0, false);
+                    await time.StepAsync(token);
+                    await calls.SendTimedAsync(1, begin => { begin(() => { }); return new ReplaySend<bool>(true, true); }, token);
+                    await calls.PollAsync(1, () => (true, true, true), token);
+                    return new(ReplayReceiptStatus.Succeeded, 2, true);
+                }
+                finally { cleanup = true; }
+            }, default).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(cleanup);
+        Assert.Equal(expected, accepted);
+        Assert.Equal(expected, permitted);
+        Assert.Equal(expected, result);
+        Assert.Equal(expected ? 10 : 0, time.Ticks);
+        Assert.Equal(expected ? 2 : 1, s.Run.Budget.Snapshot.Actions);
+    }
+
+    [Theory]
+    [InlineData(399, true)]
+    [InlineData(400, false)]
+    public async Task TimedSendRejectionRequiresOwnerAdoption(int receiptAt, bool expected)
+    {
+        var time = new GameTime();
+        var s = new Setup(time: time);
+        var confirmed = false;
+        var result = await StepInput.ExecuteAsync(s.Run, s.Clock, s.Feed, TimeSpan.FromMilliseconds(600),
+            async (_, calls, token) =>
+            {
+                await calls.SendTimedAsync(0, begin =>
+                {
+                    begin(() => { });
+                    s.Clock.At(receiptAt);
+                    return new ReplaySend<bool>(false, false) { ConfirmRejection = () => confirmed = true };
+                }, token);
+                return new(confirmed ? ReplayReceiptStatus.Failed : ReplayReceiptStatus.Unconfirmed, 0, true);
+            }, default).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(result);
+        Assert.Equal(expected, confirmed);
+        Assert.Equal(1, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(0, time.Ticks);
+        Assert.Equal(expected ? RunReason.ActionFailed : RunReason.ActionUnconfirmed, s.Run.Primary!.Cause.Reason);
+    }
+
+    [Fact]
+    public async Task ExploreAdoptsTimedRejectionWithoutReplanningOrCountingTheSuffix()
+    {
+        var s = new Setup();
+        s.Authority.Timing = new GuaTimedExplore(new ReplayTests.SimulationHost(),
+            new(1000, 0, 1000, GuaSegmentClock.Simulation, false, false));
+        var planner = new Planner(_ => Scheduled());
+        var confirmed = false;
+        async ValueTask<ReplayReceipt> Playback(JsonObject decision, IReplayCalls calls, CancellationToken token)
+        {
+            await calls.SendTimedAsync(0, begin =>
+            {
+                begin(() => { });
+                return new ReplaySend<bool>(false, false) { ConfirmRejection = () => confirmed = true };
+            }, token);
+            return new(confirmed ? ReplayReceiptStatus.Failed : ReplayReceiptStatus.Unconfirmed, 0, false);
+        }
+        Assert.False(await s.Execute(planner, new TimedExploreWork(Playback)).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(confirmed);
+        Assert.Single(planner.Inputs);
+        Assert.Equal(1, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(RunReason.ActionFailed, s.Run.Primary!.Cause.Reason);
+    }
+
+    private sealed class GameTime : IGameTimeBoundary
+    {
+        public GameTimeSettings Settings { get; } = new(GameTimeSettings.Step, 10, RequiredScope: ["gameLogic"]);
+        public bool Active => true;
+        public int? TickUs => 20000;
+        public int Ticks { get; private set; }
+        public Func<CancellationToken, ValueTask>? OnStep;
+        public async ValueTask StepAsync(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (OnStep is not null) await OnStep(token);
+            Ticks += Settings.StepTicks!.Value;
+        }
+    }
+
+    [Theory]
+    [InlineData("complete", RunReason.GoalSatisfied)]
+    [InlineData("failed", RunReason.ExecutionError)]
+    [InlineData("expired", RunReason.WaitExpired)]
+    public async Task StepWaitMustSettleBeforeGoal(string result, RunReason expected)
+    {
+        var time = new GameTime();
+        var s = new Setup(success: true, time: time);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        time.OnStep = token =>
+        {
+            s.Feed.Goal = true;
+            started.TrySetResult();
+            return new(finish.Task.WaitAsync(token));
+        };
+        var afterGoal = false;
+        s.Feed.WaitOverride = token =>
+        {
+            if (!s.Run.GoalVerified) return new(started.Task.WaitAsync(token));
+            afterGoal = true;
+            if (result == "failed") finish.TrySetException(new IOException("step failed"));
+            else if (result == "expired") s.Clock.At(2000);
+            else finish.TrySetResult();
+            return new(Task.Delay(Timeout.Infinite, token));
+        };
+        var planner = new Planner(_ => new JsonObject { ["kind"] = "wait", ["durationMilliseconds"] = 200 });
+        var work = new Work((_, _, _) => throw new InvalidOperationException());
+        Assert.False(await s.Execute(planner, work).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(afterGoal);
+        Assert.Equal(expected, s.Run.Primary!.Cause.Reason);
+        Assert.Equal(0, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(1, s.Run.Budget.Snapshot.Decisions);
+        Assert.Equal(result == "complete" ? 10 : 0, time.Ticks);
+    }
+
+    [Theory]
+    [InlineData(40)]
+    [InlineData(720)]
+    public async Task StepWaitAndSingleActionIgnorePlannerLatencyAndNeverWaitForThePausedClock(int delay)
+    {
+        var time = new GameTime();
+        var s = new Setup(time: time);
+        var boundaries = new List<int>();
+        var planner = new Planner(i =>
+        {
+            boundaries.Add(time.Ticks);
+            s.Clock.At(i * delay);
+            return i switch
+            {
+                1 => new JsonObject { ["kind"] = "wait", ["durationMilliseconds"] = 200 },
+                2 => Action("right"),
+                _ => Finish()
+            };
+        });
+        var work = new Work(async (_, calls, token) =>
+        {
+            await calls.SendAsync(0, before => { before(); return new ExploreSend<bool>(true, true); }, token);
+            return new(ExploreWorkStatus.Completed, true);
+        });
+        var passed = await s.Execute(planner, work).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(passed, $"cause={s.Run.Primary} at={s.Clock.Elapsed} ticks={time.Ticks}");
+        Assert.Equal([0, 10, 20], boundaries);
+        Assert.Equal(1, work.Calls);
+        Assert.Equal(1, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(3, s.Run.Budget.Snapshot.Decisions);
+        Assert.All(planner.Inputs, input => Assert.DoesNotContain("timeControl", ContractJson.Serialize(input)));
+    }
+
+    [Theory]
+    [InlineData("duration")]
+    [InlineData("clock")]
+    [InlineData("override")]
+    public async Task TimeControlMismatchCannotReserveInputsOrChangePolicy(string kind)
+    {
+        var time = new GameTime();
+        var s = new Setup(time: time);
+        var proposal = kind == "clock" ? Scheduled() :
+            new JsonObject { ["kind"] = "wait", ["durationMilliseconds"] = kind == "override" ? 200 : 201 };
+        if (kind == "override") proposal["timeControl"] = new JsonObject { ["mode"] = "real-time" };
+        var planner = new Planner(i => i == 1 ? proposal : Finish());
+        Assert.True(await s.Execute(planner, new Work((_, _, _) => throw new InvalidOperationException())));
+        var rejection = Assert.Single(planner.Inputs[1].Feedback)["code"]!.GetValue<string>();
+        if (kind != "override") Assert.Equal("ClockUnsupported", rejection);
+        Assert.Equal(0, time.Ticks);
+        Assert.Equal(GameTimeSettings.Step, time.Settings.Mode);
+        Assert.Equal(0, s.Run.Budget.Snapshot.Actions);
+        Assert.Equal(0, s.Run.Budget.Snapshot.ReservedActions);
+    }
+
+    [Fact]
+    public void TimeControlCliPreservesLegacyDefaultsAndOnlyAllowsBoundedApprovedHolds()
+    {
+        var goal = new JsonObject
+        {
+            ["kind"] = "assertion", ["read"] = Read("bool"), ["quantifier"] = "one", ["operator"] = "equals",
+            ["expected"] = new JsonObject { ["type"] = "bool", ["value"] = true }
+        };
+        var scenario = new ScenarioDocument("s", "v1", "Test", new("Move", goal, null), new(5000, 2, ["right"]), null);
+        var env = new EnvironmentDocument("env", "fixture", new("ws://127.0.0.1:7000", null),
+            "Debug", Limits(), new(["right"], false, [Read("bool")]), new("recent", "onFailure"), null);
+        Assert.Equal(GameTimeSettings.Real, GameTimeOptions.ResolveRuntime(env, []).Mode);
+        var opts = new Dictionary<string, List<string>> { ["--time-mode"] = ["step-based"], ["--step-ticks"] = ["10"],
+            ["--time-scope"] = ["gameLogic,timers"], ["--hold-action"] = ["right"] };
+        var settings = GameTimeOptions.ResolveRuntime(env, opts);
+        Assert.Equal(10, settings.StepTicks);
+        Assert.Equal(["gameLogic", "timers"], settings.RequiredScope);
+        Assert.Equal(GameInputVerb.Hold, GameInputSequence.Resolve(scenario, env, opts).Verb);
+        Assert.Throws<InvalidDataException>(() => GameTimeOptions.ResolveRuntime(env with { TimeControl = settings }, opts));
+        Assert.Throws<InvalidDataException>(() => GameTimeOptions.ResolveRuntime(env with { Profile = "Player" }, opts));
+        Assert.Throws<InvalidDataException>(() => GameInputSequence.Resolve(scenario, env with { Limits = Limits(actions: 1) }, opts));
+        opts["--hold-action"] = ["left"];
+        Assert.Throws<InvalidDataException>(() => GameInputSequence.Resolve(scenario, env, opts));
+        opts["--time-scale"] = ["0.5"];
+        Assert.Throws<InvalidDataException>(() => GameTimeOptions.ResolveRuntime(env, opts));
+        opts.Remove("--step-ticks");
+        opts["--time-mode"] = ["slow-motion"];
+        Assert.Equal(.5, GameTimeOptions.ResolveRuntime(env, opts).Scale);
+        opts["--time-scale"] = ["NaN"];
+        Assert.Throws<InvalidDataException>(() => GameTimeOptions.ResolveRuntime(env, opts));
+    }
+
     [Fact]
     public async Task SentActionUsesOwnerGateAndNormalConfirmationBeforeNextPlannerDecision()
     {
@@ -1543,7 +1823,8 @@ public sealed class ExploreTests
     [InlineData(ExploreWorkStatus.Failed)]
     public async Task AdapterReceiptCannotConfirmAnUnguardedAcknowledgement(ExploreWorkStatus reported)
     {
-        var s = new Setup(); var planner = new Planner(i => i == 1 ? Action() : Finish());
+        var time = new GameTime();
+        var s = new Setup(time: time); var planner = new Planner(i => i == 1 ? Action() : Finish());
         var work = new Work(async (_, calls, token) =>
         {
             // An adapter may turn a dispatch exception into its own completion status.
@@ -1553,6 +1834,7 @@ public sealed class ExploreTests
             return new(reported, true);
         });
         Assert.False(await s.Execute(planner, work));
+        Assert.Equal(0, time.Ticks);
         Assert.Equal((RunReason.ActionUnconfirmed, PlannerFeedbackCode.SentUnconfirmed, 0),
             (s.Run.Primary!.Cause.Reason, s.Gate.Feedback[^1].Code, work.Confirmations));
         Assert.Single(planner.Inputs); Assert.Equal(1, work.Calls);

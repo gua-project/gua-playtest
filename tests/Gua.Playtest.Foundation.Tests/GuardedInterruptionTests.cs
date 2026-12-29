@@ -18,6 +18,32 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed partial class GuaRunArtifactsTests
 {
+    [Fact]
+    public async Task TimedEdgesAndFollowingPressKeepDistinctVideoAndDecisionReferences()
+    {
+        using var host = new GuaRuntime();
+        var endpoint = Serve(host);
+        host.PublishGameInputActions("test", [new("move", "Move", GuaGameInputValueType.Button, Holdable: true)]);
+        using var source = new BridgeObservations(endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        await using var capture = new GuaRunArtifacts(Store(), Metadata, Limits, Options(), Redactor);
+        using var input = source.CreateGuardedGameInput(capture.RunId, 3, ["move"]);
+        foreach (var verb in new[] { GameInputVerb.Hold, GameInputVerb.Release, GameInputVerb.Press })
+        {
+            capture.Dispatch.InputDecisionId = verb == GameInputVerb.Press ? "next" : "interval";
+            var id = verb.ToString();
+            var sent = input.Send(id, verb, "move", () => { }, progress: capture.Dispatch.Input);
+            Assert.Equal(GuaRemoteDispatchState.Enqueued, sent.State);
+            Assert.Equal(id, capture.TakeInputAttempt()!.ActionExecutionId);
+            Assert.True(host.TryConsumeGameInput(out var request));
+            host.CompleteGameInput(request, true);
+            Assert.True(input.Poll(id).Succeeded);
+            Assert.Null(capture.TakeInputAttempt());
+        }
+        Assert.Equal([1L, 2L, 3L], capture.Dispatches.Select(d => d.Number));
+        Assert.Equal(["Hold", "Release", "Press"], capture.Dispatches.Select(d => d.ActionExecutionId));
+        Assert.Equal(["interval", "interval", "next"], capture.Dispatches.Select(d => d.DecisionId));
+    }
+
     private sealed class GoalBeforeReceipt(ActionClock clock, ManualResetEventSlim observed) : IRunObservationFeed
     {
         internal GuardedUiReceipt? Latest;
@@ -159,6 +185,78 @@ public sealed partial class GuaRunArtifactsTests
         Assert.Equal(expected != RunReason.GoalSatisfied, snapshot.Events.Any(e => e.Reason == RunReason.WaitExpired));
         Assert.Equal(resultAt == 1000 ? resultAt : goalAt, clock.Elapsed.TotalMilliseconds);
         Assert.False(host.TryConsumeGameInput(out _));
+    }
+
+    private sealed class LostStep : IGameTimeBoundary
+    {
+        public GameTimeSettings Settings { get; } = new(GameTimeSettings.Step, 10, RequiredScope: ["gameLogic"]);
+        public bool Active => true;
+        public int? TickUs => 20000;
+        public int Calls;
+        public ValueTask StepAsync(CancellationToken token)
+        {
+            Calls++;
+            throw new InvalidDataException("LostStep");
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_failed_step_preserves_the_host_result_without_confirming_the_action(bool input)
+    {
+        using var host = new GuaRuntime();
+        using var source = new BridgeObservations(Serve(host), GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        await using var capture = new GuaRunArtifacts(Store(), Metadata, Limits, Options(), Redactor);
+        var time = new LostStep();
+        var clock = new ActionClock();
+        var limit = TimeSpan.FromSeconds(5);
+        var run = new RunSession(new(limit, limit, limit, limit, limit, limit, 2, 2, 1, 100), clock, clock,
+            RunTests.Condition(), gameTime: time);
+        run.BeginPreparation();
+        run.BeginRunning();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var inputs = new Dictionary<string, GuardedInputReceipt>();
+        GuardedUiReceipt? click = null;
+        ulong? requestId = null;
+        if (input)
+        {
+            using var owner = source.CreateGuardedGameInput(capture.RunId, 1, ["move"]);
+            await GuardedActionDriver.ExecuteAsync(run, clock, clock, capture.Dispatch.Input, before =>
+            {
+                var sent = owner.Send("first", GameInputVerb.Press, "move", before, progress: capture.Dispatch.Input);
+                Assert.True(host.TryConsumeGameInput(out var request));
+                requestId = request.RequestId;
+                host.CompleteGameInput(request, true);
+                return sent;
+            }, () => owner.Poll("first"), receipt =>
+            {
+                capture.Dispatch.Input.Take();
+                inputs[receipt.ActionExecutionId] = receipt;
+            }, () => { }, deadline.Token, false);
+        }
+        else
+        {
+            using var owner = source.CreateGuardedUiClick(capture.Dispatch.Click);
+            await GuardedActionDriver.ExecuteAsync(run, clock, clock, capture.Dispatch.Click, before =>
+            {
+                var sent = owner.Click("load", before, deadline.Token);
+                Assert.True(host.TryConsumeAction(GuaActionType.Click, "load", out var request));
+                requestId = request.RequestId;
+                host.EmitActionResult(request, true);
+                return sent;
+            }, owner.Poll, receipt => capture.RetainClick(receipt, ref click), () => { }, deadline.Token, false);
+        }
+        var snapshot = run.CapturePrimary();
+        capture.CloseActionWaits(snapshot, ref click, inputs);
+        Assert.Equal(1, time.Calls);
+        Assert.Equal(1, run.Budget.Snapshot.Actions);
+        Assert.NotNull(requestId);
+        Assert.Equal(requestId, input ? inputs["first"].RequestId : click!.RequestId);
+        Assert.Equal("HostCompleted", input ? inputs["first"].Stage.ToString() : click!.Stage);
+        Assert.True(input ? inputs["first"].Succeeded : click!.Succeeded);
+        Assert.Equal("Aborted", input ? inputs["first"].Status.ToString() : click!.Status);
+        Assert.NotEqual(RunReason.GoalSatisfied, snapshot.Primary.Cause.Reason);
     }
 
     // An enqueue reply supersedes the first observation. Keep the actual

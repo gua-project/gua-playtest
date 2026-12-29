@@ -79,6 +79,9 @@ internal static class ObservationRunCommand
             token.ThrowIfCancellationRequested();
             if (!scenarioReport.IsValid || !environmentReport.IsValid || scenarioReport.Document is not ScenarioDocument scenario ||
                 environmentReport.Document is not EnvironmentDocument environment) throw new InvalidDataException("RuntimeInputInvalid");
+            var timeSettings = GameTimeOptions.ResolveRuntime(environment, options);
+            if ((deployment is not null || named is not null) && timeSettings.Mode != GameTimeSettings.Real)
+                throw new InvalidDataException("TimeControlHostRequired");
             var presses = input ? GameInputSequence.Resolve(scenario, environment, options) : null;
             var effective = EffectiveExecution.Resolve(scenario, environment);
             var limits = effective.Limits;
@@ -110,11 +113,17 @@ internal static class ObservationRunCommand
             var precondition = scenario.Setup is null ? null : PreparedCondition.Create(scenario.Setup, assertion);
             var progress = ProgressDefinitions.FromScenarioCheckpoints(scenario, assertion);
             if (program is not null) progress = progress.WithMetrics(program.Progress.Metrics);
+            var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value);
+            // Reserve one connection for the whole Run before consulting the Planner.
+            var gameInput = presses is not null || program?.Buttons.Length > 0 || program?.Keys.Length > 0;
+            using var time = GameTimeOptions.Create(timeSettings, target, launcher, limits, gameInput);
             var clock = new Clock();
+            var holdWindow = Math.Min(limits.MaxDurationMilliseconds, Math.Min(limits.MaxSegmentMilliseconds, limits.WaitTimeoutMilliseconds));
+            var holdCleanup = Math.Min(limits.CleanupTimeoutMilliseconds, Math.Min(60000, holdWindow / 3));
             var run = new RunSession(new(Ms(limits.MaxDurationMilliseconds), Ms(limits.PrepareTimeoutMilliseconds), Ms(limits.CleanupTimeoutMilliseconds),
                 Ms(limits.PlannerTimeoutMilliseconds), Ms(limits.WaitTimeoutMilliseconds), Ms(limits.MaxSegmentMilliseconds),
                 limits.MaxActions, limits.MaxDecisions, limits.RecoveryDecisionLimit, checked((int)Math.Min(100000, limits.TraceMaxEvents))),
-                clock, clock, success, failure, scenarioProgress: progress);
+                clock, clock, success, failure, scenarioProgress: progress, gameTime: time.Controlled ? time : null);
             // The existing writer reserves a second file plus 64KiB for manifest/summaries.
             // Reduce, never raise the Environment's aggregate ceiling.
             int fileBytes = checked((int)Math.Min(16 * 1024 * 1024, (limits.TraceMaxBytes - 65536) / 2));
@@ -161,6 +170,7 @@ internal static class ObservationRunCommand
                 configured["localVideo"] = video.Configuration();
                 runtimeConfiguration = redactor.RedactDocument(JsonSerializer.SerializeToElement(configured), artifactLimits);
             }
+            runtimeConfiguration = GameTimeOptions.Describe(runtimeConfiguration, timeSettings);
             var runtimeHash = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(runtimeConfiguration)));
             var identity = new RunIdentity(scenario.ScenarioId, scenario.DefinitionVersion, scenarioFile.Sha256, environment.BuildId, runtimeHash);
             RunAdmission.Require(admission, store.RunId, identity, environmentFile.Sha256, token);
@@ -212,6 +222,9 @@ internal static class ObservationRunCommand
                     }, artifacts.MarkCaptureFailure);
                 }
             }
+            var hold = presses?.Verb == GameInputVerb.Hold
+                ? new GuaGameTime.StepHost(time, presses.Targets, checked((int)limits.MaxObservationNodes),
+                    evidence: new(store.RunId, () => artifacts.Dispatch.Input, RecordInput, artifacts.RecordTimedResult)) : null;
             void RecordClick(GuardedUiReceipt reply)
             {
                 lock (captureGate)
@@ -233,7 +246,6 @@ internal static class ObservationRunCommand
                     }, artifacts.MarkCaptureFailure);
                 }
             }
-            var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value);
             var connector = new RuntimeRunConnector(address =>
             {
                 target.Verify(launcher.Process);
@@ -261,16 +273,26 @@ internal static class ObservationRunCommand
                         }
                     }, singleClick && !scriptedExplore, precondition, scriptedExplore, target.Network, target.Profile)
                 {
-                    Timing = observationTiming,
+                    Timing = observationTiming, TimeControl = target.Network is null ? time : null,
                     ScenarioCheckpoints = progress.Checkpoints,
                     ProgressReads = program?.Progress,
                     Dispatch = artifacts.Dispatch,
                     LocalPlayer = localPlayer,
-                    CreateInput = presses is null ? null : source => presses.CreateOwner(source, store.RunId)
+                    CreateInput = presses is null || hold is not null ? null : source => presses.CreateOwner(source, store.RunId, time),
+                    CheckInputs = presses is null && program is null ? null : async ct =>
+                    {
+                        time.RequireInput(presses?.Verb is GameInputVerb.Press or GameInputVerb.Hold || program?.Buttons.Length > 0,
+                            presses?.Verb is GameInputVerb.PhysicalKey || program?.Keys.Length > 0);
+                        if (hold is null) return;
+                        _ = hold.Hold(presses!.Targets.Single(), holdWindow, holdCleanup);
+                        await hold.CheckButtonAsync(presses.Targets.Single(), ct);
+                    }
                 };
             });
             var cleanup = new OwnedCleanup();
             cleanup.Register(CleanupStage.InputRelease, connector.Pending.ReleaseAsync);
+            if (time.Controlled || target.Network is null && environment.Profile == "Debug")
+                cleanup.Register(CleanupStage.InputRelease, time.ReleaseAsync);
             GuardedClickRecording CreateRecording(GuardedUiClick click)
             {
                 var acquired = new GuardedClickRecording(click, targetId!,
@@ -304,7 +326,7 @@ internal static class ObservationRunCommand
                                 artifacts.Trace.EndStep(step, GuaTraceOutcome.Passed);
                             }, artifacts.MarkCaptureFailure);
                         }
-                    }, live, program, RecordInput)
+                    }, live, program, RecordInput, artifacts.RecordTimedResult)
                 {
                     PublicObserver = video is null ? null :
                         (id, at, projection) => video.PublicState(artifacts.ObservationId(id), at, projection)
@@ -325,6 +347,10 @@ internal static class ObservationRunCommand
                     if (explore is not null)
                         return await explore.ExecuteAsync(session, prepared!, limits, store.RunId,
                             scenario.Goal.Objective, scenario.GetPlannerCheckpoints(), progress, success is not null, cleanup, token);
+                    if (hold is not null)
+                        return await StepInput.ExecuteAsync(session, clock, prepared!.Feed, Ms(holdCleanup),
+                            (window, calls, ct) => hold.PlayHoldAsync(presses!.Targets.Single(), (long)window.TotalMilliseconds,
+                                holdCleanup, calls, ct), token);
                     if (presses is not null)
                         return await presses.ExecuteAsync(session, clock, connector.Connection!, prepared!.Feed, RecordInput, token, cancel);
                     if (sequence)
@@ -343,6 +369,20 @@ internal static class ObservationRunCommand
                     if (singleClick)
                         return await SingleUiDriver.ExecuteAsync(session, clock, connector.Connection!, prepared!.Feed, targetId!, RecordClick,
                             () => target.Verify(launcher.Process), token, CreateRecording);
+                    if (time.Stepping)
+                    {
+                        // A read-only Run can request a single neutral step. No Action is sent.
+                        var window = session.ApproveObservation(run.Limits.WaitTimeout);
+                        if (window is null) return false;
+                        try
+                        {
+                            await RunMonitor.AwaitAsync(session, clock, clock, prepared!.Feed,
+                                async ct => { await time.StepAsync(ct, window.VerifyStepBoundary); return true; }, _ => [], token,
+                                _ => window.ConfirmResult());
+                        }
+                        finally { window.Complete(); }
+                        return true;
+                    }
                     await RunMonitor.AwaitAsync(session, clock, clock, prepared!.Feed,
                         // The executor operation token also signals its deadline. Only the
                         // actual caller token may be classified as a user's cancellation.
@@ -373,6 +413,7 @@ internal static class ObservationRunCommand
                 store.OfferVideo(await video.FinishAsync(destination, videoIdentity, run.Budget,
                     artifacts.Dispatches, run.Limits.CleanupTimeout));
             }
+            store.OfferTimeControl(time.Report(outcome.RealElapsedUs, outcome.RealMissingReason));
             var completion = await CompletePreservingOutcomeAsync(artifacts, outcome, capturedRecording);
             var exit = completion.ExitCode(outcome);
             var qaReport = await QaRunReport.PublishAsync(store, exit);
@@ -384,7 +425,7 @@ internal static class ObservationRunCommand
                     effectiveEnvironmentSha256 = runtimeHash,
                     driver = driverName, click = lastClick, inputs = input || scriptedTurns ? inputReceipts.Values.ToArray() : null, actions = run.Budget.Snapshot.Actions,
                     exploration = scriptedTurns ? explore?.Summary(limits, run.Budget.Snapshot, outcome.Primary.Cause.Reason) : null,
-                    checkpoints = CommandOutput.Checkpoints(outcome, redactor),
+                    timeControl = store.TimeControl, segment = hold?.LastResult, checkpoints = CommandOutput.Checkpoints(outcome, redactor),
                     decisions = run.Budget.Snapshot.Decisions, plannerRequests = explore?.Requests ?? 0,
                     plannerDecision = explore?.DecisionReference,
                     live = explore?.Live?.Report(),
@@ -448,7 +489,7 @@ internal static class ObservationRunCommand
     }
     private static readonly HashSet<string> Refusals = new(StringComparer.Ordinal)
     {
-        "InvalidRuntimeProfile", "DeviceBusy", "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
+        "TimeControlInvalid", "TimeControlHostRequired", "InvalidRuntimeProfile", "DeviceBusy", "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
         "RuntimeExecutableOutsideRoots", "RuntimeWorkingDirectoryOutsideRoots", "RuntimeOutputOutsideRoots", "RuntimeBuildIdentityInvalid",
         "RuntimeBuildHashMismatch", "WindowsLoopbackRequired", "RuntimeChildEnvironmentInvalid", "RuntimeSaveOutsideRoots",
         "RuntimeStorageUnavailable", "ObservationOnlyCapabilityUnavailable", "RuntimeArgumentsInvalid", "ScriptedExplorePublicUiRequired",
@@ -498,8 +539,9 @@ internal static class ObservationRunCommand
         var allowed = new List<string> { "--network-profile", "--allow-root", "--scenario", "--environment", "--executable", "--executable-sha256", "--working-directory", "--output-root", "--argument", "--child-env" };
         if (singleClick) allowed.Add("--target-id");
         allowed.Add(PlayerVideoRecorder.Option);
+        allowed.AddRange(GameTimeOptions.Names);
         if (selectProvider) allowed.AddRange(["--provider", "--share-video", "--live-key-source"]);
-        if (input) allowed.AddRange([GameInputSequence.Semantic, GameInputSequence.Keyboard]);
+        if (input) allowed.AddRange([GameInputSequence.Semantic, GameInputSequence.Keyboard, GameInputSequence.Hold]);
         if (scriptedTurns) allowed.AddRange([ScriptedExploreOptions.ScriptOption, ScriptedExploreOptions.PolicyOption,
             ScriptedExploreOptions.ButtonOption, ScriptedExploreOptions.KeyOption]);
         if (singleClick || input) allowed.AddRange([ApprovedUiSetup.LaunchOption, ApprovedUiSetup.AttachOption]);

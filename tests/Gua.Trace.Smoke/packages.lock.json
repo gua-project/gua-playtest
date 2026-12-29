@@ -4,18 +4,18 @@
     "net10.0": {
       "Gua.Testing": {
         "type": "Direct",
-        "requested": "[1.4.1, 1.4.1]",
-        "resolved": "1.4.1",
-        "contentHash": "Rpb5IQHvbk+dk0QO64+exgXyB9vyYlQ0XVex5oSmJd3GbKKxxrBdaQ/j2VmKhVSnAtL2EOgmpRz9bBSj0CLhRw==",
+        "requested": "[1.5.5, 1.5.5]",
+        "resolved": "1.5.5",
+        "contentHash": "ATkevpRpbGtPhFhn/ukvnUB88gtNVB/d6XR8JxZmFfNnHFGcImY1ouZxFfwFnioHru6plEAPGtz0P0iQcFFAiA==",
         "dependencies": {
-          "Gua.Core": "1.4.1",
+          "Gua.Core": "1.5.5",
           "JsonSchema.Net": "7.3.4"
         }
       },
       "Gua.Core": {
         "type": "Transitive",
-        "resolved": "1.4.1",
-        "contentHash": "YKPb3mhPX69Wn9YCWVdwhwABel5DeMKUNB31qL0wdbdRB+NKyiPb25YaBxWIhHSjAedS7wMloa1j7XU+PlfN4Q=="
+        "resolved": "1.5.5",
+        "contentHash": "cDvRbVLVsb+orRnlxf21UHXrlvAhYhldbKOhzjAvdAlSQd2XiwipQWlEzaQG91rbVifhhMD/bAVz7QM63kERAw=="
       },
       "Humanizer.Core": {
         "type": "Transitive",

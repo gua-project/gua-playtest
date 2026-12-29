@@ -98,7 +98,7 @@ internal sealed class PlayerVideoRecorder : IDisposable
         {
             while (!token.IsCancellationRequested)
             {
-                // The 1.4.1 bridge can close long-lived screenshot sockets after
+                // The bridge can close long-lived screenshot sockets after
                 // about 30 seconds. Renew only this read-only channel, preserving
                 // the pinned source, epoch and frame sequence across connections.
                 var renewAt = clock.Elapsed + GuaObservationConnection.PlayerConnectionLifetime;

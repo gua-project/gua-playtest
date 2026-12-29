@@ -79,6 +79,7 @@ internal static class WireIntegers
                 if (document["observation"] is JsonObject observation && observation["sources"] is JsonArray sources)
                     foreach (var source in sources.OfType<JsonObject>()) Normalize(source, "sessionEpoch", "revision", "frameSequence");
                 if (document["actionDefinitions"] is JsonObject definitions) CheckActionDefinitions(definitions, diagnostics);
+                if (document["timeControl"] is JsonObject time) Normalize(time, "stepTicks", "controlPort");
                 if (document["navigation"] is JsonObject navigation)
                 {
                     Normalize(navigation, "schemaVersion", "spaceEpoch");

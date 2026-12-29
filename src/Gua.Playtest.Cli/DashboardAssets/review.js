@@ -84,6 +84,20 @@ function renderReview(container, detail, embeddedVideo) {
     ['後処理',result && (result.postProcessing.complete ? '完了' : '未完了') + ' ' + result.postProcessing.reasons.join(', ')]
   ]));
   section.append(meta);
+  const control = detail.timeControl;
+  if (control) {
+    const elapsed = us => Number.isSafeInteger(us) ? time(us / 1000) : '未計測';
+    const settings = el('details', undefined, 'meta');
+    settings.append(el('summary', 'ゲーム時間制御 · ' + (control.appliedMode || '適用なし')), fields([
+      ['要求モード', control.requestedMode], ['適用範囲', control.appliedScope.join(', ') || '登録なし'],
+      ['1区間の tick 数', control.stepTicks], ['周期 (µs)', control.tickUs], ['指定倍率', control.scale],
+      ['実時間（実行開始から主結果まで）', elapsed(control.realElapsedUs)],
+      ['ゲーム時間（準備後から復元直前まで）', elapsed(control.gameElapsedUs)], ['進行 tick 数', control.advancedTicks],
+      ['欠測理由', control.missingReason], ['入力解除', control.inputRelease], ['設定復元', control.restoration],
+      ['診断', control.diagnostic]
+    ]));
+    section.append(settings);
+  }
   const references = el('div', undefined, 'receipts');
   for (const d of run.details) {
     const name = d.kind === 'Recording' ? '操作 Recording' : 'Trace';

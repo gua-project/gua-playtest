@@ -68,6 +68,9 @@ internal static class ContractSemantics
                     || endpoint.Scheme is not ("ws" or "wss") || string.IsNullOrEmpty(endpoint.Host)
                     || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0)
                     Reject("EndpointInvalid", document["connection"]!["endpoint"]!);
+                if (document["timeControl"] is { } time &&
+                    !System.Text.Json.JsonSerializer.Deserialize<GameTimeSettings>(time, ContractJson.Options)!.Valid)
+                    Reject("InvalidChoice", time);
                 if (document["navigation"] is { } navigation)
                 {
                     var p = System.Text.Json.JsonSerializer.Deserialize<NavigationProfile>(navigation, ContractJson.Options)!;

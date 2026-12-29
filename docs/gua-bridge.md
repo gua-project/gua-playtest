@@ -9,13 +9,19 @@ bridge は Gua の観測・入力を Playtest の判断へ接続する具体的�
 [BridgeObservations.ReadBatch](../src/Gua.Playtest.GuaIntegration/BridgeObservations.cs)は評価passで必要なreadsをまとめ、Observe cursorからの変化を扱います。[BridgeUiActions](../src/Gua.Playtest.GuaIntegration/BridgeUiActions.cs)と [OwnedGameInput](../src/Gua.Playtest.GuaIntegration/OwnedGameInput.cs)では送信前拒否と送信後不明、所有入力の解放を追えます。[Bridge.Tests](../tests/Gua.Playtest.Bridge.Tests)の試験と、下記の公開 Gua・guard・transportの制限を一緒に読んでください。通信と実エンジン受け入れの違いは [fixture-evidence.md](fixture-evidence.md)、全体の入口は [開発者ガイド](developer-guide.ja.md)です。
 
 Core remains native-free. `Gua.Playtest.GuaIntegration` alone owns Gua.Testing/
-Gua.Runtime 1.4.1 dependencies. No Gua sources, native libraries, protocol schemas,
-Selector implementation, input scheduler or World command interpreter are copied.
+Gua.Runtime 1.5.5 dependencies. The [game time](game-time.en.md) bridge
+uses the SDK's `GuaRemoteGuardedSession.GameTimeAsync` for observation,
+UI and Replay. Runs that control time and accept game input need the full
+response envelope to distinguish rejection from an uncertain send. They
+use one protocol connection for input and time, including release-all
+and the final held-state query for holds. They validate time responses
+against the same SDK's embedded game-time schema. Gua owns the
+native runtime, Selector implementation, input scheduler and World commands.
 
 ## Distribution purpose
 
-The public testing SDK is pinned to Gua 1.4.1, source
-`909f1f5fbeef5b03bb7358a977477b09e554675f`. Its native assets deliberately use
+The public testing SDK is pinned to Gua 1.5.5, source
+`f2800d9167b0784383bda32759ee6103a55cbec0`. Its native assets deliberately use
 `development`, `Release`, remote ON and the Debug permission ceiling. This is
 the **client testing SDK** policy; it does not require a game to be Development
 or authorize a Debug connection to a Player host. Source builds default to
@@ -24,15 +30,15 @@ transport. A game intended for QA must explicitly opt into its chosen remote-ena
 distribution when built. AI-player remains Player-only; Playtest never promotes it.
 
 `doctor --native` and the Windows `observe-run` / `click-run` launch paths check
-the installed SDK's current-RID native pair before use. Both component manifests,
-the two payload SHA256 values, source/build IDs, immutable core/runtime build-info,
+the installed SDK's current-RID Core, Runtime and Testing libraries before use.
+All three manifests, payload SHA-256 values, source/build IDs, core/runtime build-info,
 ABI/protocol and embedded Viewer source must match the pinned public testing SDK.
 Missing, mixed or unsupported distribution identities fail closed. Native directory
 overrides, ambiguous installations and a current-directory native shadow are rejected.
-The manifest's producer `LICENSE` entry is not copied by NuGet as a runtime asset;
-the check verifies the actual core/runtime payloads, not producer staging completeness
-or distribution license closure. Keep the manifests with the two DLLs when copying a
-published archive or installed Tool.
+NuGet omits producer staging files such as headers and `LICENSE` from the runtime
+assets. Playtest verifies the three native libraries. Distribution license checks
+remain separate. Keep all three manifests alongside the libraries when copying
+a published archive or installed Tool.
 
 This validates a trusted installed client package, not a hostile mutable filesystem,
 remote game's binary provenance, authentication or permission grant. The game's EXE,
@@ -175,26 +181,32 @@ gua-playtest input-run --scenario <scenario.json> --environment <environment.jso
 | --- | --- | --- |
 | `--press-action attack` | `actionIds` に `attack`、`rawInput` は false | 公開操作一覧で有効な button。追加確認が必要な操作は送信不可 |
 | `--press-key KeyJ` | `actionIds` に `press_physical_key`、`rawInput` は true | ゲームが対応する物理キーコード。OS のキーボード操作は行わない |
+| `--hold-action right` | `actionIds` に `right`、`rawInput` は false | [Step-based](game-time.md) の Debug 実行限定。保持可能なボタンを1区間だけ指定し、保持と解除の2操作を予約 |
 
-同じ種類を1〜64個指定できます。`Scenario.constraints.allowedActionIds` があれば同じ ID の許可も必要です。実際の送信回数は Scenario と Environment の小さい方の操作上限に従います。開始時に Goal が決まれば送信しません。各操作で現在の対象と接続先を確認し、ゲームの応答と新しい観測に基づいて続行を判断します。最後の入力が成功しても、HP などの成功条件が成立しなければ合格にはなりません。
+押下は同じ種類を1〜64個指定できます。`Scenario.constraints.allowedActionIds` があれば同じ ID の許可も必要です。実際の送信回数は Scenario と Environment の小さい方の操作上限に従います。開始時に Goal が決まれば送信しません。各操作で現在の対象と接続先を確認し、ゲームの応答と新しい観測に基づいて続行を判断します。最後の入力が成功しても、HP などの成功条件が成立しなければ合格にはなりません。
 
-起動済みのゲームには実行ファイル関連の引数を外し、[認証用のローカルプロファイル](cli.md#起動済みゲームの-scenario-と-replay) を指定します。起動時と接続時の [ロードの許可](preparation.md#fixture-load) は別です。このコマンドは直接実行専用で、Planner、入力の長押し、Recording の作成やパイプラインへの登録には対応していません。
+起動済みのゲームには実行ファイル関連の引数を外し、[認証用のローカルプロファイル](cli.md#起動済みゲームの-scenario-と-replay) を指定します。起動時と接続時の [ロードの許可](preparation.md#fixture-load) は別です。このコマンドは直接実行専用で、Planner、区間外の入力保持、Recording の作成やパイプラインへの登録には対応していません。
 
-`details.inputs` と Trace の `runner.game-input` では、同じ操作名でも試行 ID と Gua の要求 ID を分けて追えます。送信後に確認が途絶えたときは `runner.action-unconfirmed` に待機終了時点の判定を残します。処理済みの可能性がある操作を自動で再送しません。
+`--hold-action` は `details.segment` に Gua の送受信時刻と中立確認を記録します。押下の場合は `details.inputs` と Trace の `runner.game-input` では、同じ操作名でも試行 ID と Gua の要求 ID を分けて追えます。送信後に確認が途絶えたときは `runner.action-unconfirmed` に待機終了時点の判定を残します。処理済みの可能性がある操作を自動で再送しません。
 
 ## Action boundary
 
-Published Gua.Testing 1.4.1 includes `CreateGuardedDispatchSession` and
+Published Gua.Testing 1.5.5 includes `CreateGuardedDispatchSession` and
 `GuaRemoteGuardedSession.SendUi` / `SendGameInput` / `Poll`, backed by the
-`guarded_dispatch_v1` capability. See the [pinned upstream API](https://github.com/gua-project/gua/blob/909f1f5fbeef5b03bb7358a977477b09e554675f/bindings/dotnet/src/Gua.Testing/GuaRemoteGuardedDispatch.cs).
-The explicit [single UI click Run](single-ui-runtime.md) uses that remote API.
+`guarded_dispatch_v1` capability. See the [pinned upstream API](https://github.com/gua-project/gua/blob/f2800d9167b0784383bda32759ee6103a55cbec0/bindings/dotnet/src/Gua.Testing/GuaRemoteGuardedDispatch.cs).
+The explicit [single UI click Run](single-ui-runtime.md) uses that API in Real-time.
+For Step-based and Slow-motion, [ControlledUiChannel](../src/Gua.Playtest.GuaIntegration/ControlledUiChannel.cs)
+checks the full guarded UI reply on the original UI endpoint and profile. The 1.5.5
+guarded UI helpers hide contradictory error/result fields. A lost or inconsistent
+reply cannot trigger a retry or advance. The clock lease stays on its own connection.
 [GuardedGameInput](../src/Gua.Playtest.GuaIntegration/GuardedGameInput.cs)
 uses a dedicated connection per owner. It admits explicit semantic button
 press, hold and release, plus explicitly allowed physical key presses. The
 5-second hold lease is a safety limit. Use a new execution ID for a release
 and check its completion. `UnconfirmedReleases` retains holds without a
-confirmed release through disposal or a lost response. The CLI exposes only
-presses. The observation-only command does not dispatch. Package API availability and actual
+confirmed release through disposal or a lost response. The CLI exposes
+presses and an explicit Step-based `--hold-action` interval on the time owner.
+The observation-only command sends no game input. Package API availability and actual
 host capability/ownership/permission acceptance are separate checks.
 
 `ActionAttempt` separates Run ID, execution ID, action ID, session epoch and Gua
@@ -265,7 +277,7 @@ All source links are pinned to Gua 1.1.1 commit
 - [Existing wire client](https://github.com/gua-project/gua/blob/88f5dca4aa97c5d5187ab66ea4416377f3affc96/packages/inspector/src/core.ts): narrow game-input wire commands and receipt/poll flow, without atomic epoch/revision guard.
 
 The legacy path cannot make check-then-send atomic. Current external actions require
-the negotiated guard in 1.4.1 and never fall back to the unguarded path.
+the negotiated guard in 1.5.5 and never fall back to the unguarded path.
 [Preparation](preparation.md) checks game identity independently from GuaVersion.BuildId.
 See [engine evidence](fixture-evidence.md) for tested scenarios and exclusions.
 

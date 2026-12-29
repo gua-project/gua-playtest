@@ -96,7 +96,7 @@ internal sealed class UiReplayWait(GuaRecording recording, IReadOnlyCollection<s
 
     // Validate the exact sample returned to Gua. A later, valid selector
     // resolution cannot establish the identity of a previous wait sample.
-    internal string ReadTree(IGuaContext context, GuardedUiReplayPolicy? policy = null)
+    internal string ReadTree(IGuaContext context, GuardedUiReplayPolicy? policy = null, ulong minimumFrame = 0)
     {
         var before = context.GetContextStatus();
         var json = context.GetUiTreeJson();
@@ -110,6 +110,7 @@ internal sealed class UiReplayWait(GuaRecording recording, IReadOnlyCollection<s
         if ((policy is not null && nodes.GetArrayLength() > policy.MaxNodes) ||
             nodes.EnumerateArray().Select(n => n.GetProperty("id").GetString()).Distinct(StringComparer.Ordinal).Count() != nodes.GetArrayLength() ||
             !MatchesEpoch(before.SessionEpoch) || before.SessionEpoch != after.SessionEpoch || before.Revision != after.Revision ||
+            tree.GetProperty("frameSequence").GetUInt64() < minimumFrame ||
             tree.GetProperty("revision").GetUInt64() != after.Revision ||
             tree.TryGetProperty("sessionEpoch", out var epoch) && epoch.GetUInt64() != after.SessionEpoch)
         {
@@ -118,8 +119,8 @@ internal sealed class UiReplayWait(GuaRecording recording, IReadOnlyCollection<s
         }
         observedEpoch = after.SessionEpoch;
         if (supplies.Count != 0 && Echoes(tree)) throw new ReplayPrivateObservationException();
-        // Only value permits several scalar types in the UI schema. Gua 1.4.1
-        // would stringify numbers and booleans before comparing with a string.
+        // Only value permits several scalar types in the UI schema. Reject
+        // numbers and booleans before comparing with a string.
         if (pending is { Field: "value", Id: var id } && nodes.EnumerateArray().Any(n => n.GetProperty("id").ValueEquals(id) &&
             n.TryGetProperty("value", out var value) && value.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)))
             throw new ReplayObservationTypeMismatchException();

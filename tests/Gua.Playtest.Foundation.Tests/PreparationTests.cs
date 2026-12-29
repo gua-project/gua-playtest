@@ -1560,6 +1560,30 @@ public sealed class PreparationTests
         Assert.NotEqual(caller.Token, original.CancellationToken); Assert.NotNull(original.StackTrace);
         pending.TrySetResult(true);
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StepGuardRechecksCancellationAndPostedCausesAfterItsClockRead(bool cancel)
+    {
+        using var caller = new CancellationTokenSource();
+        var clock = new Clock(); var run = Run(clock);
+        run.BindCancellation(caller.Token);
+        run.BeginPreparation(); run.BeginRunning();
+        var operation = run.ApproveObservation(TimeSpan.FromSeconds(1))!;
+        var sends = 0;
+        clock.OnRead = () =>
+        {
+            clock.OnRead = null;
+            if (cancel) caller.Cancel();
+            else run.PostProviderException(new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Runner)));
+        };
+        var error = Record.Exception(() => { operation.VerifyStepBoundary(); sends++; });
+        Assert.Equal(0, sends);
+        if (cancel) Assert.Equal(caller.Token, Assert.IsType<OperationCanceledException>(error).CancellationToken);
+        else Assert.IsType<InvalidOperationException>(error);
+        Assert.True(run.ActionsClosing);
+    }
+
     [Fact]
     public void DispatchRechecksPostedCauseAfterItsClockRead()
     {
