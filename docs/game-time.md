@@ -73,7 +73,9 @@ $qa = '..\gua\build\windows-qa\stage\addons\gua\bin\gua_godot.windows.release.x8
 - Player では制御ポートを省略すると対応ホストに自動で割り当てます。固定する場合と、従来の別待受を持つゲームでは `timeControl.controlPort` または `--time-control-port 8766` を指定できます。どちらも両接続で同じ PID、`sourceId` と `sessionEpoch` が必要です。従来の明示指定だけでは Player の `--hold-action` は使えません。Player 単独の待受には制御権がありません。
 - Step-based は正の整数 1～10,000 とホスト上限を照合します。Slow-motion は 0 より大きく 1 未満でホストの倍率範囲内に限ります。必要な一時停止・再開・進行・倍率設定の能力、排他所有、固定周期、実時間の残り lease を確認します。制御 lease には Run 全体と cleanup の余裕が必要です。例として上限30秒なら Run 10秒、cleanup 5秒で準備の余裕を残せます。期限の自動延長や Real-time への降格はしません。
 
-Debug の観測、UI 操作、Replay の時間制御には [Gua.Testing 1.5.5](https://www.nuget.org/packages/Gua.Testing/1.5.5) の `GuaRemoteGuardedSession.GameTimeAsync` を使います。Player の制御には起動時の照合・認証を行う専用の WebSocket を使います。Real-time では対応ホストから時刻を読み取るだけです。Step-based と Slow-motion の UI 操作では、元の観測先と同じプロファイルで受付・完了の応答全体を照合します。ステップ完了後は、検索結果が 0 件でも、公開されたフレームより古い UI を判定や次の操作に使いません。
+Debug の観測、UI 操作、Replay の時間制御には [Gua.Testing 1.5.5](https://www.nuget.org/packages/Gua.Testing/1.5.5) の `GuaRemoteGuardedSession.GameTimeAsync` を使います。Player の時間制御には、ゲーム入力がなくても専用の WebSocket を使います。接続相手の PID を照合し、`local_playtest_v1` 対応時はポート指定の有無にかかわらず起動鍵で認証します。未対応の旧ホストは明示ポートでのみ利用でき、鍵は送りません。認証に失敗した場合は旧方式に切り替えずに終了します。
+
+Real-time では対応ホストから時刻を読み取るだけです。Step-based と Slow-motion の UI 操作では、元の観測先と同じプロファイルで受付・完了の応答全体を照合します。ステップ完了後は、検索結果が 0 件でも、公開されたフレームより古い UI を判定や次の操作に使いません。
 
 Step-based または Slow-motion でゲーム入力を扱う場合（`input-run` と、ボタンまたはキーを許可したスクリプト）は、開始時から時間と入力に同じ公開プロトコル接続を使います。1.5.5 の `SendGameInput` では、受付 ID とエラーが同居する応答を呼び出し元が判別できません。Playtest はこのような応答を未確認として扱い、再送も次のステップへの進行も行いません。[長押しの終了時](https://github.com/gua-project/gua/blob/gua-v1.5.5/protocol/specs/timed-segment-v1.md) には、同じ所有者で全入力の解除、完了、保持中の入力が空であることを確認します。
 

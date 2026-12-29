@@ -10,8 +10,12 @@ bridge は Gua の観測・入力を Playtest の判断へ接続する具体的�
 
 Core remains native-free. `Gua.Playtest.GuaIntegration` alone owns Gua.Testing/
 Gua.Runtime 1.5.5 dependencies. The [game time](game-time.en.md) bridge
-uses the SDK's `GuaRemoteGuardedSession.GameTimeAsync` for observation,
-UI and Replay. Runs that control time and accept game input need the full
+uses the SDK's `GuaRemoteGuardedSession.GameTimeAsync` for Debug observation,
+UI and Replay. Controlled Player runs use a separate WebSocket even without
+game input. The Runner checks the peer PID before sending the launch key
+to a `local_playtest_v1` host. A legacy host requires an explicit control
+port and receives no key. Failed authentication stops the run.
+Runs that control time and accept game input need the full
 response envelope to distinguish rejection from an uncertain send. They
 use one protocol connection for input and time, including release-all
 and the final held-state query for holds. They validate time responses
