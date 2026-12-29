@@ -49,7 +49,7 @@ internal sealed class GameTimeChannel(Func<(Uri Endpoint, string? Key)> resolve,
     private int sequence;
     public bool Authenticated { get; private set; }
 
-    private async ValueTask ConnectPairAsync(Uri endpoint, string key, CancellationToken token)
+    private async ValueTask ConnectPairAsync(Uri endpoint, string? key, CancellationToken token)
     {
         if (verifyPeer is null) throw new InvalidOperationException("TimeControlPeerRequired");
         // Pin this exact TCP connection. A listener may be replaced between a
@@ -73,7 +73,7 @@ internal sealed class GameTimeChannel(Func<(Uri Endpoint, string? Key)> resolve,
         await socket.ConnectAsync(endpoint, transport, token).ConfigureAwait(false);
         verify();
         verifyPeer(sourcePort);
-        await AuthenticateAsync(key, token).ConfigureAwait(false);
+        if (key is not null) await AuthenticateAsync(key, token).ConfigureAwait(false);
     }
 
     private async ValueTask AuthenticateAsync(string key, CancellationToken token)
@@ -114,7 +114,7 @@ internal sealed class GameTimeChannel(Func<(Uri Endpoint, string? Key)> resolve,
             {
                 var (endpoint, key) = resolve();
                 RequireLocal(endpoint);
-                if (key is null)
+                if (verifyPeer is null && key is null)
                 {
                     socket.Options.Proxy = null;
                     await socket.ConnectAsync(endpoint, ct).ConfigureAwait(false);

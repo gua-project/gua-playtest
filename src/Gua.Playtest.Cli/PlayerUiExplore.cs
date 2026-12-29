@@ -191,7 +191,13 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
             throw new InvalidOperationException("ExplorePublicDefinitionsChanged");
         // A UI-only Planner has no permission to use any semantic game input.
         for (int i = actions.Count - 1; i >= 0; i--)
-            if (!buttons.Contains(actions[i]!["id"]!.GetValue<string>(), StringComparer.Ordinal)) actions.RemoveAt(i);
+        {
+            var action = actions[i]!;
+            if (!buttons.Contains(action["id"]!.GetValue<string>(), StringComparer.Ordinal) ||
+                action["valueType"]?.GetValue<string>() != "button" || action["active"]?.GetValue<bool>() != true ||
+                action["requiresConfirmation"]?.GetValue<bool>() != false)
+                actions.RemoveAt(i);
+        }
         return definitions;
     }
 

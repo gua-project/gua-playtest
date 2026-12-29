@@ -32,8 +32,9 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
     // The local pair authenticates the exact socket that owns the lease. The
     // SDK bootstrap would open a separate socket without the OS peer check.
     public static GuaGameTime ForLocalPlayer(GameTimeSettings settings, Func<(Uri Endpoint, string? Key)> resolve,
-        TimeSpan requestTimeout, int maxBytes, Action verify, Action<int> verifyPeer) =>
-        new(settings, new GameInputTimeOwner(new GameTimeChannel(resolve, requestTimeout, maxBytes, verify, verifyPeer)), requestTimeout);
+        TimeSpan requestTimeout, int maxBytes, Action verify, Action<int> verifyPeer, bool buttons, bool keyboard) =>
+        new(settings, new GameInputTimeOwner(new GameTimeChannel(resolve, requestTimeout, maxBytes, verify, verifyPeer),
+            buttons, keyboard), requestTimeout);
 
     /// <summary>Choose at preparation time for runs with semantic or raw game input. Never switch an active lease.</summary>
     public static GuaGameTime ForGameInput(GameTimeSettings settings, Uri endpoint, TimeSpan requestTimeout,
@@ -85,8 +86,6 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
     private async ValueTask CheckSourceAsync(IGameTimeOwner connection, string sourceId, ulong epoch, CancellationToken token)
     {
         var (version, snapshot) = await connection.OpenAsync(token).ConfigureAwait(false);
-        if (version.Capabilities.Contains("local_playtest_v1") != (connection is GameInputTimeOwner { Wire.Authenticated: true }))
-            throw Refuse("authentication");
         if (!version.Capabilities.Contains("game_time_v1")) throw Refuse("unsupported");
         version.EnsureCompatible("2", 1, ["observe_v1", "guarded_dispatch_v1", "game_time_v1"]);
         if (ReferenceEquals(connection, channel))
@@ -149,6 +148,7 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
         }
         catch (Exception) when (!Controlled && !ct.IsCancellationRequested) { diagnostic = "unsupported"; }
         catch (InvalidDataException error) when (error.Message == "TimeAuthenticationFailed") { throw Refuse("authentication"); }
+        catch (InvalidDataException error) when (error.Message == "TimeInputUnavailable") { throw Refuse("input"); }
         catch (TimeoutException) { throw Refuse("timeout"); }
         catch (Exception) { Refuse("transport"); throw; }
         finally { gate.Release(); }

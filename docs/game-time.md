@@ -16,6 +16,39 @@ Planner の返答からモード、倍率、制御先、tick 数は変更でき�
 `requiredScope` は `gameLogic`、`timers`、`physics` のうち必要なものを重複なく指定します。CLI ではカンマ区切りです。
 Gua は登録範囲をまとめて制御し、必要な範囲が一つでも欠ければ開始しません。物理、アニメーション、描画や音声までゲーム全体が同じ速度になる保証はありません。
 
+## Godot Player
+
+Windows x64、PowerShell 7、.NET 10、Godot 4.7 を使います。[サンプル](../fixtures/local-playtest/Run.ps1) は同じ [Scenario](../fixtures/local-playtest/scenario.json) と [Environment](../fixtures/local-playtest/environment.json) から実行ごとに専用の作業場所を作り、実行ファイルの SHA-256 と空きポートを設定します。台本を含め、外部の AI サービスや MCP を使いません。
+
+ゲームには `GuaAutoAdapter.start_local_playtest` とネイティブ側の `gua_runtime_start_local_playtest_v1` を両方含む [Gua](https://github.com/gua-project/gua) の開発・QA 用ビルドが必要です。従来の単独ブリッジにはこの機能がありません。次は対応する Gua のソースを隣の `..\gua` に配置し、MSVC と CMake で開発用アドオンをビルドする例です。Godot は実際のゲームを起動する exe を指定します。`_console.exe` は子プロセスの PID が変わります。
+
+```powershell
+Push-Location ..\gua
+cmake --preset windows-msvc-debug
+cmake --build --preset windows-msvc-debug --target gua-godot
+Pop-Location
+dotnet restore Gua.Playtest.slnx --locked-mode
+dotnet build Gua.Playtest.slnx -c Release --no-restore
+$game = @{ Godot = 'C:\Godot\Godot_v4.7-stable_win64.exe'; Addon = '..\gua\examples\godot-gdscript\addons\gua' }
+./fixtures/local-playtest/Run.ps1 @game -Mode real-time
+./fixtures/local-playtest/Run.ps1 @game -Mode step-based
+./fixtures/local-playtest/Run.ps1 @game -Mode slow-motion
+```
+
+3 回とも Player の `position_label` が `Position 10` になれば `GoalSatisfied` です。結果の `details.timeControl` で Step-based は 10 tick、200,000 µs、Slow-motion は適用倍率 0.5 を確認します。`-Mode step-based -Driver Hold` は右入力を保持し、`-Driver Scripted` は許可した `right` だけを台本から提案します。終了後は `inputRelease` と `restoration` が `confirmed` になります。通常速度では両方とも `not-required` です。
+
+まとめて検証するには `./fixtures/local-playtest/Test.ps1 @game` を実行します。[検証スクリプト](../fixtures/local-playtest/Test.ps1) は通常の 3 モード、ポートを明示した長押し、台本の計 5 回について、Player 権限、要求 ID と完了、進行量、復旧を照合します。
+
+### 自分のゲームで使う
+
+[ゲーム側の例](../fixtures/local-playtest/game/main.gd) は Godot 4.7 GDScript で `gameLogic` のみを登録します。Unity、Stride、Web、LAN 接続、iOS ではこの自動起動を利用できません。Player 専用版や出荷版で Debug を有効にする設定はありません。
+
+1. 子プロセスでは `GUA_OBSERVATION_PROFILE=player` と `GUA_BRIDGE_PORT` を使います。Real-time では従来の Player 待受だけを開始します。
+2. 制御時は Runner が `GUA_PLAYTEST_CONTROL_PORT` と起動ごとの `GUA_PLAYTEST_CONTROL_KEY` を渡します。両方を読み取って環境から削除し、同一アダプターの `start_local_playtest` に両ポート、鍵、固定 tick 処理、周期、対象、能力を渡します。片方だけ、または登録失敗なら中止します。鍵は引数、設定、ログ、画面に出しません。固定 tick 処理の二重実行を避け、停止中も `update` を続けます。
+3. 両方の待受は `127.0.0.1` に限定します。Player の `local_playtest_v1` を確認してから Runner が制御ソケットの相手 PID を検証し、鍵で認証します。制御側は `local_playtest_v1` と `game_time_v1` を返します。Player 観測と UI 操作は元の接続、ゲーム入力は時間の所有者と同じ接続で Player 権限を照合します。Planner へは公開を許可した観測と操作だけを渡します。
+
+失敗時は標準エラーと JSON の `details.localPlaytest` を確認します。ポート競合ならポートを空けるか明示指定を外します。`different-process`、`source`、`epoch` なら起動した実行ファイルとセッションを確認します。`player-missing`、`control-missing`、`host-required` なら両待受の登録を確認します。`startup-timeout` なら起動ログと準備期限を確認します。認証失敗時は同じ起動で渡した鍵を使い、認証を省略しません。
+
 ## 起動と事前確認
 
 [Windows ローカル起動](observation-runtime.md)の各コマンドに上記のオプションを追加します。
@@ -23,10 +56,10 @@ Gua は登録範囲をまとめて制御し、必要な範囲が一つでも欠�
 実際の事前確認は承認済み Setup の後、Planner の初回判断と Running の前に行います。
 
 - 制御には [Gua game_time_v1](https://github.com/gua-project/gua/blob/f2800d9/protocol/specs/game-time-v1.md) を登録した開発・QA 用 Debug ブリッジが必要です。Windows が起動したプロセスとループバックの待受を照合します。LAN 接続、iOS、別プロセスの制御は対象外です。
-- Player の観測や Live の公開範囲は変更しません。Player を使う場合は、同じゲームが **同じ sourceId と sessionEpoch** で別の Debug 待受を提供するときだけ、`controlPort` または `--time-control-port 8766` を指定します。標準の Player 単独構成では制御できません。Debug の観測を Planner に渡す経路はありません。
+- Player では制御ポートを省略すると対応ホストに自動で割り当てます。固定する場合と、従来の別待受を持つゲームでは `timeControl.controlPort` または `--time-control-port 8766` を指定できます。どちらも両接続で同じ PID、`sourceId` と `sessionEpoch` が必要です。従来の明示指定だけでは Player の `--hold-action` は使えません。Player 単独の待受には制御権がありません。
 - Step-based は正の整数 1～10,000 とホスト上限を照合します。Slow-motion は 0 より大きく 1 未満でホストの倍率範囲内に限ります。必要な一時停止・再開・進行・倍率設定の能力、排他所有、固定周期、実時間の残り lease を確認します。制御 lease には Run 全体と cleanup の余裕が必要です。例として上限30秒なら Run 10秒、cleanup 5秒で準備の余裕を残せます。期限の自動延長や Real-time への降格はしません。
 
-観測、UI 操作、Replay の時間制御には [Gua.Testing 1.5.5](https://www.nuget.org/packages/Gua.Testing/1.5.5) の `GuaRemoteGuardedSession.GameTimeAsync` を使います。Real-time では対応ホストから時刻を読み取るだけです。Step-based と Slow-motion の UI 操作では、元の観測先と同じプロファイルで受付・完了の応答全体を照合します。ステップ完了後は、検索結果が 0 件でも、公開されたフレームより古い UI を判定や次の操作に使いません。
+Debug の観測、UI 操作、Replay の時間制御には [Gua.Testing 1.5.5](https://www.nuget.org/packages/Gua.Testing/1.5.5) の `GuaRemoteGuardedSession.GameTimeAsync` を使います。Player の制御には起動時の照合・認証を行う専用の WebSocket を使います。Real-time では対応ホストから時刻を読み取るだけです。Step-based と Slow-motion の UI 操作では、元の観測先と同じプロファイルで受付・完了の応答全体を照合します。ステップ完了後は、検索結果が 0 件でも、公開されたフレームより古い UI を判定や次の操作に使いません。
 
 Step-based または Slow-motion でゲーム入力を扱う場合（`input-run` と、ボタンまたはキーを許可したスクリプト）は、開始時から時間と入力に同じ公開プロトコル接続を使います。1.5.5 の `SendGameInput` では、受付 ID とエラーが同居する応答を呼び出し元が判別できません。Playtest はこのような応答を未確認として扱い、再送も次のステップへの進行も行いません。[長押しの終了時](https://github.com/gua-project/gua/blob/gua-v1.5.5/protocol/specs/timed-segment-v1.md) には、同じ所有者で全入力の解除、完了、保持中の入力が空であることを確認します。
 

@@ -45,7 +45,8 @@ internal sealed class LocalPlayerTime(Uri player, int? explicitPort)
         if (authenticated.HasValue && authenticated != identity.HasLocalPlaytest) Reject("authentication");
         if (!identity.HasLocalPlaytest && (Launch.Automatic || Hold)) Reject("host-required");
         if (Buttons && !identity.HasSemanticInput || Keyboard && !identity.HasRawKeyboard ||
-            (Buttons || Keyboard) && !identity.HasGuardedDispatch) Reject("input");
+            (Buttons || Keyboard) && (!identity.HasGuardedDispatch || identity.HasLocalPlaytest && !identity.HasInputLease))
+            Reject("input");
         authenticated = identity.HasLocalPlaytest;
     }
 

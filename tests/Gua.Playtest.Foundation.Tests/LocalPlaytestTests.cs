@@ -25,7 +25,7 @@ public sealed class LocalPlaytestTests
     private static readonly RunEvent Failure = new(RunReason.PreparationTimeout, RunPhase.Preparation, RunOrigin.Host);
     private static readonly BridgeSessionIdentity Player = new("game", 7, "player", false)
     {
-        HasLocalPlaytest = true, HasSemanticInput = true, HasGuardedDispatch = true
+        HasLocalPlaytest = true, HasSemanticInput = true, HasGuardedDispatch = true, HasInputLease = true
     };
 
     [Fact]
@@ -128,6 +128,7 @@ public sealed class LocalPlaytestTests
     [InlineData("keyboard", "input")]
     [InlineData("semantic", "input")]
     [InlineData("unguarded", "input")]
+    [InlineData("no-input-lease", "input")]
     public void PlayerAuthorizationFailsBeforeControlNegotiation(string fault, string expected)
     {
         var pair = new LocalPlayerTime(Endpoint(), fault == "legacy-hold" ? 8766 : null)
@@ -138,7 +139,8 @@ public sealed class LocalPlaytestTests
         {
             Profile = fault == "debug" ? "debug" : "player",
             HasGameTime = fault == "time-on-player", HasLocalPlaytest = fault is not ("missing-marker" or "legacy-hold"),
-            HasSemanticInput = fault != "semantic", HasGuardedDispatch = fault != "unguarded"
+            HasSemanticInput = fault != "semantic", HasGuardedDispatch = fault != "unguarded",
+            HasInputLease = fault != "no-input-lease"
         };
         Assert.Throws<InvalidOperationException>(() => pair.Bind(identity));
         Assert.Equal(expected, pair.Diagnostic(null, Failure)!.Code);
@@ -148,11 +150,17 @@ public sealed class LocalPlaytestTests
     [Fact]
     public void PlayerProjectionContainsOnlyApprovedActionsAndRejectsEchoedCredentials()
     {
-        const string map = """{"sessionEpoch":7,"actions":[{"id":"right"},{"id":"admin","description":"unapproved"}]}""";
+        const string map = """
+            {"sessionEpoch":7,"actions":[
+                {"id":"right","valueType":"button","active":true,"requiresConfirmation":false},
+                {"id":"admin","valueType":"button","active":true,"requiresConfirmation":false,"description":"unapproved"}]}
+            """;
         var approved = PlayerUiExplore.ProjectDefinitions(map, 7, 2, ["right"]);
         Assert.Equal("right", Assert.Single(approved["actions"]!.AsArray())!["id"]!.GetValue<string>());
         Assert.DoesNotContain("unapproved", approved.ToJsonString());
         Assert.Empty(PlayerUiExplore.ProjectDefinitions(map, 7, 2, [])["actions"]!.AsArray());
+        foreach (var rejected in new[] { map.Replace("button", "text"), map.Replace("true", "false"), map.Replace("false", "true") })
+            Assert.Empty(PlayerUiExplore.ProjectDefinitions(rejected, 7, 2, ["right"])["actions"]!.AsArray());
         Assert.Throws<InvalidOperationException>(() => PlayerUiExplore.ProjectDefinitions(
             map.Replace("\"admin\"", "\"admin\",\"agentExposure\":\"private\""), 7, 2, ["right"]));
         var key = new LocalPlaytestLaunch(Endpoint(), null).RedactionValue;

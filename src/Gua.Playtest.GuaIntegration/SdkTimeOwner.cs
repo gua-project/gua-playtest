@@ -48,6 +48,8 @@ internal sealed class SdkTimeOwner(Uri endpoint, TimeSpan timeout, int maxBytes,
                 ct.ThrowIfCancellationRequested();
                 verify();
                 var version = bootstrap.GetVersion();
+                if (version.Capabilities.Contains("local_playtest_v1"))
+                    throw new InvalidDataException("TimeAuthenticationFailed");
                 if (!version.Capabilities.Contains("game_time_v1")) return (version, default(JsonElement));
                 version.EnsureCompatible("2", 1, ["observe_v1", "guarded_dispatch_v1", "game_time_v1"]);
                 ct.ThrowIfCancellationRequested();

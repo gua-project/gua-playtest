@@ -49,6 +49,7 @@ public sealed class GameTimeTests
         internal readonly List<string> Commands = [];
         internal bool Supported = true, Disconnected, Held, FailHold, Closed;
         internal bool Paired;
+        internal string? MissingInput;
         public bool Authenticated { get; init; }
         internal string? Reject;
         internal string Profile = "debug", Source = "source";
@@ -109,7 +110,8 @@ public sealed class GameTimeTests
                 case "get_version":
                     return Reply(new { protocolSchemaVersion = "2", abiVersion = 1,
                         capabilities = new[] { "observe_v1", "guarded_dispatch_v1", "semantic_game_input_v1", "raw_keyboard_input_v1",
-                            Supported ? "game_time_v1" : "unknown", Paired ? "local_playtest_v1" : "version_v1" } });
+                            "game_input_lease_v1", Supported ? "game_time_v1" : "unknown", Paired ? "local_playtest_v1" : "version_v1" }
+                            .Where(name => name != MissingInput) });
                 case "get_observe_snapshot":
                     return Reply(new { document = new { profile = Profile, sourceId = Source, sessionEpoch = Epoch } });
                 case "get_game_input_actions":
@@ -232,6 +234,22 @@ public sealed class GameTimeTests
         Assert.Equal(20UL, result.AdvancedTicks); Assert.Equal(400000UL, result.GameElapsedUs);
         Assert.Equal("confirmed", result.Restoration); Assert.Equal("confirmed", result.InputRelease);
         Assert.False(wire.State["paused"]!.GetValue<bool>());
+    }
+
+    [Theory]
+    [InlineData("semantic_game_input_v1", true, false)]
+    [InlineData("raw_keyboard_input_v1", false, true)]
+    [InlineData("game_input_lease_v1", true, true)]
+    public async Task PairedControllerRejectsMissingInputsBeforeItChangesTheGame(string missing, bool buttons, bool keyboard)
+    {
+        var wire = new Wire { Paired = true, Authenticated = true, MissingInput = missing };
+        using var time = new GuaGameTime(Step, new GameInputTimeOwner(wire, buttons, keyboard), TimeSpan.FromSeconds(2));
+        await Assert.ThrowsAsync<InvalidDataException>(() => time.PrepareAsync("source", 7, Budget, default).AsTask());
+        Assert.Equal(["get_version"], wire.Commands);
+        var report = time.Report(null);
+        Assert.Equal("input", report.Diagnostic);
+        Assert.Null(report.AppliedMode);
+        Assert.Equal("not-required", report.Restoration);
     }
 
     [Theory]

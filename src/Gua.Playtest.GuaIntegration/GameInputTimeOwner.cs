@@ -9,7 +9,7 @@ namespace Gua.Playtest.GuaIntegration;
 // Guarded input in 1.5.5 hides the response envelope. A receipt with both
 // error and requestId must stay uncertain. Holds also require release-all
 // and held-state inspection. Pin all such operations to the lease socket.
-internal sealed class GameInputTimeOwner(IGameTimeChannel wire) : IGameTimeOwner
+internal sealed class GameInputTimeOwner(IGameTimeChannel wire, bool buttons = false, bool keyboard = false) : IGameTimeOwner
 {
     internal IGameTimeChannel Wire => wire;
     private static readonly Lazy<JsonSchema> Schema = new(() =>
@@ -23,6 +23,12 @@ internal sealed class GameInputTimeOwner(IGameTimeChannel wire) : IGameTimeOwner
         if (version.Capabilities.Contains("local_playtest_v1") != wire.Authenticated)
             throw new InvalidDataException("TimeAuthenticationFailed");
         if (!version.Capabilities.Contains("game_time_v1")) return (version, default);
+        // Refuse missing input authority before acquiring or pausing the game.
+        // A recovery observer needs only identity and time, never input.
+        if (buttons && !version.Capabilities.Contains("semantic_game_input_v1") ||
+            keyboard && !version.Capabilities.Contains("raw_keyboard_input_v1") ||
+            (buttons || keyboard) && wire.Authenticated && !version.Capabilities.Contains("game_input_lease_v1"))
+            throw new InvalidDataException("TimeInputUnavailable");
         var snapshot = await wire.ExchangeAsync(Command("get_observe_snapshot"), token).ConfigureAwait(false);
         return (version, snapshot.GetProperty("document"));
     }

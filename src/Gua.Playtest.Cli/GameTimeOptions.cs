@@ -52,7 +52,8 @@ internal static class GameTimeOptions
         var maxBytes = checked((int)limits.MaxObservationBytes);
         if (target.Pair is { } pair)
             return GuaGameTime.ForLocalPlayer(config, pair.Control, timeout, maxBytes, Verify, port =>
-                pair.VerifyPeer(launcher.Process ?? throw new InvalidOperationException("OwnedProcessIdentityRequired"), port));
+                pair.VerifyPeer(launcher.Process ?? throw new InvalidOperationException("OwnedProcessIdentityRequired"), port),
+                pair.Buttons, pair.Keyboard);
         return gameInput ? GuaGameTime.ForGameInput(config, endpoint, timeout, maxBytes, Verify)
             : new GuaGameTime(config, endpoint, timeout, maxBytes, Verify);
     }

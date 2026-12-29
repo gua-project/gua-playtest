@@ -22,6 +22,7 @@ public sealed record BridgeSessionIdentity(string SourceId, ulong SessionEpoch, 
     public bool HasLocalPlaytest { get; init; }
     public bool HasSemanticInput { get; init; }
     public bool HasRawKeyboard { get; init; }
+    public bool HasInputLease { get; init; }
     public bool HasGuardedDispatch { get; init; }
     public ulong ObserveRevision { get; init; }
     public ulong UiRevision { get; init; }
@@ -283,6 +284,7 @@ public sealed class BridgeObservations : IDisposable
                 HasLocalPlaytest = version.Capabilities.Contains("local_playtest_v1"),
                 HasSemanticInput = version.Capabilities.Contains("semantic_game_input_v1"),
                 HasRawKeyboard = version.Capabilities.Contains("raw_keyboard_input_v1"),
+                HasInputLease = version.Capabilities.Contains("game_input_lease_v1"),
                 HasGuardedDispatch = version.Capabilities.Contains("guarded_dispatch_v1"),
                 ObserveRevision = snapshot.GetProperty("revision").GetUInt64(),
                 UiRevision = snapshot.GetProperty("uiRevision").GetUInt64(),
