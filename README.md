@@ -5,6 +5,8 @@
 >
 > Gua Playtest は現在開発中です。まだ動作せず、利用できる状態ではありません。
 
+[Contact us](https://gua-project.dev/contact/) · [お問い合わせ](https://gua-project.dev/ja/contact/)
+
 変更の検証、累積差分に応じたローカル独立監査の要否、マージ条件は
 [AGENTS.md](AGENTS.md) を参照する。独立調査には
 [$playtest-bug-hunt](.agents/skills/playtest-bug-hunt/SKILL.md) を使う。
