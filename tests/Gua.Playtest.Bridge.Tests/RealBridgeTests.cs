@@ -952,6 +952,10 @@ public sealed class RealBridgeTests
         using var reader = Reader(proxy.Endpoint);
         var initial = reader.Identify();
         var result = Assert.Single(reader.ReadConditionBatch([Read("world", "property", "ready", "bool")], initial));
+        // A published UI frame is not a world property clock.
+        var independent = Assert.Single(reader.ReadConditionBatch([Read("world", "property", "ready", "bool")], initial, ulong.MaxValue));
+        Assert.Equal(ReadAvailability.Available, independent.Availability);
+        Assert.True(Assert.Single(independent.Reads).Value!.Value.GetProperty("value").GetBoolean());
         var end = reader.Identify();
         Assert.True(changed >= 2);
         Assert.NotEqual(initial.UiRevision, end.UiRevision);

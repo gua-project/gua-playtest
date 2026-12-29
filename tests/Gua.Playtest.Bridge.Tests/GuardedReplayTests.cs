@@ -204,6 +204,51 @@ public sealed class GuardedReplayTests
     }
 
     [Theory]
+    [InlineData(false, "get_ui_tree", 1)]
+    [InlineData(true, "get_ui_tree", 2)]
+    [InlineData(false, "poll_observations", 1)]
+    [InlineData(true, "poll_observations", 1)]
+    [InlineData(false, "get_observe_snapshot", 1)]
+    [InlineData(true, "get_observe_snapshot", 3)]
+    [InlineData(false, "get_observe_snapshot", 2)]
+    [InlineData(true, "get_observe_snapshot", 4)]
+    public async Task EmptyObserveSearchRequiresThePublishedUiFrameEvenInMixedBatches(bool mixed, string stale, int occurrence)
+    {
+        using var host = new GuaRuntime();
+        int remaining = 0, replacements = 0;
+        await using var proxy = new GuardedReplyProxy(Start(host), _ => false, (command, bytes) =>
+        {
+            if (command != stale || Interlocked.Decrement(ref remaining) != 0) return bytes;
+            var reply = JsonNode.Parse(bytes)!.AsObject();
+            if (command == "get_ui_tree") reply["result"]!["frameSequence"] = 0;
+            else reply["result"]!["document"]!["uiFrame"] = 0;
+            Interlocked.Increment(ref replacements);
+            return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(reply);
+        });
+        using var observation = new BridgeObservations(proxy.Endpoint, GuaObservationProfile.Debug, TimeSpan.FromSeconds(5), 100, 65536);
+        var basis = observation.Identify();
+        var standard = JsonNode.Parse("""{"target":{"source":"ui","selector":{"id":{"value":"absent"}}},"region":"standard","field":"visible","valueType":{"type":"bool"}}""")!.AsObject();
+        var observe = JsonNode.Parse("""{"target":{"source":"ui","selector":{"id":{"value":"absent"}}},"region":"observe","name":"flag","valueType":{"type":"bool"}}""")!.AsObject();
+        var frame = observation.ReadUiSnapshot([standard]).Identity.FrameSequence;
+        Assert.True(frame > 0);
+        JsonObject[] reads = mixed ? [standard, observe] : [observe];
+        var current = observation.ReadConditionBatch(reads, basis, frame);
+        Assert.Equal(reads.Length, current.Count);
+        Assert.All(current, collection =>
+        {
+            Assert.Equal(ReadAvailability.Available, collection.Availability);
+            Assert.Empty(collection.Reads);
+        });
+
+        // The standard group reads one tree bracketed by two snapshots.
+        // Only the cursor group is stale, and its query has no identities to check.
+        Interlocked.Exchange(ref remaining, occurrence);
+        var error = Record.Exception(() => observation.ReadConditionBatch(reads, basis, frame));
+        Assert.Equal(1, replacements);
+        Assert.Equal("TimeObservationStale", Assert.IsType<InvalidDataException>(error).Message);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ReplayAfterStepRequiresAPublishedTreeBeforeWaitingOrSending(bool publish)

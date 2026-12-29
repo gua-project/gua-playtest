@@ -112,11 +112,10 @@ public sealed class ReplayDriver
                     if (remaining <= TimeSpan.Zero) throw Failure(RunReason.MaxDuration, RunOrigin.Clock);
                     var batch = replay.Batch(cursor, end, Min(remaining, Min(limits.ActionTimeout, limits.WaitTimeout)));
                     var (simulation, cleanupTimeout) = CheckPlayback(playback, batch, true, token, cancellationToken);
-                    var segment = simulation ? default : replay.RealtimeSegment(cursor, end);
-                    // The scheduler owns offset timing. Its safety cleanup still has to
-                    // fit at both reservation and the actual first enqueue boundary.
-                    segment = owner.Stepping && simulation ? SegmentWindow.Stepped(cleanupTimeout)
-                        : new(segment.Duration + cleanupTimeout, segment.AfterFirstInput + cleanupTimeout);
+                    // Replay gets its clock from playback. Reserve real cleanup time
+                    // for simulation even when the Run has no Planner time boundary.
+                    var segment = simulation ? SegmentWindow.Stepped(cleanupTimeout) : replay.RealtimeSegment(cursor, end);
+                    if (!simulation) segment = new(segment.Duration + cleanupTimeout, segment.AfterFirstInput + cleanupTimeout);
                     active = owner.ApproveReplay(batch.Count, limits.WaitTimeout, segment);
                     if (active is null)
                     {

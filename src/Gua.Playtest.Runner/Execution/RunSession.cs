@@ -848,7 +848,13 @@ public sealed class RunSession
             // the last offset. No delivery may cross its result deadline.
             var sampled = owner.ReadReal();
             if (replay && sampled >= DispatchDeadline)
+            {
+                // Before the first timed input, only the cleanup reserve remains.
+                // Preserve the budget refusal while the result window is still open.
+                if (index == 0 && verifySchedule is not null && sampled < ResultDeadline)
+                    throw new RunFailureException(new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget));
                 throw new RunFailureException(new(RunReason.WaitExpired, RunPhase.Execution, RunOrigin.Host));
+            }
             // Gua records the send timestamp inside the schedule guard. Reject
             // known shortfalls first. Keep the post-guard check for a slow probe.
             if (index == 0 && sampled >= segment.LatestStart)

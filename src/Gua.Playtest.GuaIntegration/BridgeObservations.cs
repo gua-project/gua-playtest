@@ -323,7 +323,7 @@ public sealed class BridgeObservations : IDisposable
             {
                 budget.TakeNodes(reads.Count);
                 var points = ReadBatchCore(ui, true, bound, budget, minimumUiFrame);
-                var cursor = ReadBatchCore(reads.Where(read => !Ui(read)).ToArray(), false, bound, budget);
+                var cursor = ReadBatchCore(reads.Where(read => !Ui(read)).ToArray(), false, bound, budget, minimumUiFrame);
                 int i = 0, j = 0;
                 return Array.AsReadOnly(reads.Select(read => Ui(read) ? points[i++] : cursor[j++]).ToArray());
             }
@@ -371,7 +371,7 @@ public sealed class BridgeObservations : IDisposable
                 foreach (var read in reads)
                 {
                     if (shared is null) budget.TakeNodes(1);
-                    var result = ReadCore(read, changes, budget, conditionScope.HasValue);
+                    var result = ReadCore(read, changes, budget, conditionScope.HasValue, minimumUiFrame);
                     budget.TakeBytes(JsonSerializer.Serialize(result));
                     results.Add(result);
                 }
@@ -389,7 +389,8 @@ public sealed class BridgeObservations : IDisposable
         }
     }
 
-    private BridgeReadCollection ReadCore(JsonObject read, JsonElement changeTransport, ObservationBudget budget, bool conditionRead)
+    private BridgeReadCollection ReadCore(JsonObject read, JsonElement changeTransport, ObservationBudget budget,
+        bool conditionRead, ulong minimumUiFrame)
     {
         lock (gate)
         {
@@ -425,6 +426,12 @@ public sealed class BridgeObservations : IDisposable
                     if (!result.Valid) return Failure(ReadAvailability.Unavailable, "target-unavailable");
                     ids.AddRange(result.Matches.Select(m => m.Id));
                     tree = ParseTree(ObservationCallDiagnostics.Call("ui-tree", context.GetUiTreeJson), "ui-tree.schema.json");
+                    // An empty Observe search has no per-node identity to check.
+                    // Its cursor, snapshots and tree must still cover the published step.
+                    if (minimumUiFrame > 0 && (changes.GetProperty("uiFrame").GetUInt64() < minimumUiFrame ||
+                        snapshot.GetProperty("uiFrame").GetUInt64() < minimumUiFrame ||
+                        tree.GetProperty("frameSequence").GetUInt64() < minimumUiFrame))
+                        throw new InvalidDataException("TimeObservationStale");
                 }
                 else if (source == "object")
                 {
@@ -553,6 +560,8 @@ public sealed class BridgeObservations : IDisposable
                 }
                 // Collecting targets and Values may race a Notify that changes only Observe revision.
                 var finalSnapshot = ParseTransport(ObservationCallDiagnostics.Call("observe-snapshot", context.GetObserveSnapshotJson)).GetProperty("document");
+                if (source == "ui" && minimumUiFrame > 0 && finalSnapshot.GetProperty("uiFrame").GetUInt64() < minimumUiFrame)
+                    throw new InvalidDataException("TimeObservationStale");
                 if (finalSnapshot.GetProperty("sourceId").GetString() != cursorSourceId ||
                     finalSnapshot.GetProperty("sessionEpoch").GetUInt64() != cursorEpoch ||
                     finalSnapshot.GetProperty("revision").GetUInt64() != snapshot.GetProperty("revision").GetUInt64() ||
