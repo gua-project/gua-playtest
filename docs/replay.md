@@ -185,7 +185,7 @@ failure or an early Goal stop. It is private diagnostic evidence.
 These APIs consume Recording, while Trace remains Gua's execution evidence format.
 They provide no Planner or adoption command. Concrete engine wiring, Profile/permission
 certification, real Planner isolation, Trace persistence and CLI composition use their
-respective host integration boundaries. Pinned Gua 1.4.1 also supplies guarded remote
+respective host integration boundaries. Pinned Gua 1.5.5 also supplies guarded remote
 dispatch. The [CLI UI path](replay-runtime.md) checks all batches against the
 effective permissions and runs `GuaGuardedUiReplay` with the public GuaReplayer.
 A fresh guard binds each unique match to source, epoch, profile and revision

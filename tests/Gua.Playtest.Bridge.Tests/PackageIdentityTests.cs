@@ -29,6 +29,17 @@ public sealed class PackageIdentityTests : IDisposable
         // Public NuGet's producer license entry is not copied as a runtime asset.
         files.Add(new JsonObject { ["path"] = "LICENSE", ["sha256"] = new string('a', 64) });
         var manifest = new JsonObject { ["schemaVersion"] = 1, ["build"] = Build(), ["engineBuildKind"] = "release", ["files"] = files };
+        var prefix = OperatingSystem.IsWindows() ? "bin/" : "lib/";
+        File.WriteAllBytes(Path.Combine(root, names.Testing), [4, 5, 6]);
+        var sdk = new JsonObject
+        {
+            ["schemaVersion"] = 1, ["abiVersion"] = 1, ["rid"] = names.Rid, ["build"] = Build(),
+            ["files"] = new JsonArray(
+                new JsonObject { ["path"] = prefix + names.Core, ["sha256"] = files[0]!["sha256"]!.DeepClone() },
+                new JsonObject { ["path"] = prefix + names.Testing, ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(new byte[] { 4, 5, 6 })) },
+                new JsonObject { ["path"] = "include/gua/testing.h", ["sha256"] = new string('b', 64) })
+        };
+        File.WriteAllText(Path.Combine(root, "gua-testing-build-manifest.json"), sdk.ToJsonString());
         Write(manifest); return manifest;
     }
     private void Write(JsonObject manifest)
@@ -106,6 +117,36 @@ public sealed class PackageIdentityTests : IDisposable
         }
         Assert.ThrowsAny<Exception>(() => NativePackageIdentity.ValidateDirectory(root));
     }
+    [Theory]
+    [InlineData("payload")]
+    [InlineData("missing")]
+    [InlineData("duplicate")]
+    [InlineData("path")]
+    [InlineData("core-hash")]
+    [InlineData("rid")]
+    [InlineData("abi")]
+    [InlineData("source")]
+    public void TestingManifestMustBindCoreAndTestingToTheSameSdk(string fault)
+    {
+        Prepare();
+        var path = Path.Combine(root, "gua-testing-build-manifest.json");
+        var sdk = JsonNode.Parse(File.ReadAllText(path))!;
+        var files = sdk["files"]!.AsArray();
+        switch (fault)
+        {
+            case "payload": File.WriteAllBytes(Path.Combine(root, NativePackageIdentity.Names().Testing), [1]); break;
+            case "missing": files.RemoveAt(1); break;
+            case "duplicate": files.Add(files[1]!.DeepClone()); break;
+            case "path": files[1]!["path"] = "../" + NativePackageIdentity.Names().Testing; break;
+            case "core-hash": files[0]!["sha256"] = new string('0', 64); break;
+            case "rid": sdk["rid"] = "other"; break;
+            case "abi": sdk["abiVersion"] = 2; break;
+            case "source": sdk["build"]!["sourceCommit"] = new string('0', 40); break;
+        }
+        File.WriteAllText(path, sdk.ToJsonString());
+        Assert.Throws<InvalidOperationException>(() => NativePackageIdentity.ValidateDirectory(root));
+    }
+
     [Fact]
     public void DuplicateBuildFieldsAndOversizedManifestAreRefused()
     {

@@ -303,7 +303,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
             new Script(program?.Proposals.Decisions ?? [clicks.Values.Single()], program is null && !hasSuccess);
         var gate = plannerGate = new PlannerGate(run, clock, this, runId, publicObjective, limits, publicCheckpoints);
         IExploreWork work = new Work(this, run.Limits.WaitTimeout);
-        if (program is not null && judgement().TimeControl is { Stepping: true } time)
+        if (program is not null && judgement().TimeControl is { SupportsTimedSegments: true } time)
         {
             var host = new GuaGameTime.StepHost(time, program.Buttons, maxNodes,
                 () => JsonSerializer.SerializeToElement(latest!.ActionDefinitions), new(runId, () =>

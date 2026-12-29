@@ -118,8 +118,8 @@ internal sealed class UiReplayWait(GuaRecording recording, IReadOnlyCollection<s
         }
         observedEpoch = after.SessionEpoch;
         if (supplies.Count != 0 && Echoes(tree)) throw new ReplayPrivateObservationException();
-        // Only value permits several scalar types in the UI schema. Gua 1.4.1
-        // would stringify numbers and booleans before comparing with a string.
+        // Only value permits several scalar types in the UI schema. Reject
+        // numbers and booleans before comparing with a string.
         if (pending is { Field: "value", Id: var id } && nodes.EnumerateArray().Any(n => n.GetProperty("id").ValueEquals(id) &&
             n.TryGetProperty("value", out var value) && value.ValueKind is not (JsonValueKind.String or JsonValueKind.Null)))
             throw new ReplayObservationTypeMismatchException();

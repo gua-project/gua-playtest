@@ -47,7 +47,7 @@ foreach ($name in $expected.Keys) {
     if ($name -eq 'GuaIntegration') {
         if ($packages.Count -ne 3) { throw 'Unexpected Gua package graph' }
         foreach ($package in $packages) {
-            if ($package.Include -notin @('Gua.Testing', 'Gua.Runtime', 'Gua.Testing.Recording') -or $package.Version -ne '[1.4.1]') {
+            if ($package.Include -notin @('Gua.Testing', 'Gua.Runtime', 'Gua.Testing.Recording') -or $package.Version -ne '[1.5.5]') {
                 throw 'Gua package pin mismatch'
             }
         }
@@ -64,7 +64,7 @@ foreach ($name in 'Core','Analysis') {
 [xml]$traceConsumer = Get-Content -Raw -LiteralPath (Join-Path $root 'tests/Gua.Trace.Smoke/Gua.Trace.Smoke.csproj')
 $tracePackages = $traceConsumer.SelectNodes('//PackageReference')
 if ($tracePackages.Count -ne 1 -or $tracePackages[0].Include -ne 'Gua.Testing' -or
-    $tracePackages[0].Version -ne '[1.4.1]' -or
+    $tracePackages[0].Version -ne '[1.5.5]' -or
     $traceConsumer.SelectNodes('//ProjectReference|//Reference|//Compile[@Include]|//Import').Count) {
     throw 'Gua-only Trace consumer must use only the pinned public SDK'
 }

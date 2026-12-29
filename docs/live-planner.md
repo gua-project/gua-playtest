@@ -12,7 +12,7 @@
 
 ## 試してみる
 
-- Windows x64、.NET 10 SDK と ASP.NET Core ランタイム、PowerShell 7、Godot 4.7 .NET を使います。Gua は公開版 1.4.1 です。
+- Windows x64、.NET 10 SDK と ASP.NET Core ランタイム、PowerShell 7、Godot 4.7 .NET を使います。Gua は公開版 1.5.5 です。
 - システムにインストールした Chrome（Program Files）、次に Edge（Program Files x86）を探します。WebRTC と H.264 送信が必要です。実測したブラウザは Chrome です。マイク、カメラ、画面選択ダイアログは使いません。
 - OpenAI の `gpt-live-1.2` と Responses の `gpt-5.4-mini` が使えるプロジェクト、HTTPS と WebSocket、WebRTC メディアの通信が必要です。
 - [サンプル](../fixtures/live-choice/) はボタンの STAR を 3 回選ぶゲームです。初回と 2 回目は同じ画面で、最後は左右が入れ替わります。ゲーム内の制限時間はありません。Runner には 45 秒の上限があります。

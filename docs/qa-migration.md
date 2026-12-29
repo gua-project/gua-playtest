@@ -38,10 +38,10 @@ QA のワーカーはアダプターが戻った時点で終了結果を保存�
 ## 回帰確認
 
 - [Windows のローカル Worker 試験](cloud-attempt-integration.md) では旧版と QA からの保存、手動 Job、応答喪失後の再起動、署名付きテストイベントによる自動 Job を確認する。
-- [qa-sample-replay.ps1](../scripts/qa-sample-replay.ps1) は既存の [Godot サンプル](https://github.com/link1345/gua-sample-godot) を新しいディレクトリへコピーし、Gua 1.4.1 の Windows プラグインと組み合わせる。`PluginDirectory` は配布 zip を展開して `addons` があるディレクトリを指定する。開始ボタンを押した後の読み込み表示を Goal とし、公式 Recording から別 Run で候補を試行する。両方の終了とプロセス解放を確認する。Plan は採用しない。
+- [qa-sample-replay.ps1](../scripts/qa-sample-replay.ps1) は既存の [Godot サンプル](https://github.com/link1345/gua-sample-godot) を新しいディレクトリへコピーし、Gua 1.5.5 の Windows プラグインと組み合わせる。`PluginDirectory` は配布 zip を展開して `addons` があるディレクトリを指定する。開始ボタンを押した後の読み込み表示を Goal とし、公式 Recording から別 Run で候補を試行する。両方の終了とプロセス解放を確認する。Plan は採用しない。
 
 ```powershell
-./scripts/qa-sample-replay.ps1 -Cli (Get-Command gua-playtest).Source -Godot C:\Tools\Godot\Godot.exe -Sample C:\src\gua-sample-godot -PluginDirectory C:\Tools\gua-godot-1.4.1
+./scripts/qa-sample-replay.ps1 -Cli (Get-Command gua-playtest).Source -Godot C:\Tools\Godot\Godot.exe -Sample C:\src\gua-sample-godot -PluginDirectory C:\Tools\gua-godot-1.5.5
 ```
 
 Windows の検証から Mac の署名検証、キーチェーンや iPhone 実機の配置成功は判定できない。[端末の実行手順](cli.md#ios-実機を名前で登録するmac) で別途確認する。

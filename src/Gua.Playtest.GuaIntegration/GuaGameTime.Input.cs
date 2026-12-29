@@ -2,24 +2,27 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Gua.Core;
 using Gua.Testing;
+using static Gua.Playtest.GuaIntegration.GameInputTimeOwner;
 
 namespace Gua.Playtest.GuaIntegration;
 
 public sealed partial class GuaGameTime
 {
+    private IGameTimeChannel InputChannel => channel is GameInputTimeOwner input ? input.Wire : throw Refuse("input");
     private bool semantic, keyboard;
     public void RequireInput(bool buttons, bool keys)
     {
-        if (!Active || !Controlled || buttons && !semantic || keys && !keyboard) throw Refuse("input");
+        if (!Active || !Controlled || (buttons || keys) && channel is not GameInputTimeOwner ||
+            buttons && !semantic || keys && !keyboard) throw Refuse("input");
     }
 
     private GuaDispatchGuard InputGuard(ulong revision)
-        => new(acquisition!.Epoch, GuaObservationProfile.Debug, revision, verifiedSource!);
+        => new(acquisition!.SessionEpoch, GuaObservationProfile.Debug, revision, verifiedSource!);
 
     private JsonObject Guard(string type, ulong revision)
     {
         var request = Command(type);
-        request["expectedSessionEpoch"] = acquisition!.Epoch;
+        request["expectedSessionEpoch"] = acquisition!.SessionEpoch;
         request["expectedRevision"] = revision;
         request["expectedProfile"] = (int)GuaObservationProfile.Debug;
         return request;
@@ -64,18 +67,18 @@ public sealed partial class GuaGameTime
         bool raw = attempt.Operation == GameInputVerb.PhysicalKey;
         RequireInput(!raw, raw);
         if (!raw && attempt.Operation != GameInputVerb.Press || attempt.Guard.SourceId != verifiedSource ||
-            attempt.Guard.SessionEpoch != acquisition!.Epoch) throw Refuse("owner");
+            attempt.Guard.SessionEpoch != acquisition!.SessionEpoch) throw Refuse("owner");
         gate.Wait(token);
         try
         {
             ulong revision = 0;
             if (!raw || basis.HasValue)
             {
-                var map = channel.ExchangeAsync(Command("get_game_input_actions"), token).AsTask().GetAwaiter().GetResult();
+                var map = InputChannel.ExchangeAsync(Command("get_game_input_actions"), token).AsTask().GetAwaiter().GetResult();
                 var json = map.GetRawText();
                 if (!(GuaDistribution.ValidateJson("game-input-actions-v2.schema.json", json) ||
                     GuaDistribution.ValidateJson("game-input-actions.schema.json", json)) ||
-                    GuardedGameInput.ResolveRevision(map, attempt.Operation, attempt.Target, basis, acquisition.Epoch, maxNodes)
+                    GuardedGameInput.ResolveRevision(map, attempt.Operation, attempt.Target, basis, acquisition.SessionEpoch, maxNodes)
                         is not { } currentRevision) return attempt;
                 if (!raw) revision = currentRevision;
             }
@@ -86,7 +89,7 @@ public sealed partial class GuaGameTime
             VerifyLockedAsync(token).AsTask().GetAwaiter().GetResult();
             try
             {
-                var reply = channel.ExchangeAsync(request, token, () => before(receipt)).AsTask().GetAwaiter().GetResult();
+                var reply = InputChannel.ExchangeAsync(request, token, () => before(receipt)).AsTask().GetAwaiter().GetResult();
                 return Enqueued(receipt, Id(reply));
             }
             catch (GameInputRejectedException rejection) { return Rejected(receipt, rejection); }
@@ -102,7 +105,7 @@ public sealed partial class GuaGameTime
         {
             var request = Guard("guarded_poll_game_input", attempt.Guard.Revision);
             request["requestId"] = attempt.RequestId;
-            var reply = channel.ExchangeAsync(request, token).AsTask().GetAwaiter().GetResult();
+            var reply = InputChannel.ExchangeAsync(request, token).AsTask().GetAwaiter().GetResult();
             if (reply.GetProperty("sessionEpoch").GetUInt64() != attempt.Guard.SessionEpoch) throw Refuse("owner");
             if (!reply.GetProperty("completed").GetBoolean()) return attempt;
             var receipt = Completed(attempt, reply);

@@ -320,7 +320,7 @@ watch cancellation remains excluded; posting after primary freeze is rejected.
 The [engine suite](fixture-evidence.md) requires separate launch and authenticated
 loopback attach evidence from each engine. The games publish their build marker.
 This does not validate a physical device, an external credential store or every game build.
-Gua.Testing 1.4.1 の [公開 API](gua-bridge.md#action-boundary) があっても、接続先で送信時の検査が有効かは実際の経路で確認します。#7／#11／#15／#16 の統合では、ホストの識別、権限・時計・profile、fixture、初期条件、ホストで検査する送信を確認します。#9 は起動前にライフサイクルの証拠を保存します。AT-START-001..007、AT-GOAL-003、関連する AT-REPLAY の受け入れには、それぞれ独立した実行結果が必要です。
+Gua.Testing 1.5.5 の [公開 API](gua-bridge.md#action-boundary) があっても、接続先で送信時の検査が有効かは実際の経路で確認します。#7／#11／#15／#16 の統合では、ホストの識別、権限・時計・profile、fixture、初期条件、ホストで検査する送信を確認します。#9 は起動前にライフサイクルの証拠を保存します。AT-START-001..007、AT-GOAL-003、関連する AT-REPLAY の受け入れには、それぞれ独立した実行結果が必要です。
 
 ## iOS 開発端末への配置
 

@@ -40,16 +40,19 @@ internal static class GameTimeOptions
     }
 
     internal static GuaGameTime Create(GameTimeSettings config, RuntimeRunTarget target,
-        SystemProcessLauncher launcher, ResourceLimits limits)
+        SystemProcessLauncher launcher, ResourceLimits limits, bool gameInput = false)
     {
         var endpoint = config.ControlPort is { } port ? new UriBuilder(target.Endpoint) { Port = port }.Uri : target.Endpoint;
-        return new(config, endpoint, TimeSpan.FromMilliseconds(limits.WaitTimeoutMilliseconds),
-            checked((int)limits.MaxObservationBytes), () =>
-            {
-                target.Verify(launcher.Process);
-                if (endpoint != target.Endpoint)
-                    WindowsBridgeOwner.Require(endpoint, launcher.Process ?? throw new InvalidOperationException("OwnedProcessIdentityRequired"));
-            });
+        void Verify()
+        {
+            target.Verify(launcher.Process);
+            if (endpoint != target.Endpoint)
+                WindowsBridgeOwner.Require(endpoint, launcher.Process ?? throw new InvalidOperationException("OwnedProcessIdentityRequired"));
+        }
+        var timeout = TimeSpan.FromMilliseconds(limits.WaitTimeoutMilliseconds);
+        var maxBytes = checked((int)limits.MaxObservationBytes);
+        return gameInput ? GuaGameTime.ForGameInput(config, endpoint, timeout, maxBytes, Verify)
+            : new GuaGameTime(config, endpoint, timeout, maxBytes, Verify);
     }
 
     internal static JsonElement Describe(JsonElement configuration, GameTimeSettings settings)

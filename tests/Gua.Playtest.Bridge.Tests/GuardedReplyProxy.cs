@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace Gua.Playtest.Bridge.Tests;
 
-/// <summary>Two real connections, no synthetic successful response. Drops only after native receipt.</summary>
+/// <summary>Real upstream connections, no synthetic successful response. Drops only after native receipt.</summary>
 internal sealed class GuardedReplyProxy : IAsyncDisposable
 {
     private readonly HttpListener listener = new();
@@ -13,7 +13,7 @@ internal sealed class GuardedReplyProxy : IAsyncDisposable
     private readonly Task serving;
     public string Endpoint { get; }
     public GuardedReplyProxy(string upstream, Func<string, bool> drop, Func<string,byte[],byte[]>? rewrite = null,
-        Func<string, Task>? afterNativeReply = null, int maxConnections = 4)
+        Func<string, Task>? afterNativeReply = null, int maxConnections = 4, Action<int, string>? observed = null)
     {
         using var port = new TcpListener(IPAddress.Loopback, 0); port.Start(); int number = ((IPEndPoint)port.LocalEndpoint).Port; port.Stop();
         Endpoint = $"ws://127.0.0.1:{number}/"; listener.Prefixes.Add($"http://127.0.0.1:{number}/"); listener.Start();
@@ -25,13 +25,13 @@ internal sealed class GuardedReplyProxy : IAsyncDisposable
                 while (workers.Count < maxConnections)
                 {
                     var request = await listener.GetContextAsync().WaitAsync(stop.Token);
-                    workers.Add(Forward(request));
+                    workers.Add(Forward(request, workers.Count));
                 }
             }
             catch (Exception error) when (error is OperationCanceledException or HttpListenerException or ObjectDisposedException) { }
             finally { await Task.WhenAll(workers); }
         });
-        async Task Forward(HttpListenerContext request)
+        async Task Forward(HttpListenerContext request, int connection)
         {
             try
             {
@@ -40,6 +40,7 @@ internal sealed class GuardedReplyProxy : IAsyncDisposable
                 while (!stop.IsCancellationRequested)
                 {
                     var command = await Read(downstream, stop.Token); using var input = JsonDocument.Parse(command);
+                    observed?.Invoke(connection, input.RootElement.GetProperty("type").GetString()!);
                     await native.SendAsync(command, WebSocketMessageType.Text, true, stop.Token);
                     byte[] reply;
                     while (true)

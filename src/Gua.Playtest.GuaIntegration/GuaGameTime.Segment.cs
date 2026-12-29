@@ -5,6 +5,7 @@ using Gua.Testing;
 using Gua.Playtest.Core;
 using Gua.Runtime;
 using Gua.Testing.Recording;
+using static Gua.Playtest.GuaIntegration.GameInputTimeOwner;
 
 namespace Gua.Playtest.GuaIntegration;
 
@@ -43,7 +44,7 @@ public sealed partial class GuaGameTime
         public StepHost(GuaGameTime time, IEnumerable<string> buttons, int maxNodes, Func<JsonElement>? projection = null,
             InputEvidence? evidence = null)
         {
-            if (!time.Stepping || maxNodes <= 0) throw new ArgumentException("StepModeRequired");
+            if (!time.SupportsTimedSegments || maxNodes <= 0) throw new ArgumentException("StepModeRequired");
             this.time = time;
             this.maxNodes = maxNodes;
             this.projection = projection;
@@ -62,7 +63,7 @@ public sealed partial class GuaGameTime
             {
                 if (advance is not { IsCompleted: true } step) return 0;
                 step.GetAwaiter().GetResult();
-                return checked(time.current!.GameUs - origin) / 1000d;
+                return checked(time.current!.GameTimeMicroseconds - origin) / 1000d;
             }
         }
 
@@ -115,7 +116,7 @@ public sealed partial class GuaGameTime
             var json = map.GetRawText();
             if (!GuaDistribution.ValidateJson("game-input-actions-v2.schema.json", json) &&
                 !GuaDistribution.ValidateJson("game-input-actions.schema.json", json)) throw time.Refuse("input");
-            return GuardedGameInput.ResolveRevision(map, GameInputVerb.Hold, target, basis, time.acquisition!.Epoch, maxNodes)
+            return GuardedGameInput.ResolveRevision(map, GameInputVerb.Hold, target, basis, time.acquisition!.SessionEpoch, maxNodes)
                 ?? throw time.Refuse("input");
         }
 
@@ -126,7 +127,7 @@ public sealed partial class GuaGameTime
             await time.gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                var map = await time.channel.ExchangeAsync(Command("get_game_input_actions"), token).ConfigureAwait(false);
+                var map = await time.InputChannel.ExchangeAsync(Command("get_game_input_actions"), token).ConfigureAwait(false);
                 basis = projection?.Invoke() ?? map;
                 Revision(map, target);
             }
@@ -143,7 +144,7 @@ public sealed partial class GuaGameTime
             cleanupMilliseconds = segment.CleanupTimeoutMilliseconds;
             cleaning = false;
             advance = null;
-            origin = time.current!.GameUs;
+            origin = time.current!.GameTimeMicroseconds;
             active = true;
             if (projection is not null) basis = projection();
         }
@@ -151,7 +152,7 @@ public sealed partial class GuaGameTime
         // These synchronous SDK callbacks execute on the Runner pump. Take the
         // gate synchronously so the final admission guard stays on that owner.
         private JsonElement Exchange(JsonObject request, Action? boundary = null)
-            => time.channel.ExchangeAsync(request, Token, boundary).AsTask().GetAwaiter().GetResult();
+            => time.InputChannel.ExchangeAsync(request, Token, boundary).AsTask().GetAwaiter().GetResult();
 
         public ulong Send(GuaTimedInput input, JsonElement? secret, Action verifySendBoundary)
         {

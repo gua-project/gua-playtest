@@ -22,7 +22,7 @@ if ($LASTEXITCODE) { throw 'Godot fixture build failed.' }
 $assets = Get-ChildItem -LiteralPath $project -Filter project.assets.json -File -Recurse -Force | Select-Object -First 1
 $packages = (Get-Content -Raw -LiteralPath $assets.FullName | ConvertFrom-Json).packageFolders.PSObject.Properties.Name
 foreach ($package in 'gua.core','gua.runtime') {
-    $folder = @($packages | ForEach-Object { Join-Path $_ "$package/1.4.1/runtimes/win-x64/native" } |
+    $folder = @($packages | ForEach-Object { Join-Path $_ "$package/1.5.5/runtimes/win-x64/native" } |
         Where-Object { Test-Path -LiteralPath $_ })[0]
     Get-ChildItem -LiteralPath $folder -Filter '*.dll' -File | Copy-Item -Destination "$project/.godot/mono/temp/bin/Debug"
 }

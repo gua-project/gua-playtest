@@ -30,7 +30,7 @@ Invoke-Dotnet @('build', $probe, '-c', 'Release', '--no-restore')
 $probeDirectory = Join-Path (Split-Path -Parent $probe) 'bin/Release/net10.0'
 $dependencies = Get-Content -Raw -LiteralPath (Join-Path $probeDirectory 'Gua.Trace.Smoke.deps.json') | ConvertFrom-Json
 $libraries = @($dependencies.libraries.PSObject.Properties.Name)
-if ('Gua.Testing/1.4.1' -notin $libraries -or ($libraries -match '^Gua\.Playtest[./]')) {
+if ('Gua.Testing/1.5.5' -notin $libraries -or ($libraries -match '^Gua\.Playtest[./]')) {
     throw 'Unexpected Playtest dependency or missing Gua SDK in the Trace consumer'
 }
 $probeDll = Join-Path $probeDirectory 'Gua.Trace.Smoke.dll'
@@ -367,7 +367,7 @@ function Assert-NativeIdentity([string]$Command, [string]$Directory, [string]$La
     $manifest = $manifests[0]
     $original = [IO.File]::ReadAllBytes($manifest.FullName)
     $metadata = [Text.Encoding]::UTF8.GetString($original) | ConvertFrom-Json
-    if ($metadata.build.sourceCommit -ne '909f1f5fbeef5b03bb7358a977477b09e554675f' -or
+    if ($metadata.build.sourceCommit -ne 'f2800d9167b0784383bda32759ee6103a55cbec0' -or
         $metadata.build.flavor -ne 'development' -or !$metadata.build.remoteEnabled -or
         $metadata.build.remotePermissionCeiling -ne 'debug') { throw 'Public testing SDK purpose mismatch' }
     try {
@@ -388,6 +388,15 @@ function Assert-NativeIdentity([string]$Command, [string]$Directory, [string]$La
         Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'scenario.json')) 0 'Valid'
     }
     finally { [IO.File]::WriteAllBytes($manifest.FullName, $original) }
+    $testingManifest = Join-Path $manifest.DirectoryName 'gua-testing-build-manifest.json'
+    $testingOriginal = [IO.File]::ReadAllBytes($testingManifest)
+    try {
+        $testing = [Text.Encoding]::UTF8.GetString($testingOriginal) | ConvertFrom-Json
+        $testing.abiVersion = 2
+        [IO.File]::WriteAllText($testingManifest, ($testing | ConvertTo-Json -Depth 8))
+        Assert-Cli $Command @('doctor', '--native') 2 'native-package-unavailable-or-incompatible'
+    }
+    finally { [IO.File]::WriteAllBytes($testingManifest, $testingOriginal) }
     Assert-Cli $Command @('doctor', '--native') 0 'native-package-compatible'
     $script:records += [pscustomobject]@{ operation = 'native-identity'; placement = $Label
         flavor = 'development'; remoteEnabled = $true; remotePermissionCeiling = 'debug'
@@ -411,9 +420,9 @@ Assert-OfflineCommands $exe 'archive'
 Assert-PackagedReplay $exe 'archive'
 Assert-PackagedDashboard $exe 'archive'
 # Remove just Gua native assets from this uniquely created extraction. Offline validation must still work.
-$nativeNames = @('gua.dll', 'gua_runtime.dll', 'libgua.so', 'libgua_runtime.so', 'libgua.dylib', 'libgua_runtime.dylib')
+$nativeNames = @('gua.dll', 'gua_runtime.dll', 'gua_testing.dll', 'libgua.so', 'libgua_runtime.so', 'libgua_testing.so', 'libgua.dylib', 'libgua_runtime.dylib', 'libgua_testing.dylib')
 $native = @(Get-ChildItem -LiteralPath $extracted -Recurse -File | Where-Object Name -In $nativeNames)
-if ($native.Count -lt 2) { throw 'Archive did not contain both native libraries' }
+if ($native.Count -lt 3 -or !($native.Name -match 'gua_testing\.')) { throw 'Archive did not contain Core, Runtime and Testing' }
 foreach ($file in $native) {
     $resolved = [IO.Path]::GetFullPath($file.FullName)
     if (!$resolved.StartsWith([IO.Path]::GetFullPath($extracted) + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Removal escaped extraction' }
@@ -445,9 +454,9 @@ Assert-PackagedDashboard $toolExe 'tool'
     rid = $Rid
     head = (& git rev-parse HEAD)
     sdk = (& dotnet --version)
-    guaVersion = '1.4.1'
+    guaVersion = '1.5.5'
     traceConsumer = $libraries
-    guaCommit = '909f1f5fbeef5b03bb7358a977477b09e554675f'
+    guaCommit = 'f2800d9167b0784383bda32759ee6103a55cbec0'
     archiveSha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
     checks = $records
     scope = 'Actual archive and fresh Tool offline checks. Windows also runs scripted Explore, candidate trial, adoption and Replay through the local Gua bridge. No engine or live Planner.'

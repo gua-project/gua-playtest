@@ -114,7 +114,9 @@ internal static class ObservationRunCommand
             var progress = ProgressDefinitions.FromScenarioCheckpoints(scenario, assertion);
             if (program is not null) progress = progress.WithMetrics(program.Progress.Metrics);
             var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value);
-            using var time = GameTimeOptions.Create(timeSettings, target, launcher, limits);
+            // Reserve one connection for the whole Run before consulting the Planner.
+            var gameInput = presses is not null || program?.Buttons.Length > 0 || program?.Keys.Length > 0;
+            using var time = GameTimeOptions.Create(timeSettings, target, launcher, limits, gameInput);
             var clock = new Clock();
             var holdWindow = Math.Min(limits.MaxDurationMilliseconds, Math.Min(limits.MaxSegmentMilliseconds, limits.WaitTimeoutMilliseconds));
             var holdCleanup = Math.Min(limits.CleanupTimeoutMilliseconds, Math.Min(60000, holdWindow / 3));

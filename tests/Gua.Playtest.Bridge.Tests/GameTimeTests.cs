@@ -17,7 +17,7 @@ public sealed class GameTimeTests
     private static readonly GameTimeSettings Slow = new(GameTimeSettings.Slow, Scale: .5, RequiredScope: ["gameLogic"]);
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(8);
     private static GuaGameTime Open(Wire wire, GameTimeSettings? settings = null) =>
-        new(settings ?? Step, wire, TimeSpan.FromSeconds(2));
+        new(settings ?? Step, new GameInputTimeOwner(wire), TimeSpan.FromSeconds(2));
 
     private sealed class Calls : IReplayCalls
     {

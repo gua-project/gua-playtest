@@ -63,7 +63,7 @@ public sealed class GuardedReplayTests
         wire.State["sessionEpoch"] = click.SessionEpoch;
         var settings = slow ? new GameTimeSettings(GameTimeSettings.Slow, Scale: .5, RequiredScope: ["gameLogic"])
             : new GameTimeSettings(GameTimeSettings.Step, 10, RequiredScope: ["gameLogic"]);
-        using var time = new GuaGameTime(settings, wire, TimeSpan.FromSeconds(2));
+        using var time = new GuaGameTime(settings, new GameInputTimeOwner(wire), TimeSpan.FromSeconds(2));
         await time.PrepareAsync(click.SourceId, click.SessionEpoch, TimeSpan.FromSeconds(5), default);
         time.VerifyUiBoundary(click.SourceId, click.SessionEpoch, default);
         int checks = 0;

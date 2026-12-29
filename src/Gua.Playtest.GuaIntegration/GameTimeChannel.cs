@@ -4,9 +4,7 @@ using System.Text.Json.Nodes;
 
 namespace Gua.Playtest.GuaIntegration;
 
-// game_time_v1 is additive to protocol 2. The pinned SDK does not expose this
-// owner yet. Keep all time and held-input commands on ONE non-reconnecting
-// loopback connection. No arbitrary command port is exposed to a Planner.
+// Used only when game input and time control must share a verified owner.
 internal interface IGameTimeChannel : IDisposable
 {
     ValueTask<JsonElement> ExchangeAsync(JsonObject request, CancellationToken token, Action? beforeSend = null);
@@ -16,10 +14,26 @@ internal interface IGameTimeChannel : IDisposable
 internal sealed class GameInputRejectedException(string code) : Exception("GameInputRejected")
 {
     internal string Code { get; } = code;
+
+    internal static GameInputRejectedException FromHost(string message)
+    {
+        const string prefix = "Gua game input rejected: ";
+        var code = message.StartsWith(prefix, StringComparison.Ordinal) ? message[prefix.Length..] : message;
+        return new(code is "invalid_argument" or "action_not_found" or "inactive" or
+            "unsupported" or "invalid_value" or "invalid_lease" or "confirmation_required" or
+            "invalid_request" or "guarded_request_limit" ? code : "unknown");
+    }
 }
 
 internal sealed class GameTimeChannel(Uri endpoint, TimeSpan timeout, int maxBytes, Action verify) : IGameTimeChannel
 {
+    internal static void RequireLocal(Uri endpoint)
+    {
+        if (endpoint.Scheme != "ws" || endpoint.Host != "127.0.0.1" || endpoint.Port <= 0 ||
+            endpoint.AbsolutePath != "/" || endpoint.UserInfo != "" || endpoint.Query != "" || endpoint.Fragment != "")
+            throw new InvalidOperationException("LocalTimeHostRequired");
+    }
+
     private readonly ClientWebSocket socket = new();
     private readonly byte[] buffer = new byte[16384];
     private int sequence;
@@ -35,9 +49,7 @@ internal sealed class GameTimeChannel(Uri endpoint, TimeSpan timeout, int maxByt
             verify();
             if (sequence == 0)
             {
-                if (endpoint.Scheme != "ws" || endpoint.Host != "127.0.0.1" || endpoint.Port <= 0 ||
-                    endpoint.AbsolutePath != "/" || endpoint.UserInfo != "" || endpoint.Query != "" || endpoint.Fragment != "")
-                    throw new InvalidOperationException("LocalTimeHostRequired");
+                RequireLocal(endpoint);
                 socket.Options.Proxy = null;
                 await socket.ConnectAsync(endpoint, ct).ConfigureAwait(false);
                 verify();
@@ -60,6 +72,8 @@ internal sealed class GameTimeChannel(Uri endpoint, TimeSpan timeout, int maxByt
                 using var doc = JsonDocument.Parse(message.GetBuffer().AsMemory(0, (int)message.Length),
                     new JsonDocumentOptions { AllowDuplicateProperties = false });
                 var root = doc.RootElement;
+                if (root.EnumerateObject().Select(field => field.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
+                    root.EnumerateObject().Count()) throw new InvalidDataException("TimeReplyInvalid");
                 if (!root.TryGetProperty("id", out var correlation) &&
                     root.TryGetProperty("type", out var type) && type.GetString() == "snapshot")
                 {
@@ -91,12 +105,7 @@ internal sealed class GameTimeChannel(Uri endpoint, TimeSpan timeout, int maxByt
                 command is not ("guarded_press_physical_key" or "guarded_press_game_input_action" or
                     "guarded_set_game_input_action" or "guarded_release_game_input_action"))
                 throw new InvalidDataException("TimeReplyInvalid");
-            const string prefix = "Gua game input rejected: ";
-            var message = error.GetString()!;
-            var code = message.StartsWith(prefix, StringComparison.Ordinal) ? message[prefix.Length..] : message;
-            throw new GameInputRejectedException(code is "invalid_argument" or "action_not_found" or "inactive" or
-                "unsupported" or "invalid_value" or "invalid_lease" or "confirmation_required" or
-                "invalid_request" or "guarded_request_limit" ? code : "unknown");
+            throw GameInputRejectedException.FromHost(error.GetString()!);
         }
         if (!accepted) throw new InvalidDataException("TimeReplyInvalid");
         return reply.GetProperty("result").Clone();

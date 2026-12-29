@@ -26,6 +26,10 @@ Gua は登録範囲をまとめて制御し、必要な範囲が一つでも欠�
 - Player の観測や Live の公開範囲は変更しません。Player を使う場合は、同じゲームが **同じ sourceId と sessionEpoch** で別の Debug 待受を提供するときだけ、`controlPort` または `--time-control-port 8766` を指定します。標準の Player 単独構成では制御できません。Debug の観測を Planner に渡す経路はありません。
 - Step-based は正の整数 1～10,000 とホスト上限を照合します。Slow-motion は 0 より大きく 1 未満でホストの倍率範囲内に限ります。必要な一時停止・再開・進行・倍率設定の能力、排他所有、固定周期、実時間の残り lease を確認します。制御 lease には Run 全体と cleanup の余裕が必要です。例として上限30秒なら Run 10秒、cleanup 5秒で準備の余裕を残せます。期限の自動延長や Real-time への降格はしません。
 
+観測、UI 操作、Replay の時間制御には [Gua.Testing 1.5.5](https://www.nuget.org/packages/Gua.Testing/1.5.5) の `GuaRemoteGuardedSession.GameTimeAsync` を使います。Real-time では対応ホストから時刻を読み取るだけです。
+
+Step-based または Slow-motion でゲーム入力を扱う場合（`input-run` と、ボタンまたはキーを許可したスクリプト）は、開始時から時間と入力に同じ公開プロトコル接続を使います。1.5.5 の `SendGameInput` では、受付 ID とエラーが同居する応答を呼び出し元が判別できません。Playtest はこのような応答を未確認として扱い、再送も次のステップへの進行も行いません。[長押しの終了時](https://github.com/gua-project/gua/blob/gua-v1.5.5/protocol/specs/timed-segment-v1.md) には、同じ所有者で全入力の解除、完了、保持中の入力が空であることを確認します。
+
 ## 実行境界
 
 次は周期20,000 µs の Debug サンプルで、許可した `right` ボタンを10 tick 保持する例です。移動量は1 tick ごとに1ずつ増えます。実行ファイルのハッシュ、作業ディレクトリ、許可ルートは [input-run](gua-bridge.md#input-run) と同じです。

@@ -6,6 +6,6 @@
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Gua.Runtime" Version="[1.4.1]" />
+    <PackageReference Include="Gua.Runtime" Version="[1.5.5]" />
   </ItemGroup>
 </Project>
