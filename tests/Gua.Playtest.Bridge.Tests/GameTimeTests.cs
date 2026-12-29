@@ -52,6 +52,7 @@ public sealed class GameTimeTests
         internal string? MissingInput;
         public bool Authenticated { get; init; }
         internal string? Reject;
+        internal Func<string, bool>? Busy;
         internal string Profile = "debug", Source = "source";
         internal ulong Epoch = 7;
         internal int Position;
@@ -102,6 +103,9 @@ public sealed class GameTimeTests
                 Assert.Equal(Paired ? 1 : 0, request["expectedProfile"]!.GetValue<int>());
                 Assert.Equal(type == "guarded_press_physical_key" || operation == "guarded_press_physical_key" ? 0UL : 12UL, request["expectedRevision"]!.GetValue<ulong>());
             }
+            if (Busy?.Invoke(type) == true)
+                return ValueTask.FromResult(GameTimeChannel.ParseReply(JsonSerializer.SerializeToElement(new
+                    { id = 5, ok = false, error = "busy" }), 5, type, Authenticated));
             if (type == Reject)
                 return ValueTask.FromResult(GameTimeChannel.ParseReply(JsonSerializer.SerializeToElement(new
                     { id = 5, ok = false, error = "Gua game input rejected: invalid_value" }), 5, type));
@@ -234,6 +238,102 @@ public sealed class GameTimeTests
         Assert.Equal(20UL, result.AdvancedTicks); Assert.Equal(400000UL, result.GameElapsedUs);
         Assert.Equal("confirmed", result.Restoration); Assert.Equal("confirmed", result.InputRelease);
         Assert.False(wire.State["paused"]!.GetValue<bool>());
+    }
+
+    [Theory]
+    [InlineData("game_time_acquire")]
+    [InlineData("game_time_pause")]
+    [InlineData("game_time_resume")]
+    [InlineData("game_time_slow")]
+    public async Task ARefusedSetupDuringAnActiveTickRechecksTheSameHostBeforeProceeding(string command)
+    {
+        var refused = false;
+        var wire = new Wire { Paired = true, Authenticated = true };
+        wire.State["paused"] = command == "game_time_resume";
+        wire.Busy = type =>
+        {
+            if (type != command || refused) return false;
+            refused = true;
+            return true;
+        };
+        using var control = Open(wire, command is "game_time_resume" or "game_time_slow" ? Slow : Step);
+        await control.PrepareAsync("source", 7, Budget, default);
+        Assert.True(refused);
+        Assert.Equal(2, wire.Commands.Count(c => c == command));
+        Assert.Equal("get_game_time", wire.Commands[wire.Commands.IndexOf(command) + 1]);
+        Assert.True(control.Active);
+        Assert.True(await control.ReleaseAsync(default));
+        Assert.Equal("confirmed", control.Report(null).Restoration);
+        Assert.DoesNotContain("game_time_step", wire.Commands);
+    }
+
+    [Theory]
+    [InlineData("owner")]
+    [InlineData("epoch")]
+    public async Task BusyAcquisitionCannotCrossACompetingOwnerOrNewSession(string failure)
+    {
+        var wire = new Wire { Paired = true, Authenticated = true };
+        wire.Busy = type =>
+        {
+            if (type != "game_time_acquire") return false;
+            if (failure == "epoch") wire.State["sessionEpoch"] = 8;
+            else
+            {
+                wire.State["controlled"] = true;
+                wire.State["controlId"] = 21;
+            }
+            return true;
+        };
+        using var control = Open(wire);
+        await Assert.ThrowsAsync<InvalidDataException>(() => control.PrepareAsync("source", 7, Budget, default).AsTask());
+        Assert.True(await control.ReleaseAsync(default));
+        Assert.Equal(failure, control.Report(null).Diagnostic);
+        Assert.Equal("not-required", control.Report(null).Restoration);
+        Assert.Single(wire.Commands, c => c == "game_time_acquire");
+        Assert.DoesNotContain("game_time_release", wire.Commands);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RefusedAcquisitionStopsOnTheAttemptLimitOrCallerCancellation(bool cancel)
+    {
+        using var caller = new CancellationTokenSource();
+        var wire = new Wire { Paired = true, Authenticated = true };
+        wire.Busy = type =>
+        {
+            if (type != "game_time_acquire") return false;
+            if (cancel) caller.Cancel();
+            return true;
+        };
+        using var control = new GuaGameTime(Step, new GameInputTimeOwner(wire), TimeSpan.FromSeconds(10));
+        Task Prepare() => control.PrepareAsync("source", 7, Budget, caller.Token).AsTask();
+        if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(Prepare);
+        else
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(Prepare);
+            Assert.Equal("timeout", control.Report(null).Diagnostic);
+        }
+        Assert.Equal(cancel ? 1 : 32, wire.Commands.Count(c => c == "game_time_acquire"));
+        Assert.Equal("game_time_acquire", wire.Commands[^1]);
+        Assert.False(control.Active);
+        Assert.True(await control.ReleaseAsync(default));
+        Assert.Equal("not-required", control.Report(null).InputRelease);
+        Assert.Equal("not-required", control.Report(null).Restoration);
+        Assert.DoesNotContain("game_time_release", wire.Commands);
+    }
+
+    [Theory]
+    [InlineData("game_time_step", true, """{"id":7,"ok":false,"error":"busy"}""")]
+    [InlineData("game_time_release", true, """{"id":7,"ok":false,"error":"busy"}""")]
+    [InlineData("game_time_pause", false, """{"id":7,"ok":false,"error":"busy"}""")]
+    [InlineData("game_time_pause", true, """{"id":6,"ok":false,"error":"busy"}""")]
+    [InlineData("game_time_pause", true, """{"id":7,"ok":false,"error":"busy","result":{}}""")]
+    [InlineData("game_time_pause", true, """{"id":7,"ok":true,"error":"busy"}""")]
+    public void NoWaitOnUncertainOrNonPreparationReplies(string command, bool authenticated, string json)
+    {
+        using var response = JsonDocument.Parse(json);
+        Assert.Throws<InvalidDataException>(() => GameTimeChannel.ParseReply(response.RootElement, 7, command, authenticated));
     }
 
     [Theory]

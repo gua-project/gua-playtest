@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$Godot,
     [Parameter(Mandatory)][string]$Addon,
+    [ValidateNotNullOrEmpty()][string]$QaDll,
     [string]$Runner = "$PSScriptRoot/../../src/Gua.Playtest.Cli/bin/Release/net10.0/Gua.Playtest.Cli.exe",
     [string]$OutputDirectory = "$PSScriptRoot/../../artifacts/local-playtest/$([Guid]::NewGuid().ToString('N'))"
 )
@@ -10,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Use Windows x64 and Godot 4.7.' }
 $root = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
 $common = @{ Godot = $Godot; Addon = $Addon; Runner = $Runner }
+if ($PSBoundParameters.ContainsKey('QaDll')) { $common.QaDll = $QaDll }
 $port = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 try {
     $port.Start()

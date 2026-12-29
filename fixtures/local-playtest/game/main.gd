@@ -18,6 +18,13 @@ func _ready() -> void:
 		_fail()
 		return
 	ui.attach(self)
+	var flavor := FileAccess.get_file_as_string("res://host-flavor.txt").strip_edges()
+	var info := ui.get_build_info()
+	if flavor not in ["development", "qa"] or info.get("flavor") != flavor or not info.get("remoteEnabled", false) \
+			or (flavor == "qa" and info.get("configuration") != "Release"):
+		push_error("Gua build mismatch. Use the intended development or QA binary from the same source as the adapter.")
+		_fail()
+		return
 	ui.game_input_action_changed.connect(_on_input)
 	if not ui.configure_game_input_actions("course", [
 			{"id": "dash", "description": "Dash ten steps", "value_type": "button"},

@@ -290,6 +290,10 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
         }
         catch { captureFailed = true; }
     }
+    internal PreparationCode? PreparationResult
+    {
+        get { lock (gate) return preparation?.Code; }
+    }
     internal object? PreparationSummary
     {
         get

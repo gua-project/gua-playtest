@@ -16,6 +16,10 @@ internal interface IGameTimeChannel : IDisposable
     IGameTimeChannel? NewObserver() => null;
 }
 
+// Only an unambiguous, correlated refusal of a paired setup request may
+// indicate a tick in progress. A missing reply is never such a refusal.
+internal sealed class GameTimeBusyException() : Exception("GameTimeBusy");
+
 internal sealed class GameInputRejectedException(string code) : Exception("GameInputRejected")
 {
     internal string Code { get; } = code;
@@ -149,7 +153,7 @@ internal sealed class GameTimeChannel(Func<(Uri Endpoint, string? Key)> resolve,
                     message.SetLength(0);
                     continue;
                 }
-                var result = ParseReply(root, id, request["type"]!.GetValue<string>());
+                var result = ParseReply(root, id, request["type"]!.GetValue<string>(), Authenticated);
                 ct.ThrowIfCancellationRequested();
                 return result;
             }
@@ -157,6 +161,7 @@ internal sealed class GameTimeChannel(Func<(Uri Endpoint, string? Key)> resolve,
         // A local veto happens before any write. Keep the owner available for
         // neutralization and restoration, even if the dispatch budget expired.
         catch when (checkingBoundary) { throw; }
+        catch (GameTimeBusyException) { throw; }
         catch (GameInputRejectedException) { throw; } // A correlated refusal leaves the lease connection usable.
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
@@ -174,7 +179,7 @@ internal sealed class GameTimeChannel(Func<(Uri Endpoint, string? Key)> resolve,
             if (!keys.Add(field.Name)) throw new InvalidDataException("TimeReplyInvalid");
     }
 
-    internal static JsonElement ParseReply(JsonElement reply, int id, string command)
+    internal static JsonElement ParseReply(JsonElement reply, int id, string command, bool authenticated = false)
     {
         if (reply.GetProperty("id").GetInt32() != id) throw new InvalidDataException("TimeReplyInvalid");
         var accepted = reply.GetProperty("ok").GetBoolean();
@@ -182,6 +187,9 @@ internal sealed class GameTimeChannel(Func<(Uri Endpoint, string? Key)> resolve,
         {
             if (accepted || reply.EnumerateObject().Count() != 3 || error.ValueKind != JsonValueKind.String ||
                 string.IsNullOrWhiteSpace(error.GetString())) throw new InvalidDataException("TimeReplyInvalid");
+            if (authenticated && error.GetString() == "busy" &&
+                command is "game_time_acquire" or "game_time_pause" or "game_time_resume" or "game_time_slow")
+                throw new GameTimeBusyException();
             if (ControlledUiChannel.IsDispatch(command)) throw new ControlledUiChannel.Rejection(error.GetString()!);
             if (command is not ("guarded_press_physical_key" or "guarded_press_game_input_action" or
                     "guarded_set_game_input_action" or "guarded_release_game_input_action"))

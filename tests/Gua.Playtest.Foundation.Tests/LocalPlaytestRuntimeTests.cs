@@ -10,6 +10,7 @@ public sealed partial class ObservationRuntimeTests
 {
     [Theory]
     [InlineData("pair-no-listeners", "startup-timeout")]
+    [InlineData("pair-exit", "game-exited")]
     [InlineData("observation-host", "control-missing")]
     [InlineData("pair-control-only", "player-missing")]
     [InlineData("pair-delayed", "host-required")]
@@ -51,6 +52,12 @@ public sealed partial class ObservationRuntimeTests
         Assert.True(exit == 1 && doc["status"]!.GetValue<string>() == "Failed", output.ToString());
         var details = doc["details"]!;
         Assert.Equal("Preparation", details["phase"]!.GetValue<string>());
+        if (mode == "pair-exit")
+        {
+            Assert.Equal("Launch", details["preparation"]!["stage"]!.GetValue<string>());
+            Assert.Equal("ProcessExited", details["preparation"]!["code"]!.GetValue<string>());
+            Assert.DoesNotContain("Increase prepareTimeoutMilliseconds", errors.ToString());
+        }
         Assert.Equal(expected, details["localPlaytest"]!["code"]!.GetValue<string>());
         Assert.Contains(expected, errors.ToString());
         Assert.Contains(details["localPlaytest"]!["hint"]!.GetValue<string>(), errors.ToString());

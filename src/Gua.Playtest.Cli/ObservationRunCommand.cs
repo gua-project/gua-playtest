@@ -424,7 +424,7 @@ internal static class ObservationRunCommand
             var completion = await CompletePreservingOutcomeAsync(artifacts, outcome, capturedRecording);
             var exit = completion.ExitCode(outcome);
             var qaReport = await QaRunReport.PublishAsync(store, exit);
-            var localPlaytest = target.Pair?.Diagnostic(store.TimeControl, outcome.Primary.Cause);
+            var localPlaytest = target.Pair?.Diagnostic(store.TimeControl, outcome.Primary.Cause, artifacts.PreparationResult);
             return await CommandOutput.WriteAsync(output, diagnostics, json, outcome.Primary.Status.ToString(), outcome.Primary.Cause.Reason.ToString(),
                 exit, new { runId = store.RunId, artifactDirectory = store.DirectoryPath, qaReport, connection = connector.Status(outcome.Primary.Cause.Reason),
                     ownedProcessId = launcher.Process?.ProcessId,

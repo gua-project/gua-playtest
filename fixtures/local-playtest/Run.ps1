@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory)][string]$Godot,
     [Parameter(Mandatory)][string]$Addon,
+    [ValidateNotNullOrEmpty()][string]$QaDll,
     [ValidateSet('real-time','step-based','slow-motion')][string]$Mode = 'real-time',
     [ValidateSet('Dash','Hold','Scripted')][string]$Driver = 'Dash',
     [ValidateRange(1,65535)][int]$ControlPort,
@@ -17,6 +18,10 @@ $image = (Resolve-Path -LiteralPath $Godot).Path
 if ($image -match '_console\.exe$') { throw 'Use the Godot executable directly. The console wrapper has another PID.' }
 $cli = (Resolve-Path -LiteralPath $Runner).Path
 $source = (Resolve-Path -LiteralPath $Addon).Path
+$qa = $PSBoundParameters.ContainsKey('QaDll')
+$flavor = if ($qa) { 'qa' } else { 'development' }
+$library = if ($qa) { 'gua_godot.windows.release.x86_64.dll' } else { 'gua_godot.windows.debug.x86_64.dll' }
+$binary = if ($qa) { (Resolve-Path -LiteralPath $QaDll).Path } else { (Resolve-Path -LiteralPath "$source/bin/$library").Path }
 $stage = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
 $game = (New-Item -ItemType Directory -Path "$stage/game").FullName
 $runs = (New-Item -ItemType Directory -Path "$stage/runs").FullName
@@ -24,8 +29,17 @@ foreach ($file in 'project.godot','main.gd','main.tscn') {
     Copy-Item -LiteralPath "$PSScriptRoot/game/$file" -Destination $game
 }
 $bin = (New-Item -ItemType Directory -Path "$game/addons/gua/bin").FullName
-Copy-Item -LiteralPath "$source/bin/gua_godot.windows.debug.x86_64.dll" -Destination $bin
-Copy-Item -LiteralPath "$source/gua.gdextension" -Destination "$game/addons/gua"
+Copy-Item -LiteralPath $binary -Destination "$bin/$library"
+# The Godot editor executable selects the debug feature even when testing a
+# QA template. Stage exactly one DLL and check its compiled identity in-game.
+@(
+    '[configuration]'
+    'entry_symbol = "gua_godot_library_init"'
+    'compatibility_minimum = "4.7"'
+    '[libraries]'
+    ('windows.x86_64 = "res://addons/gua/bin/{0}"' -f $library)
+) | Set-Content -LiteralPath "$game/addons/gua/gua.gdextension" -Encoding utf8NoBOM
+Set-Content -LiteralPath "$game/host-flavor.txt" -Value $flavor -Encoding utf8NoBOM
 Get-ChildItem -LiteralPath $source -File -Filter 'gua_*.gd' | Copy-Item -Destination "$game/addons/gua"
 $cache = (New-Item -ItemType Directory -Path "$game/.godot").FullName
 Set-Content -LiteralPath "$cache/extension_list.cfg" -Value 'res://addons/gua/gua.gdextension' -Encoding utf8NoBOM
@@ -36,7 +50,12 @@ $environment.buildId = "sha256-$hash"
 $player = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 try {
     $player.Start()
-    $environment.connection.endpoint = "ws://127.0.0.1:$($player.LocalEndpoint.Port)"
+    $port = $player.LocalEndpoint.Port
+    if ($port -eq $ControlPort) {
+        $other = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        try { $other.Start(); $port = $other.LocalEndpoint.Port } finally { $other.Stop() }
+    }
+    $environment.connection.endpoint = "ws://127.0.0.1:$port"
 } finally { $player.Stop() }
 $environment | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath "$stage/environment.json" -Encoding utf8NoBOM
 Copy-Item -LiteralPath "$PSScriptRoot/scenario.json" -Destination $stage

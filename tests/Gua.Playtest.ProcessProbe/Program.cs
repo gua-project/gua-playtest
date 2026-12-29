@@ -244,13 +244,19 @@ if (args is [var clickMode, var clickPid] && clickMode is "ui-click-host" or "ui
     }
 }
 
-if (args is [var pairMode, var markerPath] && pairMode is "pair-no-listeners" or "pair-delayed" or "pair-control-only")
+if (args is [var pairMode, var markerPath] && pairMode is "pair-no-listeners" or "pair-delayed" or "pair-control-only" or "pair-exit")
 {
     var control = Environment.GetEnvironmentVariable("GUA_PLAYTEST_CONTROL_PORT");
     var key = Environment.GetEnvironmentVariable("GUA_PLAYTEST_CONTROL_KEY");
     if (Environment.GetEnvironmentVariable("GUA_OBSERVATION_PROFILE") != "player" ||
         !int.TryParse(control, out var controlPort) || key is not { Length: 64 } || !key.All(char.IsAsciiHexDigitLower)) return 7;
     File.WriteAllText(markerPath, Environment.ProcessId.ToString());
+    if (pairMode == "pair-exit")
+    {
+        // Allow the parent to probe absent listeners before registration fails.
+        await Task.Delay(450);
+        return 2;
+    }
     using var playerHost = new GuaRuntime();
     using var secondHost = new GuaRuntime();
     if (pairMode == "pair-delayed")

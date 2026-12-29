@@ -39,6 +39,18 @@ Expect `GoalSatisfied` when the Player label `position_label` reads `Position 10
 
 Run `./fixtures/local-playtest/Test.ps1 @game` for [five checked runs](../fixtures/local-playtest/Test.ps1). These cover all three modes, a hold with an explicit control port and the scripted Planner. The script checks Player guards, correlated input completion, progress and recovery.
 
+For QA use scripts from [the same Gua revision with the launch contract](https://github.com/gua-project/gua/blob/ee6d19ce31e7c7eba1d41e2b5054f05d6f49a4f7/protocol/specs/game-time-v1.md#local_playtest_v1) via `-Addon` and specify the separately staged Release DLL via `-QaDll`. The sample checks the compiled build flavor before opening either listener and exits on a mismatch.
+
+```powershell
+Push-Location ..\gua
+cmake --preset windows-qa
+cmake --build --preset windows-qa --target gua-godot
+Pop-Location
+$qa = '..\gua\build\windows-qa\stage\addons\gua\bin\gua_godot.windows.release.x86_64.dll'
+./fixtures/local-playtest/Run.ps1 @game -QaDll $qa -Mode step-based
+./fixtures/local-playtest/Test.ps1 @game -QaDll $qa
+```
+
 ### Integrating another game
 
 The [game](../fixtures/local-playtest/game/main.gd) registers only `gameLogic` in Godot 4.7 GDScript. The automatic launch contract covers native Runtime and Godot GDScript. It does not cover Unity, Stride, Web, LAN attach or iOS. Shipping and Player-only builds cannot enable Debug.
@@ -47,7 +59,9 @@ The [game](../fixtures/local-playtest/game/main.gd) registers only `gameLogic` i
 2. For controlled runs read and remove `GUA_PLAYTEST_CONTROL_PORT` and the per-launch `GUA_PLAYTEST_CONTROL_KEY` from the child environment. Pass both ports, key, fixed tick callback, period, scopes and controls to one adapter's `start_local_playtest`. Abort on partial configuration or failed registration. Keep the key out of arguments, files, logs and UI. Avoid double simulation and keep calling `update` while paused.
 3. Bind both sockets to `127.0.0.1`. After seeing `local_playtest_v1` on Player, the Runner verifies the control peer PID and authenticates that socket. The controller advertises `local_playtest_v1` and `game_time_v1`. UI and observations stay on Player. Game input shares the time owner and uses Player authorization. Only approved public reads and operations reach the Planner.
 
-On failure check stderr and `details.localPlaytest`. Free conflicting ports or omit the explicit control port. For `different-process`, `source` or `epoch`, verify the launched game and session. For `player-missing`, `control-missing` or `host-required`, check both listeners and host registration. For `startup-timeout`, check startup logs and the preparation deadline. An authentication failure requires the fresh key from this launch. Never retry without authentication.
+If a tick is in progress, the authenticated host may explicitly refuse acquisition, pause, resume or scale with `busy`. During preparation the Runner checks the session and owner again on the same socket before retrying. Each setup command stays within its original deadline and 32 attempts. The Runner never repeats an input, a step or a request with an uncertain outcome.
+
+On failure check stderr and `details.localPlaytest`. Free conflicting ports or omit the explicit control port. For `different-process`, `source` or `epoch`, verify the launched game and session. For `player-missing`, `control-missing` or `host-required`, check both listeners and host registration. For `game-exited`, check the game log, the DLL build flavor and the working directory. For `startup-timeout`, check startup logs and the preparation deadline. An authentication failure requires the fresh key from this launch. Never retry without authentication.
 
 ## Requirements and behavior
 

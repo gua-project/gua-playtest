@@ -100,6 +100,58 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
             throw Refuse("epoch");
     }
 
+    // An in-flight fixed tick can explicitly refuse a setup operation. Keep
+    // one request deadline, one socket and the original session. Never repeat
+    // an uncertain write, step, input, or release.
+    private async ValueTask<GuaGameTimeStatus> SetUpClockAsync(GuaGameTimeCommand command, GuaGameTimeStatus basis,
+        CancellationToken token)
+    {
+        var paired = channel is GameInputTimeOwner { Wire.Authenticated: true };
+        using var deadline = paired ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+        deadline?.CancelAfter(timeout);
+        var ct = deadline?.Token ?? token;
+        var acquire = command == GuaGameTimeCommand.Acquire;
+        try
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    if (!acquire)
+                        return Owned(await StateAsync(ct, command,
+                            scale: command == GuaGameTimeCommand.Slow ? Settings.Scale!.Value : 0).ConfigureAwait(false));
+                    attempted = true;
+                    inputRelease = restoration = "unconfirmed";
+                    lease.Restart();
+                    return await channel.TimeAsync(command, basis.SessionEpoch, basis.Options.MaxLeaseMilliseconds,
+                        0, ct).ConfigureAwait(false);
+                }
+                catch (GameTimeBusyException) when (paired)
+                {
+                    if (acquire)
+                    {
+                        attempted = false;
+                        inputRelease = restoration = "not-required";
+                    }
+                    if (attempt >= 31) throw Refuse("timeout");
+                    await Task.Delay(5, ct).ConfigureAwait(false);
+                    var current = await StateAsync(ct).ConfigureAwait(false);
+                    if (current.SessionEpoch != basis.SessionEpoch) throw Refuse("epoch");
+                    if (current.ControlId != basis.ControlId || current.Owned != basis.Owned ||
+                        current.Controlled != basis.Controlled || current.Options != basis.Options ||
+                        current.Tick < basis.Tick || current.Paused != basis.Paused || current.Scale != basis.Scale ||
+                        current.StepId != basis.StepId || current.StepState != basis.StepState) throw Refuse("owner");
+                    RequireCapability(current, runBudget);
+                    if (!acquire) RequireRunningLease();
+                    basis = current;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline?.IsCancellationRequested == true)
+        { throw Refuse("timeout"); }
+    }
+
     // The observation source and OS-verified listener are fixed before any mutation.
     public async ValueTask PrepareAsync(string sourceId, ulong epoch, TimeSpan runAndCleanup, CancellationToken token)
     {
@@ -118,11 +170,7 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
             if (prior.Controlled) throw Refuse("owner");
             RequireCapability(prior, runAndCleanup);
             runBudget = runAndCleanup;
-            attempted = true;
-            inputRelease = restoration = "unconfirmed";
-            lease.Start();
-            var acquired = await channel.TimeAsync(GuaGameTimeCommand.Acquire, epoch, prior.Options.MaxLeaseMilliseconds,
-                0, ct).ConfigureAwait(false);
+            var acquired = await SetUpClockAsync(GuaGameTimeCommand.Acquire, prior, ct).ConfigureAwait(false);
             if (!acquired.Owned || !acquired.Controlled || acquired.SessionEpoch != epoch || acquired.Options != prior.Options ||
                 acquired.StepState != GuaStepState.Idle || acquired.ControlId == 0 || acquired.Faulted) throw Refuse("owner");
             acquisition = acquired;
@@ -130,16 +178,16 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
             var applied = acquired;
             if (Stepping)
             {
-                if (!applied.Paused) applied = Owned(await StateAsync(ct, GuaGameTimeCommand.Pause).ConfigureAwait(false));
+                if (!applied.Paused) applied = await SetUpClockAsync(GuaGameTimeCommand.Pause, applied, ct).ConfigureAwait(false);
             }
             else
             {
                 if (applied.Paused)
                 {
-                    applied = Owned(await StateAsync(ct, GuaGameTimeCommand.Resume).ConfigureAwait(false));
+                    applied = await SetUpClockAsync(GuaGameTimeCommand.Resume, applied, ct).ConfigureAwait(false);
                     if (applied.Paused) throw Refuse("scale");
                 }
-                applied = Owned(await StateAsync(ct, GuaGameTimeCommand.Slow, scale: Settings.Scale!.Value).ConfigureAwait(false));
+                applied = await SetUpClockAsync(GuaGameTimeCommand.Slow, applied, ct).ConfigureAwait(false);
             }
             RequireMode(applied);
             if (applied.Tick < acquired.Tick || applied.StepState != GuaStepState.Idle) throw Refuse("clock");

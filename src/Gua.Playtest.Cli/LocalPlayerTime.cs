@@ -53,9 +53,12 @@ internal sealed class LocalPlayerTime(Uri player, int? explicitPort)
     internal (Uri Endpoint, string? Key) Control() =>
         Launch.Control(authenticated ?? throw new InvalidOperationException("LocalPlaytestNotIdentified"));
 
-    internal LocalPlaytestDiagnostic? Diagnostic(GameTimeReport? time, RunEvent result)
+    internal LocalPlaytestDiagnostic? Diagnostic(GameTimeReport? time, RunEvent result, PreparationCode? preparation = null)
     {
         if (result.Reason == RunReason.Cancelled) return null;
+        // A probe reported only a temporary absence. The lifecycle trace can
+        // subsequently prove the process exited before there was another probe.
+        if (preparation == PreparationCode.ProcessExited) return new("game-exited");
         var code = Launch.Conflict ?? failure ?? time?.Diagnostic;
         if (code is null && result.Phase == RunPhase.Preparation && time?.AppliedMode is null)
             code = result.Reason == RunReason.PreparationTimeout ? "startup-timeout" : "startup-failed";

@@ -39,6 +39,18 @@ $game = @{ Godot = 'C:\Godot\Godot_v4.7-stable_win64.exe'; Addon = '..\gua\examp
 
 まとめて検証するには `./fixtures/local-playtest/Test.ps1 @game` を実行します。[検証スクリプト](../fixtures/local-playtest/Test.ps1) は通常の 3 モード、ポートを明示した長押し、台本の計 5 回について、Player 権限、要求 ID と完了、進行量、復旧を照合します。
 
+QA 版の場合、[起動契約を含む同じソース](https://github.com/gua-project/gua/blob/ee6d19ce31e7c7eba1d41e2b5054f05d6f49a4f7/protocol/specs/game-time-v1.md#local_playtest_v1) のスクリプトを `-Addon` で指定し、分離してビルドした Release DLL だけを `-QaDll` で渡します。サンプルは DLL 内のビルド種別を照合し、一致しなければ待受を開かずに終了します。
+
+```powershell
+Push-Location ..\gua
+cmake --preset windows-qa
+cmake --build --preset windows-qa --target gua-godot
+Pop-Location
+$qa = '..\gua\build\windows-qa\stage\addons\gua\bin\gua_godot.windows.release.x86_64.dll'
+./fixtures/local-playtest/Run.ps1 @game -QaDll $qa -Mode step-based
+./fixtures/local-playtest/Test.ps1 @game -QaDll $qa
+```
+
 ### 自分のゲームで使う
 
 [ゲーム側の例](../fixtures/local-playtest/game/main.gd) は Godot 4.7 GDScript で `gameLogic` のみを登録します。Unity、Stride、Web、LAN 接続、iOS ではこの自動起動を利用できません。Player 専用版や出荷版で Debug を有効にする設定はありません。
@@ -47,7 +59,9 @@ $game = @{ Godot = 'C:\Godot\Godot_v4.7-stable_win64.exe'; Addon = '..\gua\examp
 2. 制御時は Runner が `GUA_PLAYTEST_CONTROL_PORT` と起動ごとの `GUA_PLAYTEST_CONTROL_KEY` を渡します。両方を読み取って環境から削除し、同一アダプターの `start_local_playtest` に両ポート、鍵、固定 tick 処理、周期、対象、能力を渡します。片方だけ、または登録失敗なら中止します。鍵は引数、設定、ログ、画面に出しません。固定 tick 処理の二重実行を避け、停止中も `update` を続けます。
 3. 両方の待受は `127.0.0.1` に限定します。Player の `local_playtest_v1` を確認してから Runner が制御ソケットの相手 PID を検証し、鍵で認証します。制御側は `local_playtest_v1` と `game_time_v1` を返します。Player 観測と UI 操作は元の接続、ゲーム入力は時間の所有者と同じ接続で Player 権限を照合します。Planner へは公開を許可した観測と操作だけを渡します。
 
-失敗時は標準エラーと JSON の `details.localPlaytest` を確認します。ポート競合ならポートを空けるか明示指定を外します。`different-process`、`source`、`epoch` なら起動した実行ファイルとセッションを確認します。`player-missing`、`control-missing`、`host-required` なら両待受の登録を確認します。`startup-timeout` なら起動ログと準備期限を確認します。認証失敗時は同じ起動で渡した鍵を使い、認証を省略しません。
+固定 tick の処理中に認証済みのゲームが取得・停止・再開・倍率変更を明示的に `busy` で拒否した場合、準備中に限り、同じ接続でセッションと所有者を照合してから再試行します。命令ごとに元の期限内で最大 32 回までとし、入力、tick 進行、結果が不明な要求は再送しません。
+
+失敗時は標準エラーと JSON の `details.localPlaytest` を確認します。ポート競合ならポートを空けるか明示指定を外します。`different-process`、`source`、`epoch` なら起動した実行ファイルとセッションを確認します。`player-missing`、`control-missing`、`host-required` なら両待受の登録を確認します。`game-exited` ならゲームのログ、DLL のビルド種別、作業ディレクトリを確認します。`startup-timeout` なら起動ログと準備期限を確認します。認証失敗時は同じ起動で渡した鍵を使い、認証を省略しません。
 
 ## 起動と事前確認
 
