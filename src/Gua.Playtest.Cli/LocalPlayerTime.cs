@@ -33,6 +33,8 @@ internal sealed class LocalPlayerTime(Uri player, int? explicitPort)
         if (!WindowsBridgeOwner.OwnsConnection(Launch.Endpoint.Port, sourcePort, process)) Reject("different-process");
     }
 
+    internal void RecordIdentityTimeout() => failure = "startup-timeout";
+
     internal void Reject(string code)
     {
         failure = code;

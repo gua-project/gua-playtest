@@ -125,7 +125,17 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
     public ValueTask<HostIdentity> IdentifyAsync(CancellationToken token) => new(Task.Run(() =>
     {
         using var interrupt = token.Register(() => currentObservations?.Interrupt());
-        return Cancellable(token, Identify);
+        try { return Cancellable(token, Identify); }
+        catch (Exception error) when (LastIdentity is not null && (LocalPlayer || Pair is not null) &&
+            !token.IsCancellationRequested && error is OperationCanceledException or TimeoutException)
+        {
+            // The read-only readiness probe succeeded, but the SDK's own
+            // deadline expired on a subsequent identity check. Keep the
+            // original exception and the Runner's cancellation semantics.
+            connectionFailure = "timed_out";
+            Pair?.RecordIdentityTimeout();
+            throw;
+        }
     }, token));
     private HostIdentity Identify() => Identify(out _);
     private HostIdentity Identify(out BridgeSessionIdentity session)
