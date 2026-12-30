@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text.Json;
 using Gua.Playtest.Cli;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Runner.Artifacts;
@@ -225,6 +226,23 @@ public sealed partial class RunTests
             Assert.Equal(new[] { PostProcessingReason.CleanupTimeout, PostProcessingReason.PrimarySnapshotFailed },
                 outcome.PostProcessing.Select(x => x.Reason));
             Assert.Equal(11, outcome.ExitCode);
+            // A late primary can exist on disk. Publishing the summary afterward must
+            // preserve both cleanup issues without inventing an artifact failure.
+            var persistence = store.Complete(outcome, [new(ArtifactKind.Trace, ArtifactState.OmittedOnSuccess),
+                new(ArtifactKind.Recording, ArtifactState.NotExecuted)], [], DateTimeOffset.UtcNow);
+            Assert.True(persistence.Saved);
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            Assert.Equal(11, await CliApplication.WriteRunResultAsync(outcome, persistence, output, error, true));
+            using var command = JsonDocument.Parse(output.ToString());
+            var details = command.RootElement.GetProperty("details");
+            Assert.Equal("Passed", command.RootElement.GetProperty("status").GetString());
+            Assert.Equal("GoalSatisfied", command.RootElement.GetProperty("code").GetString());
+            Assert.False(details.GetProperty("postProcessingComplete").GetBoolean());
+            Assert.Equal("None", details.GetProperty("persistence").GetString());
+            Assert.Equal(["CleanupTimeout", "PrimarySnapshotFailed"],
+                details.GetProperty("postProcessing").EnumerateArray().Select(x => x.GetString()));
+            Assert.Contains("PostProcessingIncomplete: CleanupTimeout, PrimarySnapshotFailed", error.ToString());
             var saved = Assert.Single(storage.Snapshot(), x => x.Phase == "primary.saved");
             Assert.Equal(1, saved.Detail);
             Assert.True(File.Exists(Path.Combine(store.DirectoryPath, "primary.json")));

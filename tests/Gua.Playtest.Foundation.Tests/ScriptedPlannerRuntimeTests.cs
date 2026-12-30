@@ -134,7 +134,9 @@ public sealed partial class ObservationRuntimeTests
             Assert.Contains("WindowsRuntimeRequired", unsupported.ToString());
             return;
         }
-        var args = await Inputs("success", Port());
+        // Match the real-process observation fixture. This test checks proposal handling
+        // and a fully saved Run. Controlled clocks cover a late primary and exit 11.
+        var args = await Inputs("success", Port(), cleanupMilliseconds: 8000);
         args[0] = "explore";
         args[^3] = mode switch
         {
@@ -248,13 +250,15 @@ public sealed partial class ObservationRuntimeTests
         File.WriteAllText(FileAt("command"), output.ToString());
         var result = JsonNode.Parse(output.ToString())!;
         var details = result["details"];
-        Assert.True(exit == expectedExit, $"{mode} {result["code"]} {details?["phase"]} {root}");
+        Assert.True(exit == expectedExit,
+            $"{mode} expected {expectedExit}, got {exit}: {result["code"]} {details?["phase"]} {details?["postProcessing"]} {root}");
         if (expectedExit == 2)
         {
             Assert.Equal("ExploreConfigurationInvalid", result["code"]!.GetValue<string>());
             Assert.False(File.Exists(args[^1])); return;
         }
         Assert.Equal("scripted-explore", details!["driver"]!.GetValue<string>());
+        if (expectedExit == 0) Assert.True(details["postProcessingComplete"]!.GetValue<bool>());
         Assert.True(IsExited(details["ownedProcessId"]!.GetValue<int>()));
         Assert.Equal(expectedConsumed.ToString(), File.ReadAllText(args[^1] + ".clicks"));
         Assert.Equal(expectedConsumed, details["actions"]!.GetValue<int>());
