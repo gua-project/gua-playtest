@@ -24,7 +24,14 @@
                       LogicalName="Authoring.%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../fixtures/authoring/playtest.code-workspace;../../fixtures/authoring/typo.scenario.json;../../fixtures/authoring/typo.scenario.yaml"
                       LogicalName="Authoring.%(Filename)%(Extension)" />
-    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../docs/distribution/README.md" Pack="true" PackagePath="/" Link="guide/README.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../docs/distribution/sample/*.json" Link="guide/sample/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../docs/distribution/sample/game/main.gd;../../docs/distribution/sample/game/main.tscn;../../docs/distribution/sample/game/project.godot"
+          Link="guide/sample/game/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../docs/distribution/notices/*.LICENSE" Link="notices/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(NuGetPackageRoot)/jsonschema.net/7.3.4/LICENSE" Link="notices/JsonEverything.LICENSE" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(NuGetPackageRoot)/gua.testing/1.5.5/THIRD-PARTY-NOTICES.txt" Link="notices/Gua.THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(NuGetPackageRoot)/gua.testing/1.5.5/trace/Viewer.LICENSES.txt" Link="notices/Viewer.LICENSES.txt" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../Gua.Playtest.Analysis/Gua.Playtest.Analysis.csproj" />
     <ProjectReference Include="../Gua.Playtest.Runner/Gua.Playtest.Runner.csproj" />
     <ProjectReference Include="../Gua.Playtest.GuaIntegration/Gua.Playtest.GuaIntegration.csproj" />
