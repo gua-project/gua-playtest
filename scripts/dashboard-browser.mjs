@@ -211,6 +211,29 @@ try {
     assert.equal(await row('sample.start').locator('.badge').textContent(),
       Object.keys(changes).length ? 'Passed' : '最新を特定できません');
   }
+  // An earlier definition or a missing identity is history only. Keep a
+  // matching build/environment to make the Scenario hash check decisive.
+  for (const [variant,hash,label] of [['old-definition','f'.repeat(64),'別の定義'],
+    ['unknown-identity',null,'識別情報なし']]) {
+    await page.route('**/api/snapshot',async route => {
+      const response = await route.fetch();
+      const snapshot = await response.json();
+      const known = snapshot.runs.find(r => r.runId === success.runId);
+      assert.notEqual(hash,known.scenarioSha256);
+      snapshot.runs = [{...known,scenarioSha256:hash}];
+      await route.fulfill({response,json:snapshot});
+    },{times:1});
+    await page.goto(url);
+    await row('sample.start').waitFor();
+    assert.equal(await page.inputValue('#build'),success.build);
+    assert.equal(await page.inputValue('#environment'),success.environment);
+    assert.equal(await row('sample.start').locator('.badge').textContent(),'未実行');
+    assert.equal(await row('sample.start').locator('.run-id').count(),0);
+    assert.equal(await row('sample.start').locator('.view').textContent(),'履歴 1 →');
+    await page.click('#indexed');
+    assert.ok((await page.locator('#all-runs .run-card').innerText()).includes(label));
+    await shot(variant);
+  }
   const synthetic = syntheticRun(runs,success,fixtures);
   await page.goto(url);
   await row('sample.start').waitFor();
@@ -228,6 +251,7 @@ try {
   assert.match(await page.locator('.goal').innerText(),/Passed.*GoalSatisfied/);
   assert.match(await page.locator('.goal').innerText(),/ArtifactFailed/);
   assert.equal(await page.locator('#run a').count(),0);
+  await shot('exit11-missing-trace');
   await page.click('#back');
   synthetic.change('Failed');
   const video = addVideo(synthetic,report);
@@ -313,7 +337,8 @@ try {
   assert.deepEqual(inventory(runs),before);
   assert.deepEqual(errors,[]);
   const evidence = {browser:browser.version(),cliSha256:digest(cli),runs:oracle,checkedFiles:Object.keys(before).length,
-    reportSha256:digest(html),readOnly:true,errors,synthetic:{...video,states:['Unsettled','exit11','Failed','Missing','GoalUnreadable','IndexIncomplete']}};
+    reportSha256:digest(html),readOnly:true,errors,synthetic:{...video,states:['OldDefinition','UnknownIdentity',
+      'LatestUnknown','Unsettled','exit11','Failed','Missing','GoalUnreadable','IndexIncomplete']}};
   writeFileSync(join(out,'browser.json'),JSON.stringify(evidence,null,2));
   console.log('Browser checks passed',out);
 } finally {

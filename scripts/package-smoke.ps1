@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Rid)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'distribution.ps1')
 Set-Location $root
 # Leave room for .store/<package>/<version>/.../runtimes/<rid>/native on Windows.
 $stage = Join-Path $root ('artifacts/smoke-' + $Rid + '-' + [IO.Path]::GetRandomFileName())
@@ -466,12 +467,17 @@ Set-Content -LiteralPath $valid -Value '{"id":{"value":"ready"}}' -Encoding utf8
 Set-Content -LiteralPath $invalid -Value '{"id":42}' -Encoding utf8NoBOM
 $published = Join-Path $stage 'published'
 Invoke-Dotnet @('publish', $project, '-c', 'Release', '-r', $Rid, '--self-contained', 'true', '-o', $published)
+$cache = (Get-Content -Raw -LiteralPath "$root/src/Gua.Playtest.Cli/obj/project.assets.json" | ConvertFrom-Json -AsHashtable).project.restore.packagesPath
+Add-ArchiveNotices $published $cache $Rid
+Get-ArchiveHashes $published | Set-Content -LiteralPath "$published/SHA256SUMS" -Encoding utf8NoBOM
 $zip = Join-Path $stage 'gua-playtest.zip'
 Compress-Archive -Path (Join-Path $published '*') -DestinationPath $zip
 $extracted = Join-Path $stage 'extracted'
 Expand-Archive -LiteralPath $zip -DestinationPath $extracted
 $exe = Join-Path $extracted $(if ($IsWindows) { 'Gua.Playtest.Cli.exe' } else { 'Gua.Playtest.Cli' })
 if (!$IsWindows) { & chmod +x $exe; if ($LASTEXITCODE) { throw 'chmod failed' } }
+Assert-Distribution $exe $extracted 'archive'
+Assert-PackagedEditing $exe 'archive'
 Assert-Cli $exe @('validate', '--gua-schema', 'selector.schema.json', $valid) 0 'gua-schema-valid'
 Assert-Cli $exe @('validate', '--gua-schema', 'selector.schema.json', $invalid) 2 'gua-schema-invalid'
 Assert-Cli $exe @('doctor', '--native') 0 'native-package-compatible'
@@ -493,6 +499,9 @@ Assert-Cli $exe @('validate', '--gua-schema', 'selector.schema.json', $valid) 0 
 Assert-Cli $exe @('doctor', '--native') 2 'native-package-unavailable-or-incompatible'
 $feed = Join-Path $stage 'feed'
 Invoke-Dotnet @('pack', $project, '-c', 'Release', '-o', $feed)
+Assert-NuGetConsumer $feed "$extracted/guide/sample" $cache
+$payloads = @('gua-playtest.zip') + @(Get-ChildItem -LiteralPath $feed -File -Filter '*.nupkg' | ForEach-Object { "feed/$($_.Name)" })
+Get-DistributionHashes $stage $payloads | Set-Content -LiteralPath "$stage/SHA256SUMS" -Encoding utf8NoBOM
 $tool = Join-Path $stage 'tool'
 # A fresh cache and local-only feed prevent reuse of an older build with the same development version.
 $config = Join-Path $stage 'NuGet.Config'
@@ -504,6 +513,8 @@ try {
     Invoke-Dotnet @('tool', 'install', 'Gua.Playtest.Cli', '--version', '0.1.0-dev', '--tool-path', $tool, '--configfile', $config)
 } finally { $env:NUGET_PACKAGES = $previousCache }
 $toolExe = Join-Path $tool $(if ($IsWindows) { 'gua-playtest.exe' } else { 'gua-playtest' })
+Assert-Distribution $toolExe $tool 'tool'
+Assert-PackagedEditing $toolExe 'tool'
 Assert-Cli $toolExe @('validate', '--gua-schema', 'selector.schema.json', $valid) 0 'gua-schema-valid'
 Assert-Cli $toolExe @('validate', '--gua-schema', 'selector.schema.json', $invalid) 2 'gua-schema-invalid'
 Assert-Cli $toolExe @('doctor', '--native') 0 'native-package-compatible'
@@ -520,7 +531,8 @@ Assert-PackagedDashboard $toolExe 'tool'
     traceConsumer = $libraries
     guaCommit = 'f2800d9167b0784383bda32759ee6103a55cbec0'
     archiveSha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+    checksums = @(Get-Content -LiteralPath "$stage/SHA256SUMS")
     checks = $records
-    scope = 'Actual archive and fresh Tool offline checks. Windows also runs scripted Explore, candidate trial, adoption and Replay through the local Gua bridge. Exits 4 and 10 use a consumer of the shipped assemblies. No engine or live Planner.'
+    scope = 'Actual archive, fresh Tool and library consumer. Windows also runs scripted Explore, candidate trial, adoption and Replay through the local Gua bridge. Exits 4 and 10 use a consumer of the shipped assemblies. No engine or live Planner.'
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $stage 'evidence.json') -Encoding utf8NoBOM
 Write-Output "Package smoke passed: $stage"

@@ -80,6 +80,7 @@ jobs:
             artifacts/tests/scripted-explore/**/completion.json
             artifacts/tests/scripted-explore/**/result.json
             artifacts/smoke-*/evidence.json
+            artifacts/smoke-*/SHA256SUMS
             artifacts/smoke-*/*.zip
             artifacts/smoke-*/feed/*.nupkg
             artifacts/contracts-*/evidence.json
