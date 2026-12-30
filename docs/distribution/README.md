@@ -217,11 +217,13 @@ Ctrl+C の後は停止、入力解除、保存と所有プロセスの回収を�
 | RID | ZIP / Tool / NuGet | native・schema・Viewer | ゲーム起動 | 起動済みへの接続 | 描画 / headless | Planner |
 | --- | --- | --- | --- | --- | --- | --- |
 | win-x64 | Windows x64 で実行 | 実行・Chromium で閲覧 | Godot 4.7 | 認証付きループバックで `click-run` | 接続時に OpenGL 描画 / 起動・接続で headless | Player の台本 |
-| linux-x64 | WSL2 Ubuntu 26.04 で実行 | 同環境で照合・HTML 生成 | 未確認 | 未確認 | 両方未確認 | 隔離プローブのみ |
-| osx-x64 | CI | CI で照合 | 未確認 | 未確認 | 両方未確認 | 未確認 |
-| osx-arm64 | CI | CI で照合 | 未確認 | 未確認 | 両方未確認 | 未確認 |
+| linux-x64 | WSL2 Ubuntu 26.04 で実行 | 同環境で照合・HTML 生成 | 未対応 | 未対応 | 両方未確認 | 隔離プローブのみ |
+| osx-x64 | CI | CI で照合 | ローカル起動は未対応 | 未確認 | 両方未確認 | 未確認 |
+| osx-arm64 | CI | CI で照合 | ローカル起動は未対応 | 未確認 | 両方未確認 | 未確認 |
 
-Windows の起動例は通常版の headless です。起動済みゲームでは ZIP で headless、Tool で OpenGL のフレーム変化と終了後のプロセス生存を確認しました。別の端末、実 LAN や iOS は未確認です。
+表の RID は CLI を動かす側です。Linux と macOS で `scripted-explore-run` や `replay-run` によるローカル起動を指定すると、`WindowsRuntimeRequired` で終了します。Linux では `click-run --network-profile` も同じ理由で拒否します。いずれも終了コードは 2 です。
+
+Windows の起動例は通常版の headless です。起動済みゲームでは ZIP で headless、Tool で OpenGL のフレーム変化と終了後のプロセス生存を確認しました。Windows の ZIP と Tool から同じ PC の WSL2 上で動く Linux 版 Godot 4.7 にも認証付きで接続し、`click-run` で Start 操作と Goal を確認しました。別の端末、実 LAN や iOS は未確認です。
 
 CLI とライブラリは `0.1.0-dev`、実行時の Gua は `1.5.5`（ABI 1、protocol 2、`f2800d9167b0784383bda32759ee6103a55cbec0`）です。`doctor --native` は 3 つの native ライブラリと manifest、Core / Runtime の版、`GuaDistribution.ViewerMetadata` の参照元を照合します。任意の別版を混ぜず、欠損時は一式を再展開します。`run.json` の `versions` と配布物の SHA-256 を実行記録に添えてください。
 

@@ -39,17 +39,23 @@ jobs:
         if: runner.os == 'macOS'
         run: python3 scripts/test-ios-key-prompt.py dotnet tests/Gua.Playtest.ProcessProbe/bin/Release/net10.0/Gua.Playtest.ProcessProbe.dll ios-key-prompt
       - name: Test every project sequentially
+        id: tests
         shell: pwsh
         run: ./scripts/test-projects.ps1
+      # Keep red test results and collect independent delivery evidence on the
+      # same build. Do not run these checks after a skipped or cancelled test step.
+      - name: Index requirements and test results
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+        shell: pwsh
+        run: ./scripts/check-delivery.ps1 -Rid '${{ matrix.rid }}' -TestDirectory artifacts/tests -OutputPath artifacts/delivery-index.json
       - name: Actual archive and tool smoke
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
         shell: pwsh
         run: ./scripts/package-smoke.ps1 -Rid '${{ matrix.rid }}'
       - name: Published native-free contract validation
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
         shell: pwsh
         run: ./scripts/contract-smoke.ps1
-      - name: Index requirements and test results
-        shell: pwsh
-        run: ./scripts/check-delivery.ps1 -Rid '${{ matrix.rid }}' -TestDirectory artifacts/tests -OutputPath artifacts/delivery-index.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

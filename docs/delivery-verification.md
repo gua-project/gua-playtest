@@ -24,6 +24,8 @@
 
 `delivery-index.json` は追跡用です。TRX の集計は該当クラス全体の件数で、各 AT の合格数ではありません。複数要件から同じクラスを参照します。個別の欠落や skip を他の成功で埋めず、リリース時は該当する失敗ケース、実ゲームと実モデルの証拠まで開いて確認します。
 
+`foundation` はテストの成功・失敗のどちらでも先に索引を作り、同じビルドで ZIP / Tool / NuGet と native なしの検査をそれぞれ実行します。テストを開始できない場合やジョブの取消時は、これらの検査を開始しません。失敗した工程はジョブの失敗として残ります。失敗したジョブにも調査用の配布物が含まれ得るため、成果物の有無だけで利用版を選ばず、元のジョブと各工程の結果も確認してください。
+
 ## 要件から実装と試験を探す
 
 | 要件 ID | 実装・定義 | 検査先 | 着眼点 | 証拠 |
@@ -81,6 +83,8 @@
 Windows x64 の `f52fb28` では、通常サンプルのコピーを使い、Godot 4.7 通常版と Gua 1.5.5 で認証を確認しました。`playtest-build.<buildId>` を UI に 1 件加え、`start_network_inspector_bridge` を 127.0.0.1 に限定します。試験専用の端末 UUID と一時キーを使い、[登録と観測](cli.md#開発用-runtime-の-lan-観測) の後に `click-run --network-profile` で Start を押します。`RuntimeBuildObserved`、`Passed / GoalSatisfied`、ゲーム側の操作 1 回、後処理完了、接続元が所有しないゲームの生存を確認します。実行後は起動した側でゲームと試験キーを片付けます。
 
 ZIP の headless と Tool の OpenGL 実行を分け、後者は描画後の 640 × 360 フレームが操作前後で変わることも照合しました。フレーム変化だけで Goal の合否を決めません。物理端末、LAN 越し、TLS 接続はこの試験に含みません。
+
+`5fe8247` で Windows 版 ZIP と Tool の両方から、同じ PC の WSL2 Ubuntu 26.04 x64 上で動作する Linux 版 Godot 4.7 通常版にも接続しました。検証用コピーでは公開版 `gua-godot-addon-v1.5.5.zip` を使い、ビルド表示には Linux 側の実行ファイルの SHA-256 を指定しました。`127.0.0.1` での認証、headless の Start 操作 1 回、Goal、Trace の再読込、借用プロセスの生存を照合しました。Linux 版 CLI からの接続は [ホストの制約](../src/Gua.Playtest.Cli/RuntimeRunTarget.cs) により実行前に拒否されます。
 
 ### 保存、秘密と容量
 
