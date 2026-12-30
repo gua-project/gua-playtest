@@ -2,6 +2,8 @@
 
 起動済みの端末への接続は [LAN プロファイルを使う実行手順](cli.md#起動済みゲームの-scenario-と-replay) を参照。
 
+For a Windows Player launch with a registered simulation, see [Player observation and local time control](game-time.en.md#godot-player). Real-time uses the ordinary observation listener alone.
+
 `observe-run` launches an explicitly selected Gua-enabled Windows executable and
 evaluates a Scenario through the existing HostPreparation, RunExecutor and
 condition evaluator. It uses no model service and dispatches no game input.

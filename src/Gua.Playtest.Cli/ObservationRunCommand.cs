@@ -93,7 +93,13 @@ internal static class ObservationRunCommand
             PackageCompatibility.CheckNative();
             var driverName = scriptedTurns ? "scripted-explore" : input ? "game-input" : sequence ? "fixed-ui-clicks" : useLive ? "live-ui-explore" : scriptedExplore ? "scripted-ui-explore" : singleClick ? "single-ui-click" : "observation-only";
             var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
-            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, environment.Profile == "Player", token, deployment, named);
+            using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, timeSettings, token, deployment, named);
+            if (target.Pair is { } pair)
+            {
+                pair.Buttons = presses?.Verb is GameInputVerb.Press or GameInputVerb.Hold || program?.Buttons.Length > 0;
+                pair.Keyboard = presses?.Verb is GameInputVerb.PhysicalKey || program?.Keys.Length > 0;
+                pair.Hold = presses?.Verb is GameInputVerb.Hold;
+            }
             var endpoint = target.Endpoint;
             string? liveKey = null;
             if (useLive)
@@ -113,7 +119,7 @@ internal static class ObservationRunCommand
             var precondition = scenario.Setup is null ? null : PreparedCondition.Create(scenario.Setup, assertion);
             var progress = ProgressDefinitions.FromScenarioCheckpoints(scenario, assertion);
             if (program is not null) progress = progress.WithMetrics(program.Progress.Metrics);
-            var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value);
+            var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value, playtest: target.Pair?.Launch);
             // Reserve one connection for the whole Run before consulting the Planner.
             var gameInput = presses is not null || program?.Buttons.Length > 0 || program?.Keys.Length > 0;
             using var time = GameTimeOptions.Create(timeSettings, target, launcher, limits, gameInput);
@@ -128,7 +134,7 @@ internal static class ObservationRunCommand
             // Reduce, never raise the Environment's aggregate ceiling.
             int fileBytes = checked((int)Math.Min(16 * 1024 * 1024, (limits.TraceMaxBytes - 65536) / 2));
             var artifactLimits = new ArtifactLimits(fileBytes, limits.TraceMaxBytes, checked((int)Math.Min(100000, limits.TraceMaxEvents)), Math.Min(65536, fileBytes));
-            var redactor = liveKey is null ? target.CreateRedactor() : RuntimeRunTarget.CreateRedactor(liveKey);
+            var redactor = target.CreateRunRedactor(liveKey is null ? [] : [liveKey]);
             var localPlayer = OperatingSystem.IsWindows() && target.Mode == HostMode.Launch && environment.Profile == "Player";
             using var video = options.TryGetValue(PlayerVideoRecorder.Option, out var encoder)
                 ? new PlayerVideoRecorder(encoder.Single(), roots, localPlayer, clock, artifactLimits, redactor)
@@ -277,7 +283,7 @@ internal static class ObservationRunCommand
                     ScenarioCheckpoints = progress.Checkpoints,
                     ProgressReads = program?.Progress,
                     Dispatch = artifacts.Dispatch,
-                    LocalPlayer = localPlayer,
+                    LocalPlayer = localPlayer, Pair = target.Pair,
                     CreateInput = presses is null || hold is not null ? null : source => presses.CreateOwner(source, store.RunId, time),
                     CheckInputs = presses is null && program is null ? null : async ct =>
                     {
@@ -328,6 +334,7 @@ internal static class ObservationRunCommand
                         }
                     }, live, program, RecordInput, artifacts.RecordTimedResult)
                 {
+                    PublicSecrets = target.Pair is null ? null : redactor,
                     PublicObserver = video is null ? null :
                         (id, at, projection) => video.PublicState(artifacts.ObservationId(id), at, projection)
                 };
@@ -417,6 +424,7 @@ internal static class ObservationRunCommand
             var completion = await CompletePreservingOutcomeAsync(artifacts, outcome, capturedRecording);
             var exit = completion.ExitCode(outcome);
             var qaReport = await QaRunReport.PublishAsync(store, exit);
+            var localPlaytest = target.Pair?.Diagnostic(store.TimeControl, outcome.Primary.Cause, artifacts.PreparationResult);
             return await CommandOutput.WriteAsync(output, diagnostics, json, outcome.Primary.Status.ToString(), outcome.Primary.Cause.Reason.ToString(),
                 exit, new { runId = store.RunId, artifactDirectory = store.DirectoryPath, qaReport, connection = connector.Status(outcome.Primary.Cause.Reason),
                     ownedProcessId = launcher.Process?.ProcessId,
@@ -425,7 +433,7 @@ internal static class ObservationRunCommand
                     effectiveEnvironmentSha256 = runtimeHash,
                     driver = driverName, click = lastClick, inputs = input || scriptedTurns ? inputReceipts.Values.ToArray() : null, actions = run.Budget.Snapshot.Actions,
                     exploration = scriptedTurns ? explore?.Summary(limits, run.Budget.Snapshot, outcome.Primary.Cause.Reason) : null,
-                    timeControl = store.TimeControl, segment = hold?.LastResult, checkpoints = CommandOutput.Checkpoints(outcome, redactor),
+                    timeControl = store.TimeControl, localPlaytest, segment = hold?.LastResult, checkpoints = CommandOutput.Checkpoints(outcome, redactor),
                     decisions = run.Budget.Snapshot.Decisions, plannerRequests = explore?.Requests ?? 0,
                     plannerDecision = explore?.DecisionReference,
                     live = explore?.Live?.Report(),
@@ -439,7 +447,7 @@ internal static class ObservationRunCommand
                     phase = outcome.Primary.Cause.Phase.ToString(), origin = outcome.Primary.Cause.Origin.ToString(),
                     postProcessingComplete = outcome.PostProcessingComplete && completion.Persistence.Saved && !completion.Persistence.PostProcessingIncomplete,
                     persistence = completion.Persistence.Failure.ToString(),
-                    postProcessing = outcome.PostProcessing.Select(x => x.Reason.ToString()).ToArray() }, redactor);
+                    postProcessing = outcome.PostProcessing.Select(x => x.Reason.ToString()).ToArray() }, redactor, localPlaytest);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         { return await CommandOutput.WriteAsync(output, diagnostics, json, "Interrupted", "CommandInterrupted", 4); }
@@ -489,7 +497,7 @@ internal static class ObservationRunCommand
     }
     private static readonly HashSet<string> Refusals = new(StringComparer.Ordinal)
     {
-        "TimeControlInvalid", "TimeControlHostRequired", "InvalidRuntimeProfile", "DeviceBusy", "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
+        "TimeControlPortConflict", "TimeControlInvalid", "TimeControlHostRequired", "InvalidRuntimeProfile", "DeviceBusy", "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
         "RuntimeExecutableOutsideRoots", "RuntimeWorkingDirectoryOutsideRoots", "RuntimeOutputOutsideRoots", "RuntimeBuildIdentityInvalid",
         "RuntimeBuildHashMismatch", "WindowsLoopbackRequired", "RuntimeChildEnvironmentInvalid", "RuntimeSaveOutsideRoots",
         "RuntimeStorageUnavailable", "ObservationOnlyCapabilityUnavailable", "RuntimeArgumentsInvalid", "ScriptedExplorePublicUiRequired",

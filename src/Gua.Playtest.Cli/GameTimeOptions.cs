@@ -31,11 +31,10 @@ internal static class GameTimeOptions
     {
         var config = Resolve(environment, key => options.GetValueOrDefault(key)?.Single());
         if (config.Mode == GameTimeSettings.Real) return config;
-        // Player observation remains independently profile-bound. A second,
-        // explicitly configured local Debug listener must belong to that same game.
-        if (options.ContainsKey("--network-profile") || environment.Profile is not ("Player" or "Debug") ||
-            environment.Profile == "Player" && (config.ControlPort is null || config.ControlPort == new Uri(environment.Connection.Endpoint).Port))
+        if (options.ContainsKey("--network-profile") || environment.Profile is not ("Player" or "Debug"))
             throw new InvalidDataException("TimeControlHostRequired");
+        if (environment.Profile == "Player" && config.ControlPort == new Uri(environment.Connection.Endpoint).Port)
+            throw new InvalidDataException("TimeControlPortConflict");
         return config;
     }
 
@@ -46,11 +45,15 @@ internal static class GameTimeOptions
         void Verify()
         {
             target.Verify(launcher.Process);
-            if (endpoint != target.Endpoint)
+            if (target.Pair is null && endpoint != target.Endpoint)
                 WindowsBridgeOwner.Require(endpoint, launcher.Process ?? throw new InvalidOperationException("OwnedProcessIdentityRequired"));
         }
         var timeout = TimeSpan.FromMilliseconds(limits.WaitTimeoutMilliseconds);
         var maxBytes = checked((int)limits.MaxObservationBytes);
+        if (target.Pair is { } pair)
+            return GuaGameTime.ForLocalPlayer(config, pair.Control, timeout, maxBytes, Verify, port =>
+                pair.VerifyPeer(launcher.Process ?? throw new InvalidOperationException("OwnedProcessIdentityRequired"), port),
+                pair.Buttons, pair.Keyboard);
         return gameInput ? GuaGameTime.ForGameInput(config, endpoint, timeout, maxBytes, Verify)
             : new GuaGameTime(config, endpoint, timeout, maxBytes, Verify);
     }

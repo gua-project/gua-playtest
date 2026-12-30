@@ -19,6 +19,7 @@ internal sealed class RuntimeRunTarget : IDisposable
     private readonly string? secret;
     internal Uri Endpoint { get; }
     internal LaunchCommand? Launch { get; }
+    internal LocalPlayerTime? Pair { get; private init; }
     internal RuntimeNetworkProfile? Profile { get; }
     internal GuaNetworkBridgeEndpoint? Network { get; }
     internal HostMode Mode => Profile is null ? HostMode.Launch : HostMode.Attach;
@@ -58,7 +59,7 @@ internal sealed class RuntimeRunTarget : IDisposable
     }
 
     internal static async Task<RuntimeRunTarget> OpenAsync(Dictionary<string, List<string>> options,
-        List<string> roots, EnvironmentDocument environment, bool playerChild, CancellationToken token, PipelineIosTarget? deployment = null,
+        List<string> roots, EnvironmentDocument environment, GameTimeSettings time, CancellationToken token, PipelineIosTarget? deployment = null,
         (IosDeviceSettings Settings, string Key)? named = null)
     {
         string One(string name) => options.TryGetValue(name, out var values) && values.Count == 1
@@ -66,6 +67,7 @@ internal sealed class RuntimeRunTarget : IDisposable
         var endpoint = new Uri(environment.Connection.Endpoint);
         if (named.HasValue || options.ContainsKey("--network-profile"))
         {
+            if (time.Mode != GameTimeSettings.Real) throw new InvalidDataException("TimeControlHostRequired");
             if (new[] { "--executable", "--executable-sha256", "--working-directory", "--child-env", "--argument" }.Any(options.ContainsKey))
                 throw new InvalidDataException("RuntimeArgumentsInvalid");
             var profile = named?.Settings.Profile ?? await RuntimeNetworkCommand.LoadProfileAsync(
@@ -97,8 +99,12 @@ internal sealed class RuntimeRunTarget : IDisposable
             var name = Path.GetFileName(executable);
             try { await new Gua.Execution.Product(name, name, hash).VerifyAsync(Path.GetDirectoryName(executable)!, token); }
             catch (InvalidDataException e) { throw new InvalidDataException("RuntimeBuildHashMismatch", e); }
-            var child = WindowsChildEnvironment(options, roots, endpoint, playerChild);
-            return new(endpoint, image, new(executable, working, options.GetValueOrDefault("--argument") ?? [], child), hash);
+            var player = environment.Profile == "Player";
+            var child = WindowsChildEnvironment(options, roots, endpoint, player);
+            return new(endpoint, image, new(executable, working, options.GetValueOrDefault("--argument") ?? [], child), hash)
+            {
+                Pair = player && time.Mode != GameTimeSettings.Real ? new(endpoint, time.ControlPort) : null
+            };
         }
         catch { image.Dispose(); throw; }
     }
@@ -126,7 +132,13 @@ internal sealed class RuntimeRunTarget : IDisposable
         return child;
     }
 
-    internal PersistenceRedactor CreateRedactor() => CreateRedactor(secret);
+    internal PersistenceRedactor CreateRunRedactor(IEnumerable<string> additional)
+    {
+        var secrets = additional.ToList();
+        if (secret is not null) secrets.Add(secret);
+        if (Pair is not null) secrets.Add(Pair.Launch.RedactionValue);
+        return new(secrets, ["password", "token", "authorization", "secretValue"]);
+    }
     internal static PersistenceRedactor CreateRedactor(string? secret) =>
         new(secret is null ? [] : [secret], ["password", "token", "authorization", "secretValue"]);
 
@@ -161,7 +173,10 @@ internal sealed class RuntimeRunTarget : IDisposable
     internal void Verify(IOwnedProcessIdentity? process)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
-        if (Profile is null) WindowsBridgeOwner.Require(Endpoint, process ?? throw new InvalidOperationException("OwnedProcessIdentityRequired"));
+        if (Profile is not null) return;
+        if (process is null) throw new InvalidOperationException("OwnedProcessIdentityRequired");
+        if (Pair is not null) Pair.Verify(process);
+        else WindowsBridgeOwner.Require(Endpoint, process);
     }
     public void Dispose()
     {

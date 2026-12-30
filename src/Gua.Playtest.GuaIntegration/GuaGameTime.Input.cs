@@ -10,6 +10,8 @@ public sealed partial class GuaGameTime
 {
     private IGameTimeChannel InputChannel => channel is GameInputTimeOwner input ? input.Wire : throw Refuse("input");
     private bool semantic, keyboard;
+    // The paired Debug channel keeps the Player action map and dispatch policy.
+    private GuaObservationProfile InputProfile => InputChannel.Authenticated ? GuaObservationProfile.Player : GuaObservationProfile.Debug;
     public void RequireInput(bool buttons, bool keys)
     {
         if (!Active || !Controlled || (buttons || keys) && channel is not GameInputTimeOwner ||
@@ -17,14 +19,14 @@ public sealed partial class GuaGameTime
     }
 
     private GuaDispatchGuard InputGuard(ulong revision)
-        => new(acquisition!.SessionEpoch, GuaObservationProfile.Debug, revision, verifiedSource!);
+        => new(acquisition!.SessionEpoch, InputProfile, revision, verifiedSource!);
 
     private JsonObject Guard(string type, ulong revision)
     {
         var request = Command(type);
         request["expectedSessionEpoch"] = acquisition!.SessionEpoch;
         request["expectedRevision"] = revision;
-        request["expectedProfile"] = (int)GuaObservationProfile.Debug;
+        request["expectedProfile"] = (int)InputProfile;
         return request;
     }
 

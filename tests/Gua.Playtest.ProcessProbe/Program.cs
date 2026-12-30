@@ -244,6 +244,36 @@ if (args is [var clickMode, var clickPid] && clickMode is "ui-click-host" or "ui
     }
 }
 
+if (args is [var pairMode, var markerPath] && pairMode is "pair-no-listeners" or "pair-delayed" or "pair-control-only" or "pair-exit")
+{
+    var control = Environment.GetEnvironmentVariable("GUA_PLAYTEST_CONTROL_PORT");
+    var key = Environment.GetEnvironmentVariable("GUA_PLAYTEST_CONTROL_KEY");
+    if (Environment.GetEnvironmentVariable("GUA_OBSERVATION_PROFILE") != "player" ||
+        !int.TryParse(control, out var controlPort) || key is not { Length: 64 } || !key.All(char.IsAsciiHexDigitLower)) return 7;
+    File.WriteAllText(markerPath, Environment.ProcessId.ToString());
+    if (pairMode == "pair-exit")
+    {
+        // Allow the parent to probe absent listeners before registration fails.
+        await Task.Delay(450);
+        return 2;
+    }
+    using var playerHost = new GuaRuntime();
+    using var secondHost = new GuaRuntime();
+    if (pairMode == "pair-delayed")
+    {
+        playerHost.BeginFrame("legacy");
+        playerHost.RegisterNode(new("ready", "button", "Ready", new(0, 0, 10, 10), Checked: false));
+        playerHost.EndFrame();
+        if (!playerHost.StartInspectorBridge(int.Parse(Environment.GetEnvironmentVariable("GUA_BRIDGE_PORT")!))) return 3;
+        await Task.Delay(350);
+    }
+    // This older addon deliberately has no paired capability. Even when the
+    // second listener starts, the Runner must never send the key or enter play.
+    if (pairMode != "pair-no-listeners" && !secondHost.StartInspectorBridge(controlPort)) return 4;
+    await Task.Delay(Timeout.Infinite);
+    return 0;
+}
+
 if (args is [var hostMode, var pidFile] && hostMode is "observation-host" or "observation-host-delayed" or "observation-host-capacity" or "observation-host-ambiguous"
     or "observation-host-property-hold" or "observation-host-property-mismatch" or "observation-host-property-mixed" or "observation-host-partial")
 {

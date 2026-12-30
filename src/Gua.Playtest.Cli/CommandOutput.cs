@@ -67,10 +67,22 @@ internal static class CommandOutput
         return exit;
     }
     internal static async Task<int> WriteAsync(TextWriter output, TextWriter diagnostics, bool json,
-        string status, string code, int exit, object? details = null, PersistenceRedactor? redactor = null)
+        string status, string code, int exit, object? details = null, PersistenceRedactor? redactor = null,
+        LocalPlaytestDiagnostic? localPlaytest = null)
     {
+        if (code == "TimeControlPortConflict")
+        {
+            localPlaytest = new("port-conflict");
+            details = new { localPlaytest };
+        }
         if (exit != 0 && (redactor is null || redactor.Redact(code + diagnostics.NewLine) == code + diagnostics.NewLine))
             await diagnostics.WriteLineAsync(code);
+        if (exit != 0 && localPlaytest is not null)
+        {
+            var hint = $"{localPlaytest.Code}  {localPlaytest.Hint}";
+            if (redactor is null || redactor.Redact(hint + diagnostics.NewLine) == hint + diagnostics.NewLine)
+                await diagnostics.WriteLineAsync(hint);
+        }
         var text = json ? Serialize(status, code, details) : $"{status}: {code}";
         if (redactor is { HasSecrets: true })
         {

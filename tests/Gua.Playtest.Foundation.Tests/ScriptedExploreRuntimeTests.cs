@@ -64,7 +64,10 @@ public sealed class ScriptedExploreRuntimeTests
         environment["limits"]!["maxDurationMilliseconds"] = 3000;
         environment["limits"]!["prepareTimeoutMilliseconds"] = 5000;
         environment["limits"]!["cleanupTimeoutMilliseconds"] = 3000;
-        environment["limits"]!["waitTimeoutMilliseconds"] = 1000;
+        // Zero-click goals still open a new Player socket for Identity after
+        // the readiness probe. Give the SDK the same bound as preparation.
+        // ScopedPlayerIdentityTimeoutDoesNotReportReady stalls that exact read.
+        environment["limits"]!["waitTimeoutMilliseconds"] = 5000;
         environment["limits"]!["maxDecisions"] = 4;
         var nativeProgress = expectedClicks == 1 || mode == "objective-no-click";
         if (nativeProgress)
@@ -74,7 +77,6 @@ public sealed class ScriptedExploreRuntimeTests
             // covered with a controlled clock in ExploreTests.
             scenario["constraints"]!["maxDurationMilliseconds"] = 15000;
             environment["limits"]!["maxDurationMilliseconds"] = 15000;
-            environment["limits"]!["waitTimeoutMilliseconds"] = 5000;
             environment["limits"]!["maxSegmentMilliseconds"] = 5000;
             if (mode == "ui-click-host-no-goal")
             {
@@ -196,7 +198,14 @@ public sealed class ScriptedExploreRuntimeTests
             Assert.Equal(5, details.GetProperty("plannerRequests").GetInt32());
             Assert.Equal(0, details.GetProperty("recordedActions").GetInt32());
         }
-        if (mode == "failure-at-start") Assert.Equal("FailureCondition", result.RootElement.GetProperty("code").GetString());
+        if (mode == "failure-at-start")
+        {
+            Assert.Equal("FailureCondition", result.RootElement.GetProperty("code").GetString());
+            Assert.Equal("Ready", details.GetProperty("preparation").GetProperty("stage").GetString());
+            Assert.Equal("Condition", details.GetProperty("origin").GetString());
+            Assert.Equal(0, details.GetProperty("plannerRequests").GetInt32());
+            Assert.Equal(0, details.GetProperty("decisions").GetInt32());
+        }
         if (mode is "ui-click-host-no-result" or "cancel-consumed")
             Assert.True(result.RootElement.GetProperty("code").GetString() == "ActionUnconfirmed", Summary());
         Assert.Equal(expectedClicks, int.Parse(await File.ReadAllTextAsync(pid + ".clicks")));

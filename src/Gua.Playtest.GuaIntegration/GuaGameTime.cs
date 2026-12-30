@@ -29,6 +29,13 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
     public GuaGameTime(GameTimeSettings settings, Uri endpoint, TimeSpan requestTimeout, int maxBytes, Action verify)
         : this(settings, new SdkTimeOwner(endpoint, requestTimeout, maxBytes, verify), requestTimeout) { }
 
+    // The local pair authenticates the exact socket that owns the lease. The
+    // SDK bootstrap would open a separate socket without the OS peer check.
+    public static GuaGameTime ForLocalPlayer(GameTimeSettings settings, Func<(Uri Endpoint, string? Key)> resolve,
+        TimeSpan requestTimeout, int maxBytes, Action verify, Action<int> verifyPeer, bool buttons, bool keyboard) =>
+        new(settings, new GameInputTimeOwner(new GameTimeChannel(resolve, requestTimeout, maxBytes, verify, verifyPeer),
+            buttons, keyboard), requestTimeout);
+
     /// <summary>Choose at preparation time for runs with semantic or raw game input. Never switch an active lease.</summary>
     public static GuaGameTime ForGameInput(GameTimeSettings settings, Uri endpoint, TimeSpan requestTimeout,
         int maxBytes, Action verify)
@@ -86,9 +93,63 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
             semantic = version.Capabilities.Contains("semantic_game_input_v1");
             keyboard = version.Capabilities.Contains("raw_keyboard_input_v1");
         }
-        if (snapshot.GetProperty("profile").GetString() != "debug" || string.IsNullOrEmpty(sourceId) ||
-            snapshot.GetProperty("sourceId").GetString() != sourceId || snapshot.GetProperty("sessionEpoch").GetUInt64() != epoch)
-            throw Refuse("owner");
+        if (snapshot.GetProperty("profile").GetString() != "debug") throw Refuse("owner");
+        if (string.IsNullOrWhiteSpace(sourceId) || snapshot.GetProperty("sourceId").GetString() != sourceId)
+            throw Refuse("source");
+        if (epoch is 0 or > 9007199254740991 || snapshot.GetProperty("sessionEpoch").GetUInt64() != epoch)
+            throw Refuse("epoch");
+    }
+
+    // An in-flight fixed tick can explicitly refuse a setup operation. Keep
+    // one request deadline, one socket and the original session. Never repeat
+    // an uncertain write, step, input, or release.
+    private async ValueTask<GuaGameTimeStatus> SetUpClockAsync(GuaGameTimeCommand command, GuaGameTimeStatus basis,
+        CancellationToken token)
+    {
+        var paired = channel is GameInputTimeOwner { Wire.Authenticated: true };
+        using var deadline = paired ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+        deadline?.CancelAfter(timeout);
+        var ct = deadline?.Token ?? token;
+        var acquire = command == GuaGameTimeCommand.Acquire;
+        try
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    if (!acquire)
+                        return Owned(await StateAsync(ct, command,
+                            scale: command == GuaGameTimeCommand.Slow ? Settings.Scale!.Value : 0).ConfigureAwait(false));
+                    attempted = true;
+                    inputRelease = restoration = "unconfirmed";
+                    lease.Restart();
+                    return await channel.TimeAsync(command, basis.SessionEpoch, basis.Options.MaxLeaseMilliseconds,
+                        0, ct).ConfigureAwait(false);
+                }
+                catch (GameTimeBusyException) when (paired)
+                {
+                    if (acquire)
+                    {
+                        attempted = false;
+                        inputRelease = restoration = "not-required";
+                    }
+                    if (attempt >= 31) throw Refuse("timeout");
+                    await Task.Delay(5, ct).ConfigureAwait(false);
+                    var current = await StateAsync(ct).ConfigureAwait(false);
+                    if (current.SessionEpoch != basis.SessionEpoch) throw Refuse("epoch");
+                    if (current.ControlId != basis.ControlId || current.Owned != basis.Owned ||
+                        current.Controlled != basis.Controlled || current.Options != basis.Options ||
+                        current.Tick < basis.Tick || current.Paused != basis.Paused || current.Scale != basis.Scale ||
+                        current.StepId != basis.StepId || current.StepState != basis.StepState) throw Refuse("owner");
+                    RequireCapability(current, runBudget);
+                    if (!acquire) RequireRunningLease();
+                    basis = current;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline?.IsCancellationRequested == true)
+        { throw Refuse("timeout"); }
     }
 
     // The observation source and OS-verified listener are fixed before any mutation.
@@ -103,16 +164,13 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
             await CheckSourceAsync(channel, sourceId, epoch, ct).ConfigureAwait(false);
             verifiedSource = sourceId;
             var prior = await StateAsync(ct).ConfigureAwait(false);
-            if (prior.SessionEpoch != epoch || prior.Faulted) throw Refuse("owner");
+            if (prior.SessionEpoch != epoch) throw Refuse("epoch");
+            if (prior.Faulted) throw Refuse("owner");
             if (!Controlled) { start = current = prior; return; }
             if (prior.Controlled) throw Refuse("owner");
             RequireCapability(prior, runAndCleanup);
             runBudget = runAndCleanup;
-            attempted = true;
-            inputRelease = restoration = "unconfirmed";
-            lease.Start();
-            var acquired = await channel.TimeAsync(GuaGameTimeCommand.Acquire, epoch, prior.Options.MaxLeaseMilliseconds,
-                0, ct).ConfigureAwait(false);
+            var acquired = await SetUpClockAsync(GuaGameTimeCommand.Acquire, prior, ct).ConfigureAwait(false);
             if (!acquired.Owned || !acquired.Controlled || acquired.SessionEpoch != epoch || acquired.Options != prior.Options ||
                 acquired.StepState != GuaStepState.Idle || acquired.ControlId == 0 || acquired.Faulted) throw Refuse("owner");
             acquisition = acquired;
@@ -120,16 +178,16 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
             var applied = acquired;
             if (Stepping)
             {
-                if (!applied.Paused) applied = Owned(await StateAsync(ct, GuaGameTimeCommand.Pause).ConfigureAwait(false));
+                if (!applied.Paused) applied = await SetUpClockAsync(GuaGameTimeCommand.Pause, applied, ct).ConfigureAwait(false);
             }
             else
             {
                 if (applied.Paused)
                 {
-                    applied = Owned(await StateAsync(ct, GuaGameTimeCommand.Resume).ConfigureAwait(false));
+                    applied = await SetUpClockAsync(GuaGameTimeCommand.Resume, applied, ct).ConfigureAwait(false);
                     if (applied.Paused) throw Refuse("scale");
                 }
-                applied = Owned(await StateAsync(ct, GuaGameTimeCommand.Slow, scale: Settings.Scale!.Value).ConfigureAwait(false));
+                applied = await SetUpClockAsync(GuaGameTimeCommand.Slow, applied, ct).ConfigureAwait(false);
             }
             RequireMode(applied);
             if (applied.Tick < acquired.Tick || applied.StepState != GuaStepState.Idle) throw Refuse("clock");
@@ -137,6 +195,9 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
             start = current = applied;
         }
         catch (Exception) when (!Controlled && !ct.IsCancellationRequested) { diagnostic = "unsupported"; }
+        catch (InvalidDataException error) when (error.Message == "TimeAuthenticationFailed") { throw Refuse("authentication"); }
+        catch (InvalidDataException error) when (error.Message == "TimeInputUnavailable") { throw Refuse("input"); }
+        catch (TimeoutException) { throw Refuse("timeout"); }
         catch (Exception) { Refuse("transport"); throw; }
         finally { gate.Release(); }
     }

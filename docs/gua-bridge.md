@@ -10,8 +10,12 @@ bridge は Gua の観測・入力を Playtest の判断へ接続する具体的�
 
 Core remains native-free. `Gua.Playtest.GuaIntegration` alone owns Gua.Testing/
 Gua.Runtime 1.5.5 dependencies. The [game time](game-time.en.md) bridge
-uses the SDK's `GuaRemoteGuardedSession.GameTimeAsync` for observation,
-UI and Replay. Runs that control time and accept game input need the full
+uses the SDK's `GuaRemoteGuardedSession.GameTimeAsync` for Debug observation,
+UI and Replay. Controlled Player runs use a separate WebSocket even without
+game input. The Runner checks the peer PID before sending the launch key
+to a `local_playtest_v1` host. A legacy host requires an explicit control
+port and receives no key. Failed authentication stops the run.
+Runs that control time and accept game input need the full
 response envelope to distinguish rejection from an uncertain send. They
 use one protocol connection for input and time, including release-all
 and the final held-state query for holds. They validate time responses
@@ -181,7 +185,7 @@ gua-playtest input-run --scenario <scenario.json> --environment <environment.jso
 | --- | --- | --- |
 | `--press-action attack` | `actionIds` に `attack`、`rawInput` は false | 公開操作一覧で有効な button。追加確認が必要な操作は送信不可 |
 | `--press-key KeyJ` | `actionIds` に `press_physical_key`、`rawInput` は true | ゲームが対応する物理キーコード。OS のキーボード操作は行わない |
-| `--hold-action right` | `actionIds` に `right`、`rawInput` は false | [Step-based](game-time.md) の Debug 実行限定。保持可能なボタンを1区間だけ指定し、保持と解除の2操作を予約 |
+| `--hold-action right` | `actionIds` に `right`、`rawInput` は false | [Step-based](game-time.md) の Debug または認証済みの [Player 構成](game-time.md#godot-player)。保持可能なボタンを1区間だけ指定し、保持と解除の2操作を予約 |
 
 押下は同じ種類を1〜64個指定できます。`Scenario.constraints.allowedActionIds` があれば同じ ID の許可も必要です。実際の送信回数は Scenario と Environment の小さい方の操作上限に従います。開始時に Goal が決まれば送信しません。各操作で現在の対象と接続先を確認し、ゲームの応答と新しい観測に基づいて続行を判断します。最後の入力が成功しても、HP などの成功条件が成立しなければ合格にはなりません。
 

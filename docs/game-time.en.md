@@ -16,10 +16,58 @@ Real-time preserves existing host behavior, including a pause set by the game. I
 --time-mode step-based --step-ticks 10 --time-scope gameLogic --hold-action right --json
 ```
 
+## Godot Player
+
+Use Windows x64, PowerShell 7, .NET 10 and Godot 4.7. The [launcher](../fixtures/local-playtest/Run.ps1) stages the same [Scenario](../fixtures/local-playtest/scenario.json) and [Environment](../fixtures/local-playtest/environment.json) in a fresh directory each time. It computes the executable SHA-256 and selects free ports. No MCP or external AI service is involved.
+
+Build the development or QA addon from a [Gua checkout](https://github.com/gua-project/gua) with both `GuaAutoAdapter.start_local_playtest` and native `gua_runtime_start_local_playtest_v1`. Earlier single-listener builds lack this support. The development example below assumes a sibling checkout in `..\gua`, MSVC and CMake. Point `Godot` to the actual executable. The `_console.exe` wrapper starts another PID.
+
+```powershell
+Push-Location ..\gua
+cmake --preset windows-msvc-debug
+cmake --build --preset windows-msvc-debug --target gua-godot
+Pop-Location
+dotnet restore Gua.Playtest.slnx --locked-mode
+dotnet build Gua.Playtest.slnx -c Release --no-restore
+$game = @{ Godot = 'C:\Godot\Godot_v4.7-stable_win64.exe'; Addon = '..\gua\examples\godot-gdscript\addons\gua' }
+./fixtures/local-playtest/Run.ps1 @game -Mode real-time
+./fixtures/local-playtest/Run.ps1 @game -Mode step-based
+./fixtures/local-playtest/Run.ps1 @game -Mode slow-motion
+```
+
+Expect `GoalSatisfied` when the Player label `position_label` reads `Position 10` in each run. Check `details.timeControl` for 10 ticks and 200,000 µs in Step-based or scale 0.5 in Slow-motion. Use `-Mode step-based -Driver Hold` to hold right, or `-Driver Scripted` for a local Planner restricted to `right`. Expect `confirmed` for both `inputRelease` and `restoration` on controlled runs and `not-required` in Real-time.
+
+Run `./fixtures/local-playtest/Test.ps1 @game` for [five checked runs](../fixtures/local-playtest/Test.ps1). These cover all three modes, a hold with an explicit control port and the scripted Planner. The script checks Player guards, correlated input completion, progress and recovery.
+
+For QA use scripts from [the same Gua revision with the launch contract](https://github.com/gua-project/gua/blob/ee6d19ce31e7c7eba1d41e2b5054f05d6f49a4f7/protocol/specs/game-time-v1.md#local_playtest_v1) via `-Addon` and specify the separately staged Release DLL via `-QaDll`. The sample checks the compiled build flavor before opening either listener and exits on a mismatch.
+
+```powershell
+Push-Location ..\gua
+cmake --preset windows-qa
+cmake --build --preset windows-qa --target gua-godot
+Pop-Location
+$qa = '..\gua\build\windows-qa\stage\addons\gua\bin\gua_godot.windows.release.x86_64.dll'
+./fixtures/local-playtest/Run.ps1 @game -QaDll $qa -Mode step-based
+./fixtures/local-playtest/Test.ps1 @game -QaDll $qa
+```
+
+### Integrating another game
+
+The [game](../fixtures/local-playtest/game/main.gd) registers only `gameLogic` in Godot 4.7 GDScript. The automatic launch contract covers native Runtime and Godot GDScript. It does not cover Unity, Stride, Web, LAN attach or iOS. Shipping and Player-only builds cannot enable Debug.
+
+1. Read `GUA_OBSERVATION_PROFILE=player` and `GUA_BRIDGE_PORT` in the child. In Real-time start the ordinary Player listener alone.
+2. For controlled runs read and remove `GUA_PLAYTEST_CONTROL_PORT` and the per-launch `GUA_PLAYTEST_CONTROL_KEY` from the child environment. Pass both ports, key, fixed tick callback, period, scopes and controls to one adapter's `start_local_playtest`. Abort on partial configuration or failed registration. Keep the key out of arguments, files, logs and UI. Avoid double simulation and keep calling `update` while paused.
+3. Bind both sockets to `127.0.0.1`. After seeing `local_playtest_v1` on Player, the Runner verifies the control peer PID and authenticates that socket. The controller advertises `local_playtest_v1` and `game_time_v1`. UI and observations stay on Player. Game input shares the time owner and uses Player authorization. Only approved public reads and operations reach the Planner.
+
+If a tick is in progress, the authenticated host may explicitly refuse acquisition, pause, resume or scale with `busy`. During preparation the Runner checks the session and owner again on the same socket before retrying. Each setup command stays within its original deadline and 32 attempts. The Runner never repeats an input, a step or a request with an uncertain outcome.
+
+On failure check stderr and `details.localPlaytest`. Free conflicting ports or omit the explicit control port. For `different-process`, `source` or `epoch`, verify the launched game and session. For `player-missing`, `control-missing` or `host-required`, check both listeners and host registration. For `game-exited`, check the game log, the DLL build flavor and the working directory. For `startup-timeout`, check startup logs and the preparation deadline. An authentication failure requires the fresh key from this launch. Never retry without authentication.
+
 ## Requirements and behavior
 
-- Use a Windows local launch with a development or QA Debug bridge implementing [Gua game_time_v1](https://github.com/gua-project/gua/blob/f2800d9/protocol/specs/game-time-v1.md). A Player observation channel needs an explicit second Debug listener via `controlPort` or `--time-control-port 8766` on the same process, source and session epoch. A stock Player-only listener cannot do this. The Planner only sees the approved Player projection. LAN attach and device deployments cannot acquire a time lease.
-- Observation, UI actions and Replay use [Gua.Testing 1.5.5](https://www.nuget.org/packages/Gua.Testing/1.5.5) and `GuaRemoteGuardedSession.GameTimeAsync` for time control. Real-time only samples the clock on supported hosts. For controlled UI actions Playtest checks the full receipt and completion envelopes on the original observation endpoint and profile. After a step, UI conditions and subsequent actions require a tree at or beyond the published frame, even when a search finds no nodes.
+- Use a Windows local launch with a development or QA Debug bridge implementing [Gua game_time_v1](https://github.com/gua-project/gua/blob/f2800d9/protocol/specs/game-time-v1.md). Omit the control port on a paired Player host. To pin the port or use a legacy separate listener, specify `timeControl.controlPort` or `--time-control-port 8766`. Both paths require the same launched PID, `sourceId` and `sessionEpoch`. Player `--hold-action` requires an authenticated pair. A standalone Player listener has no time authority.
+- Debug observation, UI actions and Replay use [Gua.Testing 1.5.5](https://www.nuget.org/packages/Gua.Testing/1.5.5) and `GuaRemoteGuardedSession.GameTimeAsync` for time control. Controlled Player runs use a dedicated WebSocket even without game input. After checking the peer PID, the Runner authenticates a `local_playtest_v1` host with the launch key for both automatic and explicit ports. A legacy host requires an explicit port and receives no key. Authentication failure stops the run without falling back to the legacy path.
+- Real-time only samples the clock on supported hosts. For controlled UI actions Playtest checks the full receipt and completion envelopes on the original observation endpoint and profile. After a step, UI conditions and subsequent actions require a tree at or beyond the published frame, even when a search finds no nodes.
 - Controlled game input (`input-run` and scripts with approved buttons or keys) uses one protocol connection for time and input from the start. In 1.5.5, `SendGameInput` hides the envelope needed to detect a reply containing both a receipt and an error. Playtest treats such a response as uncertain and neither resends the input nor advances. [Timed Segment cleanup](https://github.com/gua-project/gua/blob/gua-v1.5.5/protocol/specs/timed-segment-v1.md) also requires the same owner to release all inputs, confirm completion and check that no inputs remain held.
 - Static validation checks the [schema](schemas/environment.schema.json). After setup and before Running, require all requested scopes (a non-empty subset of `gameLogic`, `timers`, `physics`), the required pause, resume, step or scale capabilities, and enough lease for the whole Run and cleanup. For a 30 s lease try a 10 s Run and 5 s cleanup budget. Use 1–10,000 integral ticks up to the host limit or a supported scale strictly between 0 and 1. Unsupported settings fail before play without fallback. Scope covers registered work only. Rendering and whole-engine determinism are outside this guarantee.
 - A finite hold uses Gua Timed Segment with a guarded semantic button Set(true) at zero and a matching Release at the end. Both actions must fit the remaining budget. The target must remain approved, active, holdable and free of confirmation requirements. Only the successful Set receipt triggers a single advance. Verify session, lease, step ID, exact ticks and time, pause, a published UI frame, and neutral inputs before the next decision. The simulation duration must be an integral number of milliseconds. A matching scripted timed proposal costs one Decision and two Actions. Reserve real time for execution plus cleanup before admission and check the remaining allowance at the first dispatch. Raw holds, branching, unsupported application timing guarantees and misaligned offsets are rejected.

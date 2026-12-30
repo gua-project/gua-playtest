@@ -28,7 +28,7 @@ internal sealed record GameInputSequence(GameInputVerb Verb, string[] Targets)
             targets.Any(t => !ValidTarget(t, raw)))
             throw new InvalidDataException("RuntimeArgumentsInvalid");
         var policy = EffectiveExecution.Resolve(scenario, environment);
-        if (hold && (environment.Profile != "Debug" || policy.Limits.MaxActions < 2 ||
+        if (hold && (policy.Limits.MaxActions < 2 ||
                 GameTimeOptions.ResolveRuntime(environment, options).Mode != GameTimeSettings.Step) ||
             environment.Profile is not ("Player" or "Debug") || environment.Navigation is not null ||
             environment.Connection.Credential is not null || environment.Permissions.RawInput != raw ||

@@ -1,0 +1,21 @@
+{
+  "kind": "scenario",
+  "schemaVersion": 1,
+  "scenarioId": "course.ten",
+  "definitionVersion": "v1",
+  "name": "Ten steps",
+  "goal": {
+    "objective": "Reach position 10",
+    "success": {
+      "kind": "assertion",
+      "read": {
+        "region": "standard", "valueType": { "type": "string" }, "field": "text",
+        "target": { "selector": { "id": { "value": "position_label" } }, "source": "ui" }
+      },
+      "quantifier": "one",
+      "operator": "equals",
+      "expected": { "value": "Position 10", "type": "string" }
+    }
+  },
+  "constraints": { "maxDurationMilliseconds": 15000, "maxActions": 4, "allowedActionIds": ["dash", "right"] }
+}

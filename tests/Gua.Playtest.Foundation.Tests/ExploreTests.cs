@@ -1312,7 +1312,21 @@ public sealed class ExploreTests
         Assert.Equal(["gameLogic", "timers"], settings.RequiredScope);
         Assert.Equal(GameInputVerb.Hold, GameInputSequence.Resolve(scenario, env, opts).Verb);
         Assert.Throws<InvalidDataException>(() => GameTimeOptions.ResolveRuntime(env with { TimeControl = settings }, opts));
-        Assert.Throws<InvalidDataException>(() => GameTimeOptions.ResolveRuntime(env with { Profile = "Player" }, opts));
+        var player = env with { Profile = "Player" };
+        var automatic = GameTimeOptions.ResolveRuntime(player, opts);
+        Assert.Equal(GameTimeSettings.Step, automatic.Mode);
+        Assert.Null(automatic.ControlPort); // Allocation belongs to the local launch, never the Scenario.
+        Assert.Equal(GameInputVerb.Hold, GameInputSequence.Resolve(scenario, player, opts).Verb);
+        opts["--time-control-port"] = ["7001"];
+        Assert.Equal(7001, GameTimeOptions.ResolveRuntime(player, opts).ControlPort);
+        opts["--time-control-port"] = ["7000"];
+        Assert.Equal("TimeControlPortConflict", Assert.Throws<InvalidDataException>(
+            () => GameTimeOptions.ResolveRuntime(player, opts)).Message);
+        opts.Remove("--time-control-port");
+        opts["--network-profile"] = ["device.json"];
+        Assert.Equal("TimeControlHostRequired", Assert.Throws<InvalidDataException>(
+            () => GameTimeOptions.ResolveRuntime(player, opts)).Message);
+        opts.Remove("--network-profile");
         Assert.Throws<InvalidDataException>(() => GameInputSequence.Resolve(scenario, env with { Limits = Limits(actions: 1) }, opts));
         opts["--hold-action"] = ["left"];
         Assert.Throws<InvalidDataException>(() => GameInputSequence.Resolve(scenario, env, opts));

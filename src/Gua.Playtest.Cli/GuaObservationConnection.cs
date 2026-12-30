@@ -79,6 +79,7 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
         ? "build_mismatch" : connectionFailure;
     internal HostIdentity? LastIdentity { get; private set; }
     internal GuaGameTime? TimeControl { get; init; }
+    internal LocalPlayerTime? Pair { get; init; }
     private bool offersTime;
     public bool PrepareGameTime => TimeControl is { } time && (time.Controlled || offersTime);
     internal Func<CancellationToken, ValueTask>? CheckInputs { get; init; }
@@ -124,15 +125,32 @@ internal sealed class GuaObservationConnection : IPreparationConnection, IReplay
     public ValueTask<HostIdentity> IdentifyAsync(CancellationToken token) => new(Task.Run(() =>
     {
         using var interrupt = token.Register(() => currentObservations?.Interrupt());
-        return Cancellable(token, Identify);
+        try { return Cancellable(token, Identify); }
+        catch (Exception error) when (LastIdentity is not null && (LocalPlayer || Pair is not null) &&
+            !token.IsCancellationRequested && error is OperationCanceledException or TimeoutException)
+        {
+            // The read-only readiness probe succeeded, but the SDK's own
+            // deadline expired on a subsequent identity check. Keep the
+            // original exception and the Runner's cancellation semantics.
+            connectionFailure = "timed_out";
+            Pair?.RecordIdentityTimeout();
+            throw;
+        }
     }, token));
     private HostIdentity Identify() => Identify(out _);
     private HostIdentity Identify(out BridgeSessionIdentity session)
     {
         ObjectDisposedException.ThrowIf(closed, this); verifyOwner();
         if (LocalPlayer && !scopedSnapshots) renewAt ??= clock.Elapsed + PlayerConnectionLifetime;
-        var identity = session = observations.Identify();
-        offersTime = identity.HasGameTime;
+        try { session = observations.Identify(); }
+        catch (InvalidOperationException error) when (Pair is not null && error.Message is "Bridge profile or schema mismatch." or "ObservationEpochChanged")
+        {
+            Pair.Reject(error.Message == "ObservationEpochChanged" ? "epoch" : "profile");
+            throw;
+        }
+        var identity = session;
+        Pair?.Bind(identity);
+        offersTime = profile == "Debug" && identity.HasGameTime;
         // A fresh socket, a recreated UI node or another frame never gives a
         // running Scenario permission to continue in a different game session.
         boundSession ??= (identity.SourceId, identity.SessionEpoch);

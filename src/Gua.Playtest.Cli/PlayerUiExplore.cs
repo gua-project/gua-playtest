@@ -10,6 +10,7 @@ using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.GuaIntegration;
 using Gua.Playtest.Planners.Live;
 using Gua.Playtest.Runner.Execution;
+using Gua.Playtest.Runner.Artifacts;
 using Gua.Playtest.Runner.Exploration;
 using Gua.Playtest.Runner.Planning;
 using Gua.Playtest.Runner.Preparation;
@@ -39,6 +40,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
     private readonly JsonObject[] reads;
     private readonly Dictionary<string, JsonObject> clicks;
     internal LivePlannerAdapter? Live { get; }
+    internal PersistenceRedactor? PublicSecrets { get; init; }
     internal Action<string, TimeSpan, JsonObject>? PublicObserver { get; init; }
     private GuardedUiClick? click;
     private volatile bool settling;
@@ -161,24 +163,42 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
             identity.Profile != "Player" || judgement().LastIdentity is not { } privateIdentity ||
             privateIdentity.SourceId != identity.SourceId || privateIdentity.Epoch != identity.SessionEpoch.ToString(System.Globalization.CultureInfo.InvariantCulture))
             throw new InvalidOperationException("ExplorePublicIdentityMismatch");
-        var definitions = JsonNode.Parse(definitionsJson)!.AsObject();
-        if (definitions["sessionEpoch"]!.GetValue<ulong>() != identity.SessionEpoch ||
-            definitions["actions"]!.AsArray().Count > maxNodes ||
-            definitions["actions"]!.AsArray().Any(a => a!["agentExposure"]?.GetValue<string>() == "private") ||
-            definitions["actions"]!.AsArray().Select(a => a!["id"]!.GetValue<string>()).Distinct(StringComparer.Ordinal).Count() != definitions["actions"]!.AsArray().Count)
-            throw new InvalidOperationException("ExplorePublicDefinitionsChanged");
-        if (program is not null)
-        {
-            var actions = definitions["actions"]!.AsArray();
-            for (int i = actions.Count - 1; i >= 0; i--)
-                if (!program.Buttons.Contains(actions[i]!["id"]!.GetValue<string>(), StringComparer.Ordinal)) actions.RemoveAt(i);
-        }
+        var definitions = ProjectDefinitions(definitionsJson, identity.SessionEpoch, maxNodes, program?.Buttons ?? []);
         var id = "public-" + Interlocked.Increment(ref sequence).ToString(System.Globalization.CultureInfo.InvariantCulture);
         var observation = ProjectPublic(id, snapshot, reads);
+        if (PublicSecrets is { } secrets) RequirePublic(observation, definitions, secrets);
         verify();
         recordPublic(id, snapshot);
         PublicObserver?.Invoke(id, capturedAt, observation);
         return new(new(id, observation, definitions, reads.Select(x => (JsonObject)x.DeepClone()).ToArray(), program?.Waits ?? []), capturedAt);
+    }
+
+    internal static void RequirePublic(JsonObject observation, JsonObject definitions, PersistenceRedactor secrets)
+    {
+        // Even an accidentally echoed launch key in a Player label, action or
+        // source ID must fail before a Planner capture or trace attachment.
+        if (!CommandOutput.SafeJson(observation.ToJsonString(), secrets) || !CommandOutput.SafeJson(definitions.ToJsonString(), secrets))
+            throw new InvalidOperationException("ExplorePrivateValue");
+    }
+
+    internal static JsonObject ProjectDefinitions(string definitionsJson, ulong epoch, int maxNodes, string[] buttons)
+    {
+        var definitions = JsonNode.Parse(definitionsJson)!.AsObject();
+        var actions = definitions["actions"]!.AsArray();
+        if (definitions["sessionEpoch"]!.GetValue<ulong>() != epoch || actions.Count > maxNodes ||
+            actions.Any(a => a!["agentExposure"]?.GetValue<string>() == "private") ||
+            actions.Select(a => a!["id"]!.GetValue<string>()).Distinct(StringComparer.Ordinal).Count() != actions.Count)
+            throw new InvalidOperationException("ExplorePublicDefinitionsChanged");
+        // A UI-only Planner has no permission to use any semantic game input.
+        for (int i = actions.Count - 1; i >= 0; i--)
+        {
+            var action = actions[i]!;
+            if (!buttons.Contains(action["id"]!.GetValue<string>(), StringComparer.Ordinal) ||
+                action["valueType"]?.GetValue<string>() != "button" || action["active"]?.GetValue<bool>() != true ||
+                action["requiresConfirmation"]?.GetValue<bool>() != false)
+                actions.RemoveAt(i);
+        }
+        return definitions;
     }
 
     internal static JsonObject ProjectPublic(string id, UiSnapshotReads snapshot, JsonObject[] reads)
