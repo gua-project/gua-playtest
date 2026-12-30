@@ -15,9 +15,11 @@ cumulative high-water counters, so all model responses in that turn contribute
 and repeated snapshots do not double count. Counters come from `tokenUsage.total`,
 not `last` (the latest model response), following the
 [0.150.1 protocol implementation](https://github.com/openai/codex/blob/rust-v0.150.1/codex-rs/protocol/src/protocol.rs).
-Absent notifications leave usage unavailable. After any completed turn without
-notifications, subsequent turn usage also remains unavailable: thread cumulative
-counters cannot separate the missing turn's consumption from the next turn.
+When a response omits usage, App Server 0.150.1 can repeat the preceding
+thread total. If a turn ends without an increase, including when no notification
+arrives, its usage stays null. Later cumulative totals cannot separate the
+missing turn's consumption from the next turn, so later usage stays null too.
+A repeated snapshot followed by a measured increase in the same turn is fine.
 Context-full zero-breakdown/synthetic-total resets and snapshots with opposing
 cumulative component changes (including equal/decreasing totals) leave current
 and subsequent usage unavailable. Synthetic totals
@@ -186,7 +188,19 @@ and ephemeral thread checks before returning. Use the adapter as the host's
 without a model request. Only a decision can contact the model. Even on direct
 calls the provider checks a detached snapshot before opening a turn. It requires
 a Player capture, matching session epochs and unique action IDs, and rejects
-private actions. The host still owns projection and redaction. The first turn
+private actions. Runner and the provider check read and action counts against
+`maxObservationNodes`, and the serialized UTF-8 size of each of the observation
+and definition documents against `maxObservationBytes`. The provider checks
+the redacted projection again before writing to stdio. Changing a Run, request
+or observation ID aborts the exchange. The host owns allowed reads, effective
+limits and redaction of game and user secrets.
+
+The provider independently rejects a model argument containing the credential
+and checks decoded JSON keys and values before sending the projection. The
+bridge rechecks the current credential before the HTTP request and checks
+the returned decision against both the request and current credentials. The
+host drops the request key reference on permit revocation. Neither the key nor
+the model's raw response belongs in Trace. The first turn
 includes the setup messages in its message budget. A budget with fewer than
 two remaining messages cannot cover both the turn-start response and completion,
 so preparation fails before any turn is sent. Actual turns may need more messages.
@@ -230,22 +244,50 @@ platform fails at open or first decision. No unrestricted retry is available.
 
 ### Reproduce the isolated probe
 
-On the measured Ubuntu 26.04 x64 layout, set `GUA_CODEX_TEST_BINARY` to the
-absolute path of the separately installed native binary. Run
-`dotnet test tests/Gua.Playtest.Foundation.Tests -c Release --filter FullyQualifiedName~LinuxCodexTests`.
-The probe uses a synthetic HTTP handler and a dummy key. It never needs a paid
-account. An absent path or another OS skips these tests. Supplying a wrong path,
-wrong digest or unusable sandbox on Linux must fail them.
+Use the measured Ubuntu 26.04 x64 layout, the separately installed native
+binary and the .NET SDK from `global.json`. Run these commands at the repository
+root. The last command additionally requires a Godot 4.7 .NET editor for Linux
+x64 and the Godot .NET SDK packages. Replace the example paths.
+
+```bash
+unset CODEX_API_KEY OPENAI_API_KEY PLAYTEST_FIXTURE_DESCRIPTOR PLAYTEST_FIXTURE_NETWORK_KEY
+export GUA_CODEX_TEST_BINARY=/absolute/path/to/codex
+dotnet restore --locked-mode
+dotnet build -c Release --no-restore
+dotnet test tests/Gua.Playtest.Foundation.Tests -c Release --no-build --filter FullyQualifiedName~LinuxCodexTests
+bash scripts/test-codex-godot.sh /absolute/path/to/Godot_v4.7-stable_mono_linux.x86_64
+```
+
+The tests replace the upstream HTTP handler and use a dummy key. No model
+request leaves the host. An absent binary setting or another OS skips the
+opt-in tests. Supplying a wrong path, wrong digest or unusable sandbox on
+Linux fails the probe. The Godot script requires both game tests to pass
+and rejects a skipped or missing result.
 
 [LinuxCodexTests](../tests/Gua.Playtest.Foundation.Tests/LinuxCodexTests.cs) exercises
 stdio, multiple turns, redaction, usage, interruption, typed upstream errors
-and denial of unauthorized model requests. An independent probe under the same
-mounts and namespaces checks host source/save/answer access, environment, TCP
-and Unix sockets against synthetic targets. The measured host is Ubuntu 26.04
-on WSL2 with bubblewrap 0.11.1 and Python 3.14.4. This establishes no Windows
-or macOS child support. OPEN-09/11 remain open for a paid model, real-game
-integration, actual Gua endpoints and each release platform. The default CLI
-does not connect a Planner to a game.
+and denial of unauthorized model requests.
+[LinuxCodexGameTests](../tests/Gua.Playtest.Foundation.Tests/LinuxCodexGameTests.cs)
+starts an actual Player using the .NET fixture by default or the staged Godot
+project via the script. The host reads Player snapshots on the live endpoint
+before and after a separate Python probe using the same bubblewrap profile.
+The probe cannot connect to that endpoint or open the source, game assembly,
+private configuration or game journal for reading or writing. It also checks
+synthetic save and answer files, environment and a host Unix socket.
+
+The isolated Codex process uses the real App Server stdio protocol. Only the
+host supplies a server to the internal Player UI adapter. A disallowed click
+produces `PermissionDenied` feedback. A subsequent approved click produces one
+guarded request, one purchase and 45 remaining coins. Trace correlates the
+decisions and observation with the dispatch. A second Run returns an otherwise
+valid click after cancellation and produces no game request. Both Runs check
+the model input and saved artifacts independently for synthetic secrets.
+
+Measured on Ubuntu 26.04 x64 under WSL2 with bubblewrap 0.11.1, Python 3.14.4,
+Gua 1.5.5 and Godot 4.7 .NET headless. This checks the Linux host integration
+with local model responses. OPEN-09/11 remain open for external inference,
+further engines, native release builds and other platforms. Windows and
+macOS reject this provider. The default CLI does not start Codex.
 
 ## Contract evidence
 

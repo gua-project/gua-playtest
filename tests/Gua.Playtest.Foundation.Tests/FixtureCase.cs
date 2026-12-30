@@ -37,10 +37,12 @@ internal sealed class FixtureCase
         var config = Environment.GetEnvironmentVariable("PLAYTEST_FIXTURE_DESCRIPTOR");
         string engineLog = FilePath("engine.log");
         string? project = null;
+        var linux = OperatingSystem.IsLinux();
         if (string.IsNullOrEmpty(config))
         {
             Variant = "realBridge";
-            Executable = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "../../..", "dotnet.exe"));
+            Executable = Path.GetFullPath(Path.Combine(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(),
+                "../../..", linux ? "dotnet" : "dotnet.exe"));
             Payload = Path.Combine(Repository, "tests/Gua.Playtest.ProcessProbe/bin", new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name,
                 "net10.0/Gua.Playtest.ProcessProbe.dll");
             Arguments = [Payload, "playtest-fixture"];
@@ -52,7 +54,7 @@ internal sealed class FixtureCase
             Executable = descriptor["executable"]!.GetValue<string>();
             project = descriptor["project"]!.GetValue<string>();
             Assert.StartsWith(Path.GetFullPath(Path.Combine(Repository, "artifacts/fixture-engines")) + Path.DirectorySeparatorChar,
-                Path.GetFullPath(project), StringComparison.OrdinalIgnoreCase);
+                Path.GetFullPath(project), linux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
             (Arguments, Payload) = Variant switch
             {
                 "godot" => (new[] { "--headless", "--path", project, "--log-file", engineLog },
@@ -66,11 +68,11 @@ internal sealed class FixtureCase
         string native = Variant switch
         {
             "unity" => Path.GetFullPath(Path.Combine(bin, "../Plugins/x86_64")),
-            "realBridge" => Path.Combine(bin, "runtimes/win-x64/native"),
+            "realBridge" => Path.Combine(bin, linux ? "runtimes/linux-x64/native" : "runtimes/win-x64/native"),
             _ => bin
         };
         components = [Path.Combine(bin, "Gua.Core.dll"), Path.Combine(bin, "Gua.Runtime.dll"),
-            Path.Combine(native, "gua.dll"), Path.Combine(native, "gua_runtime.dll"),
+            Path.Combine(native, linux ? "libgua.so" : "gua.dll"), Path.Combine(native, linux ? "libgua_runtime.so" : "gua_runtime.dll"),
             .. Variant switch
             {
                 "godot" => new[] { Path.Combine(project!, "project.godot"), Path.Combine(project!, "Room.tscn") },

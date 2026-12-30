@@ -1,4 +1,5 @@
 docs/schemas/gua-1.1.1/* -text
+scripts/test-codex-godot.sh text eol=lf
 fixtures/contracts/* -text
 fixtures/authoring/* text eol=lf
 skills/gua-playtest-scenario/** text eol=lf

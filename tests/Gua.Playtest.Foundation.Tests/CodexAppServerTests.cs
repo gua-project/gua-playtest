@@ -46,13 +46,17 @@ public sealed class CodexAppServerTests
     [InlineData("private")]
     [InlineData("epoch")]
     [InlineData("duplicate")]
+    [InlineData("reads")]
+    [InlineData("actions")]
+    [InlineData("observationBytes")]
+    [InlineData("definitionBytes")]
     public void SchemaValidityAloneNeverAuthorizesPublishingAnObservation(string invalid)
     {
         var input = NonPublicInput(invalid);
         Assert.True(PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(input)), "plannerInput").IsValid);
-        Assert.Null(CodexAppServer.PublicSnapshot(input));
+        Assert.Null(PlannerExchange.PlayerSnapshot(input));
         var player = PlannerGateTests.ProjectLabels();
-        var snapshot = Assert.IsType<PlannerInputDocument>(CodexAppServer.PublicSnapshot(player));
+        var snapshot = Assert.IsType<PlannerInputDocument>(PlannerExchange.PlayerSnapshot(player));
         player.Observation["profile"] = "Debug";
         Assert.Equal("Player", snapshot.Observation["profile"]!.GetValue<string>());
     }
@@ -60,17 +64,57 @@ public sealed class CodexAppServerTests
     internal static PlannerInputDocument NonPublicInput(string invalid)
     {
         var input = PlannerGateTests.ProjectLabels() with { DecisionRequestId = "direct-" + invalid };
+        if (invalid == "reads")
+        {
+            var reads = input.Observation["reads"]!.AsArray();
+            var second = reads[0]!.DeepClone();
+            second["read"]!["field"] = "enabled";
+            reads.Add(second);
+            return input with { Limits = input.Limits with { MaxObservationNodes = 1 } };
+        }
+        if (invalid == "observationBytes")
+            return input with { Limits = input.Limits with { MaxObservationBytes = Size(input.Observation) - 1 } };
         var action = JsonNode.Parse("""
             {"id":"jump","description":"Jump","valueType":"button","active":true,
              "holdable":false,"bindings":[],"risk":"safe","requiresConfirmation":false}
             """)!.AsObject();
         var actions = input.ActionDefinitions["actions"]!.AsArray();
         actions.Add(action);
+        if (invalid == "actions")
+        {
+            var second = action.DeepClone();
+            second["id"] = "run";
+            actions.Add(second);
+            return input with { Limits = input.Limits with { MaxObservationNodes = 1 } };
+        }
+        if (invalid == "definitionBytes")
+        {
+            action["description"] = new string('a', 1024);
+            return input with { Limits = input.Limits with { MaxObservationBytes = Size(input.ActionDefinitions) - 1 } };
+        }
         if (invalid == "private") action["agentExposure"] = "private";
         else if (invalid == "duplicate") actions.Add(action.DeepClone());
         else if (invalid == "epoch") input.ActionDefinitions["sessionEpoch"] = 2;
         else input.Observation["profile"] = invalid;
         return input;
+    }
+
+    private static int Size(JsonObject value) => Encoding.UTF8.GetByteCount(value.ToJsonString());
+
+    [Theory]
+    [InlineData("reads")]
+    [InlineData("actions")]
+    [InlineData("observationBytes")]
+    [InlineData("definitionBytes")]
+    public void PublicSnapshotAcceptsTheExactObservationAndDefinitionCeilings(string bound)
+    {
+        var input = NonPublicInput(bound);
+        var limits = input.Limits with
+        {
+            MaxObservationNodes = Math.Max(input.Observation["reads"]!.AsArray().Count, input.ActionDefinitions["actions"]!.AsArray().Count),
+            MaxObservationBytes = Math.Max(Size(input.Observation), Size(input.ActionDefinitions))
+        };
+        Assert.NotNull(PlannerExchange.PlayerSnapshot(input with { Limits = limits }));
     }
 
     [Fact]

@@ -1342,6 +1342,21 @@ public sealed class CodexProtocolTests
         Assert.Equal(CodexReplyStatus.OutputInvalid, reply.Status); Assert.Null(reply.CompletedJson);
         Assert.DoesNotContain("PRIVATE_SECRET", reply.ToString());
     }
+    [Theory]
+    [InlineData("run-1")]
+    [InlineData("request-1")]
+    [InlineData("observation-1")]
+    public async Task RedactionCannotRebindAnExchange(string identity)
+    {
+        var transport = Started();
+        transport.Add(Completed(Decision()));
+        var backend = Backend(transport, value => value == identity ? "different-id" : value);
+        var reply = await backend.DecideAsync(Input(), default);
+        Assert.Equal(CodexReplyStatus.OutputInvalid, reply.Status);
+        Assert.Null(reply.CompletedJson);
+        Assert.DoesNotContain(transport.Writes, line => line.Contains("turn/start", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task RedactionPrecedesSendingGameTextAndDoesNotBecomeInstructions()
     {
@@ -1417,6 +1432,29 @@ public sealed class CodexProtocolTests
         }
     }.ToJsonString();
     [Fact]
+    public async Task RepeatedThreadTotalCannotMeasureThisOrSubsequentTurns()
+    {
+        var transport = Started();
+        transport.Add(Usage("turn-1", 3, 2, 5));
+        transport.Add(Completed(Decision()));
+        var backend = Backend(transport);
+        Assert.Equal(new CodexUsage(3, 2, 5), (await backend.DecideAsync(Input(), default)).Usage);
+
+        transport.Add("""{"id":4,"result":{"turn":{"id":"turn-2","status":"inProgress","items":[]}}}""");
+        transport.Add(Usage("turn-2", 3, 2, 5));
+        transport.Add(Completed(Decision("request-2"), "turn-2"));
+        var missing = await backend.DecideAsync(Input("request-2"), default);
+        Assert.Equal(CodexReplyStatus.Completed, missing.Status);
+        Assert.Null(missing.Usage);
+
+        transport.Add("""{"id":5,"result":{"turn":{"id":"turn-3","status":"inProgress","items":[]}}}""");
+        transport.Add(Usage("turn-3", 7, 5, 12));
+        transport.Add(Completed(Decision("request-3"), "turn-3"));
+        var ambiguous = await backend.DecideAsync(Input("request-3"), default);
+        Assert.Equal(CodexReplyStatus.Completed, ambiguous.Status);
+        Assert.Null(ambiguous.Usage);
+    }
+    [Fact]
     public async Task UsageAccumulatesModelResponsesWithoutCountingPreviousTurnsOrDuplicateSnapshots()
     {
         var transport = Started();
@@ -1430,6 +1468,7 @@ public sealed class CodexProtocolTests
         Assert.Equal(CodexReplyStatus.Completed, first.Status);
         Assert.Equal(new CodexUsage(7, 5, 12), first.Usage);
         transport.Add("{\"id\":4,\"result\":{\"turn\":{\"id\":\"turn-2\",\"status\":\"inProgress\",\"items\":[]}}}");
+        transport.Add(Usage("turn-2", 7, 5, 12));
         transport.Add(Usage("turn-2", 10, 7, 17));
         transport.Add(Usage("turn-2", 15, 11, 26));
         transport.Add(Completed(Decision("request-2"), "turn-2"));
