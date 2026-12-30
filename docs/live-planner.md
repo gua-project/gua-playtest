@@ -60,7 +60,9 @@ $app = (Resolve-Path 'src/Gua.Playtest.Cli/bin/Release/net10.0/Gua.Playtest.Cli.
 ./fixtures/live-choice/Assert-Video.ps1 -Cli $app -OutputDirectory $out
 ```
 
-`Assert-Run` は同じボタンを連続で選んだ場合も、各判断 ID と実行 ID が保存された送信記録と Trace の応答に対応することを検査します。操作時刻は判断開始と所要時間の和以上で、最初の受付応答（同期処理なら完了応答）のミリ秒内までです。判断と応答の時刻はミリ秒未満が切り捨てられ、録画の操作時刻はマイクロ秒単位です。`Assert-Video` で保存ファイルの整合性とデコードしたフレームへの対応も確認します。
+`Assert-Run` は、録画の有無を問わず、同じボタンを連続で選んだ場合も各判断 ID と実行 ID を保存された送信記録と Trace の応答に照合します。録画機能の導入前に保存した Run は、`details.video` と `primary.dispatches` が両方ない場合に従来の検査を行います。
+
+録画した操作の時刻は判断開始と所要時間の和以上で、最初の受付応答（同期処理なら完了応答）のミリ秒内までです。判断と応答の時刻はミリ秒未満が切り捨てられ、録画の操作時刻はマイクロ秒単位です。`Assert-Video` で保存ファイルの整合性とデコードしたフレームへの対応も確認します。
 
 ## 自分のゲームに接続する
 

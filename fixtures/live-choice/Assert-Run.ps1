@@ -42,7 +42,15 @@ if ($facts[0].kind -cne 'start' -or $facts[0].first -isnot [long] -or $facts[0].
     @($d.live.turns.decisionRequestId | Sort-Object -Unique).Count -ne 3) {
     throw 'Missing, repeated or manually triggered actions.'
 }
-$recorded = $d.PSObject.Properties['video'] -and $d.video.state -cin 'Saved','Partial'
+# Pre-recording outputs lack both fields. Current Runs persist the attempts even
+# when video capture was not requested.
+$hasDispatches = $null -ne $primary.PSObject.Properties['dispatches']
+$hasVideoStatus = $null -ne $d.PSObject.Properties['video']
+if ($hasDispatches -ne $hasVideoStatus -or ($hasDispatches -and
+    ($primary.dispatches -isnot [array] -or $primary.dispatches.Count -ne 3))) {
+    throw 'Inconsistent Live dispatch history.'
+}
+$recorded = $hasVideoStatus -and $d.video.state -cin 'Saved','Partial'
 $trackPath = Join-Path $root 'video/actions.json'
 if ($recorded -ne (Test-Path -LiteralPath $trackPath -PathType Leaf)) {
     throw 'Inconsistent recorded Live session: missing or unexpected action track.'
@@ -52,10 +60,9 @@ if ($recorded) {
     # Here join its action track to Live decisions and the host's receipts.
     $track = Get-Content -LiteralPath $trackPath -Raw | ConvertFrom-Json -NoEnumerate
     $recordedActions = @($track.entries | Where-Object kind -CEQ 'action')
-    if (!(Test-LiveFields $d.video @{sharing='NotApproved'; transfer='NotSent'}) -or
+    if ($d.video.state -isnot [string] -or !(Test-LiveFields $d.video @{sharing='NotApproved'; transfer='NotSent'}) -or
         !(Test-LiveFields $track @{schemaVersion=1L}) -or !(Test-LiveFields $track.identity @{runId=$d.runId}) -or
-        $track.entries -isnot [array] -or $recordedActions.Count -ne 3 -or
-        $primary.dispatches -isnot [array] -or $primary.dispatches.Count -ne 3) {
+        $track.entries -isnot [array] -or $recordedActions.Count -ne 3) {
         throw 'Inconsistent recorded Live session.'
     }
     # The runtime may batch two requests for one frame. Match the actual
@@ -65,9 +72,6 @@ if ($recorded) {
         throw 'Ambiguous decision frame.'
     }
     $views = @($views[0]) + @($views | Where-Object { $_.frameSequence -in $frames })
-    for ($i=0; $i -lt $frames.Count; $i++) {
-        if ($views[$i+1].frameSequence -ne $frames[$i]) { throw 'Missing or reordered decision screenshot.' }
-    }
 }
 & "$PSScriptRoot/Assert-Frames.ps1" -Views $views
 $first = @('left','right')[$facts[0].first]
@@ -118,6 +122,7 @@ for ($i = 0; $i -lt 3; $i++) {
         !(Test-LiveFields $receipt.Selector.id @{value=$click.id}) -or
         !(Test-LiveFields $click @{before=[long]$i; correct=($i + 1L)}) -or
         !(Test-LiveFields $views[$i + 1] @{correct=[long]$i}) -or
+        ($hasVideoStatus -and !(Test-LiveFields $views[$i + 1] @{frameSequence=$turn.frameSequence})) -or
         $click.tick -isnot [long] -or $views[$i + 1].tick -isnot [long] -or
         $views[$i + 1].tick -ge $click.tick -or $entry.runMilliseconds -lt ($turn.runMilliseconds + $turn.durationMilliseconds) -or
         ($i -gt 0 -and ($turn.frameSequence -le $d.live.turns[$i - 1].frameSequence -or
@@ -125,14 +130,15 @@ for ($i = 0; $i -lt 3; $i++) {
             $turn.runMilliseconds -lt $confirmed[$i - 1].data.runMilliseconds))) {
         throw "Inconsistent Planner, Runner, host or game evidence at decision $($i + 1)."
     }
+    if ($hasDispatches -and !(Test-LiveFields $primary.dispatches[$i] @{number=($i + 1L); actionExecutionId=$receipt.ActionExecutionId
+            decisionId=$turn.decisionRequestId; actionId='click'; targetId=$click.id})) {
+        throw "Inconsistent Live dispatch at decision $($i + 1)."
+    }
     if ($recorded) {
-        $attempt = $primary.dispatches[$i]
         $action = $recordedActions[$i]
         # Turn start, duration and the first (queued or synchronous) receipt
         # truncate to milliseconds. Dispatch is measured in microseconds.
-        if (!(Test-LiveFields $attempt @{number=($i + 1L); actionExecutionId=$receipt.ActionExecutionId
-                decisionId=$turn.decisionRequestId; actionId='click'; targetId=$click.id}) -or
-            !(Test-LiveFields $action @{id="action-$($i+1)"; kind='action'; name="click.$($click.id)"}) -or
+        if (!(Test-LiveFields $action @{id="action-$($i+1)"; kind='action'; name="click.$($click.id)"}) -or
             $action.runUs -isnot [long] -or $action.runUs -lt ($turn.runMilliseconds + $turn.durationMilliseconds) * 1000 -or
             $action.runUs -ge ($firstReceipt.runMilliseconds + 1L) * 1000) {
             throw "Inconsistent recorded Live action at decision $($i + 1)."
