@@ -71,8 +71,10 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
     };
 
     internal static EffectiveSetting[] Settings(string driver, EffectiveSetting build, string runtimeHash,
-        ResourceLimits limits, EnvironmentDocument environment, bool live = false, bool recordVideo = false)
+        ResourceLimits limits, EnvironmentDocument environment, bool live = false, bool recordVideo = false,
+        EffectiveExecution.Policy? policy = null)
     {
+        static string Source(long? cli) => cli is null ? "scenario-environment-minimum" : "scenario-environment-cli-minimum";
         // effective-runtime already carries every effective limit, including
         // those taken verbatim from Environment. Record the exceptions to that
         // provenance here without charging every duplicate against MaxItems.
@@ -83,8 +85,8 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
             new("traceCaptureMode", environment.Trace.CaptureMode, "environment"),
             new("traceSavePolicy", environment.Trace.SavePolicy, "environment"),
             new("limits", "effective-runtime.limits", "environment"),
-            new("maxDurationMilliseconds", FormattableString.Invariant($"{limits.MaxDurationMilliseconds}"), "scenario-environment-minimum"),
-            new("maxActions", FormattableString.Invariant($"{limits.MaxActions}"), "scenario-environment-minimum"),
+            new("maxDurationMilliseconds", FormattableString.Invariant($"{limits.MaxDurationMilliseconds}"), Source(policy?.MaxDurationMilliseconds.Cli)),
+            new("maxActions", FormattableString.Invariant($"{limits.MaxActions}"), Source(policy?.MaxActions.Cli)),
             new("maxDecisions", FormattableString.Invariant($"{limits.MaxDecisions}"),
                 live ? "environment-live-provider-minimum" : "environment"),
             new("recordVideo", recordVideo ? "true" : "false", recordVideo ? "explicit-command" : "default-off")

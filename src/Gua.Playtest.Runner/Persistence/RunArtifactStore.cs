@@ -332,8 +332,8 @@ public sealed partial class RunArtifactStore
             Publish("result.json", summaries.Result, cancellationToken);
             completedSuccessfully = summaries.Success;
         });
-        return saved with { PostProcessingIncomplete = persistenceIncomplete || !outcome.PostProcessingComplete ||
-            artifacts.Any(x => x.State is ArtifactState.CaptureFailed or ArtifactState.SaveFailed) };
+        var artifactFailed = persistenceIncomplete || artifacts.Any(x => x.State is ArtifactState.CaptureFailed or ArtifactState.SaveFailed);
+        return saved with { ArtifactFailed = artifactFailed, PostProcessingIncomplete = artifactFailed || !outcome.PostProcessingComplete };
     }
     private bool NeedsCheckpoints(RunOutcome outcome) => outcome.Checkpoints.Count > 0 ||
         frozenCheckpoints is not null && checkpointSource is not null;

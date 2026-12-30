@@ -44,7 +44,10 @@ public sealed partial class ObservationRuntimeTests : IDisposable
         // root is the literal per-test Temp child created by this class.
         Directory.Delete(root, true);
     }
-    private async Task<string[]> Inputs(string mutation, int port, bool wrongHash = false, int cleanupMilliseconds = 3000)
+    // Publishing the primary snapshot on Windows CI took up to 1,065 ms
+    // in the first of ten stages. Keep the original 3 s limit and observed delays
+    // in LatePrimarySavePreservesFailureAndRelease, independent of disk speed.
+    private async Task<string[]> Inputs(string mutation, int port, bool wrongHash = false, int cleanupMilliseconds = 12000)
     {
         var scenario = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(Repository, "fixtures/contracts/scenario.json")))!;
         var environment = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(Repository, "fixtures/contracts/environment.json")))!;
@@ -401,6 +404,7 @@ public sealed partial class ObservationRuntimeTests : IDisposable
         }
         var result = JsonNode.Parse(output.ToString())!;
         var details = result["details"]!;
+        if (mode == "current") Assert.True(details["postProcessingComplete"]!.GetValue<bool>());
         Assert.Equal(0, details["actions"]!.GetValue<int>());
         Assert.Equal(mode switch { "death" => "FailureCondition", "unsatisfied" => "ExecutionError", _ => "GoalSatisfied" },
             result["code"]!.GetValue<string>());

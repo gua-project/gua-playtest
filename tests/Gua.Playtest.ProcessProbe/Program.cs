@@ -1,8 +1,29 @@
 using System.Reflection;
+using Gua.Playtest.Cli;
+using Gua.Playtest.Runner.Artifacts;
+using Gua.Playtest.Runner.Execution;
 using Gua.Playtest.Runner.Preparation;
 using Gua.Testing;
 using Gua.Core;
 using Gua.Runtime;
+
+// Test-only host for paths that cannot be selected with product switches.
+// package-smoke runs this against the distributed CLI and Runner assemblies.
+if (args is ["run-interruption", "cancel" or "fault"])
+{
+    var clock = new ProbeClock();
+    var bound = TimeSpan.FromSeconds(5);
+    var run = new RunSession(new(bound, bound, bound, bound, bound, bound, 1, 1, 1, 128), clock, clock);
+    using var stop = new CancellationTokenSource();
+    var result = await RunExecutor.ExecuteAsync(run, clock, new OwnedCleanup(), (_, _) => ValueTask.FromResult(true),
+        (_, _) =>
+        {
+            if (args[1] == "fault") throw new InvalidOperationException("private-test-fault");
+            stop.Cancel();
+            return ValueTask.FromCanceled<bool>(stop.Token);
+        }, stop.Token);
+    return await CliApplication.WriteRunResultAsync(result, new(PersistenceFailure.None), Console.Out, Console.Error, true);
+}
 
 if (args is ["playtest-fixture"])
 {

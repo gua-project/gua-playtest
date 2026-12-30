@@ -1,5 +1,8 @@
+using System.Text.Json;
+using Gua.Playtest.Cli;
 using Gua.Playtest.Core;
 using Gua.Playtest.Core.Contracts;
+using Gua.Playtest.Runner.Artifacts;
 using Gua.Playtest.Runner.Execution;
 using Gua.Playtest.Runner.Exploration;
 using Xunit;
@@ -208,8 +211,11 @@ public sealed partial class RunTests
     [Theory] [InlineData(false)] [InlineData(true)]
     [InlineData(true, true)]
     [InlineData(true, false, true)] [InlineData(true, true, true)]
+    [InlineData(false, false, false, 999)]
+    [InlineData(false, false, false, 1000)]
+    [InlineData(false, false, false, 1029)]
     public async Task CompletedPreparationSurvivesBlockedTokenCancellation(bool certified, bool invalidCheckpoint = false,
-        bool slowCheckpoint = false)
+        bool slowCheckpoint = false, int resumeMs = 334)
     {
         var clock = new CancellationArbitrationClock();
         var progress = invalidCheckpoint ? CheckpointTests.Definitions("A") : null;
@@ -226,6 +232,7 @@ public sealed partial class RunTests
         var run = new RunSession(Limits(), clock, clock, failure: certified ? Condition() : null,
             scenarioProgress: progress);
         using var timing = new ExecutorTimingCapture(run);
+        using var independent = new ControlledExecutorTime();
         Exception? bodyFailure = null;
         Task? cancelling = null;
         RunSnapshot? saved = null;
@@ -238,7 +245,7 @@ public sealed partial class RunTests
             => token.Register(() => { entered.TrySetResult(); try { resume.Wait(); } finally { ended.TrySetResult(); } });
         ValueTask<bool> Execute(RunSession _, CancellationToken token) { executed = true; return ValueTask.FromResult(true); }
         var executing = certified
-            ? RunExecutor.ExecuteAsync(run, clock, cleanup, (owner, _, token) =>
+            ? RunExecutor.ExecuteWithTimeAsync(run, clock, cleanup, (owner, _, token) =>
             {
                 var capture = owner.ArmRunningBoundary();
                 var boundary = capture.Certify(capture.RequestId, clock.Elapsed,
@@ -246,11 +253,10 @@ public sealed partial class RunTests
                         new(Unit().Leaves) { TraceObservationIds = ["initial-failure"] })
                     { Checkpoints = points }, "source/completed-preparation", true);
                 Register(token); return ValueTask.FromResult(boundary);
-            }, Execute, caller.Token, (snapshot, _) => { saved = snapshot; return ValueTask.FromResult(true); }).AsTask()
-            : RunExecutor.ExecuteAsync(run, clock, cleanup, (_, token) =>
-                { Register(token); return ValueTask.FromResult(false); }, Execute, caller.Token).AsTask();
-        string Diagnostic() => $"state={run.State}; entered={entered.Task.Status}; ended={ended.Task.Status}; cancel={cancelling?.Status}; releases={Volatile.Read(ref releases)}; timing={timing.FailureSnapshot()}";
-        // The fixture can observe completion late. Check the Runner's own budgets and timeout evidence.
+            }, Execute, caller.Token, null, independent, (snapshot, _) => { saved = snapshot; return ValueTask.FromResult(true); }).AsTask()
+            : RunExecutor.ExecuteWithTimeAsync(run, clock, cleanup, (_, token) =>
+                { Register(token); return ValueTask.FromResult(false); }, Execute, caller.Token, independent).AsTask();
+        string Diagnostic() => $"state={run.State}; physical={independent.Elapsed}; entered={entered.Task.Status}; ended={ended.Task.Status}; cancel={cancelling?.Status}; releases={Volatile.Read(ref releases)}; timing={timing.FailureSnapshot()}";
         Assert.Equal(TimeSpan.FromSeconds(1), run.Limits.PreparationTimeout);
         Assert.Equal(TimeSpan.FromSeconds(1), run.Limits.CleanupTimeout);
         RunOutcome outcome;
@@ -258,8 +264,22 @@ public sealed partial class RunTests
         {
             await AwaitFixturePhaseAsync(entered.Task, "cancellation-callback-entered", Diagnostic);
             cancelling = RunBlockingFixture(caller.Cancel);
+            await AwaitFixturePhaseAsync(cancelling, "caller-cancel-returned", Diagnostic);
+            // Windows CI resumed the evidence wait about 1,029 ms after cancellation.
+            // Model the late wake, including the preceding 23 ms poll, without
+            // charging unrelated test-host scheduling to either Runner deadline.
+            independent.AdvanceTo(TimeSpan.FromMilliseconds(23));
+            await AwaitFixturePhaseAsync(timing.EvidenceWaitRegistered.Task, "evidence-wait-registered", Diagnostic);
+            var wait = Assert.Single(timing.Entries, item => item.Phase == "executor.evidence-wait.create");
+            Assert.Equal(run.Limits.CleanupTimeout.Ticks / 3 - independent.Elapsed.Ticks, wait.Remaining);
+            independent.AdvanceTo(TimeSpan.FromMilliseconds(resumeMs));
             outcome = await AwaitFixturePhaseAsync(executing, "executor-finalized", Diagnostic);
-            Assert.DoesNotContain(outcome.PostProcessing, issue => issue.Reason == PostProcessingReason.CleanupTimeout);
+            var expired = resumeMs >= 1000;
+            Assert.Equal(expired, outcome.PostProcessing.Any(issue => issue.Reason == PostProcessingReason.CleanupTimeout));
+            Assert.Equal(!expired, outcome.PostProcessingComplete);
+            Assert.Contains(outcome.PostProcessing, issue => issue.Reason == PostProcessingReason.Cancelled);
+            Assert.DoesNotContain(outcome.PostProcessing, issue => issue.Reason == PostProcessingReason.ResourceReleaseUnconfirmed);
+            Assert.Equal(outcome.Primary.ExitCode, outcome.ExitCode);
             Assert.Equal(invalidCheckpoint ? RunReason.ObservationContractViolation :
                 certified ? RunReason.FailureCondition : RunReason.ExecutionError, outcome.Primary.Cause.Reason);
             if (certified)
@@ -275,6 +295,19 @@ public sealed partial class RunTests
             Assert.Equal(RunPhase.Preparation, outcome.Primary.Cause.Phase);
             Assert.Contains(outcome.Events, item => item.Reason == RunReason.Cancelled);
             Assert.Equal(1, releases); Assert.False(executed); Assert.False(ended.Task.IsCompleted);
+            // A confirmed release after expiry still owes a timeout diagnostic.
+            // Neither cancellation alone nor an overrun replaces the original failure.
+            using var output = new StringWriter();
+            using var diagnostics = new StringWriter();
+            Assert.Equal(invalidCheckpoint ? 2 : 1, await CliApplication.WriteRunResultAsync(outcome,
+                new PersistenceResult(PersistenceFailure.None), output, diagnostics, true));
+            using var command = JsonDocument.Parse(output.ToString());
+            Assert.Equal(outcome.Primary.Cause.Reason.ToString(), command.RootElement.GetProperty("code").GetString());
+            var details = command.RootElement.GetProperty("details");
+            Assert.Equal(!expired, details.GetProperty("postProcessingComplete").GetBoolean());
+            Assert.Equal(expired ? new[] { "Cancelled", "CleanupTimeout" } : ["Cancelled"],
+                details.GetProperty("postProcessing").EnumerateArray().Select(x => x.GetString()));
+            Assert.Equal(expired, diagnostics.ToString().Contains("PostProcessingIncomplete: Cancelled, CleanupTimeout", StringComparison.Ordinal));
         }
         catch (Exception error) { bodyFailure = error; throw; }
         finally

@@ -172,6 +172,7 @@ public sealed partial class RunTests
         public readonly ConcurrentQueue<(string Phase, long Timestamp, long Operation, long? Budget, long? Remaining, int Detail, bool Pool, bool InAuthorityGate)> Entries = [];
         public readonly TaskCompletionSource PollCreated = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource PollCompletionObserved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource EvidenceWaitRegistered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ExecutorTimingCapture(RunSession owner)
         {
             this.owner = owner;
@@ -188,6 +189,7 @@ public sealed partial class RunTests
             {
                 if (Interlocked.Increment(ref waitsReceived) <= 512)
                     waits.Enqueue((item.Key, tasks.Item2, tasks.Item3, tasks.Item4, tasks.Item5, tasks.Item6));
+                if (item.Key == "executor.evidence-wait.tasks") EvidenceWaitRegistered.TrySetResult();
                 return;
             }
             if (item.Value is not ValueTuple<object, long, long, long?, long?, int, bool> value || !ReferenceEquals(value.Item1, owner)) return;

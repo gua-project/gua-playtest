@@ -25,6 +25,9 @@ public sealed class ReplayRuntimeTests
     [InlineData("candidate-refused", 2, 0)]
     [InlineData("recorded", 2, 0)]
     [InlineData("multiple", 1, 0)]
+    [InlineData("cli-budget", 1, 0)]
+    [InlineData("cli-denied", 2, 0)]
+    [InlineData("cli-denied-setup", 2, 0)]
     [InlineData("changed", 2, 0)]
     [InlineData("cancel-before", 4, 0)]
     [InlineData("cancel-after-send", 1, 1)]
@@ -51,9 +54,10 @@ public sealed class ReplayRuntimeTests
         scenario["goal"]!["success"]!["read"] = read.DeepClone(); scenario["goal"]!["success"]!["expected"]!["value"] = true;
         scenario["constraints"]!["maxDurationMilliseconds"] = 2000;
         scenario["constraints"]!["maxActions"] = mode == "no-budget" ? 0 : mode is "no-goal" or "cancel-after-send" ? 2 : 1;
+        if (mode == "cli-budget") scenario["constraints"]!["maxActions"] = 100;
         environment["permissions"]!["reads"] = new JsonArray(read.DeepClone());
         environment["permissions"]!["actionIds"] = new JsonArray("click");
-        bool reserved = mode is "setup-id" or "setup-selector";
+        bool reserved = mode is "setup-id" or "setup-selector" or "cli-denied-setup";
         if (reserved)
         {
             // Loading clicks start once and sets checked. A Recording must not
@@ -67,7 +71,7 @@ public sealed class ReplayRuntimeTests
         // These rows verify real composition, not a one-second host SLA.
         // Exact deadline/fresh-capture boundaries are checked with virtual clocks.
         var nativeProgress = mode is "success" or "player" or "already" or "failure" or "save-failure" or "no-goal" or "cancel-after-send" or "no-result" or "on-goal" or "late-goal";
-        if (nativeProgress || reserved)
+        if (nativeProgress || reserved || mode == "cli-budget")
         {
             scenario["constraints"]!["maxDurationMilliseconds"] = 15000;
             environment["limits"]!["maxDurationMilliseconds"] = 15000;
@@ -82,7 +86,7 @@ public sealed class ReplayRuntimeTests
         await File.WriteAllTextAsync(Path.Combine(root, "scenario.json"), scenario.ToJsonString());
         await File.WriteAllTextAsync(Path.Combine(root, "environment.json"), environment.ToJsonString());
         var recording = JsonNode.Parse("""{"schemaVersion":1,"steps":[{"action":"click","target":{"id":"start"},"relativeMilliseconds":0,"preRevision":1,"postRevision":1,"sensitive":false}]}""")!;
-        if (mode == "multiple") recording["steps"]!.AsArray().Add(recording["steps"]![0]!.DeepClone());
+        if (mode is "multiple" or "cli-budget") recording["steps"]!.AsArray().Add(recording["steps"]![0]!.DeepClone());
         if (mode == "setup-selector") recording["steps"]![0]!["target"] = new JsonObject { ["role"] = "button", ["name"] = "Start" };
         if (mode == "offset-window") recording["steps"]![0]!["relativeMilliseconds"] = 1500;
         await File.WriteAllTextAsync(Path.Combine(root, "recording.json"), recording.ToJsonString());
@@ -108,6 +112,12 @@ public sealed class ReplayRuntimeTests
                 "late-goal" => "ui-click-host-late-goal", _ => "ui-click-host"
             }, "--argument", pid };
         if (mode is not ("candidate-refused" or "on-goal-refused")) args.Add("--allow-candidate");
+        if (mode is "cli-budget" or "cli-denied" or "cli-denied-setup")
+        {
+            args[0] = "replay";
+            args.AddRange(["--max-actions", "1", "--max-duration-ms", "15000", "--deny-action", "unused",
+                "--deny-action", mode == "cli-budget" ? "other" : "click"]);
+        }
         if (reserved) args.AddRange(["--setup-click", "save1=start"]);
         if (mode == "candidate-refused")
         {
@@ -170,7 +180,8 @@ public sealed class ReplayRuntimeTests
         }
         using var command = JsonDocument.Parse(output.ToString());
         var summary = command.RootElement.GetProperty("code").GetString() + " (" + Path.Combine(root, "command.json") + ")";
-        if (mode == "setup-id") Assert.Equal("ReplayLaneUnsupported", command.RootElement.GetProperty("code").GetString());
+        if (mode is "setup-id" or "cli-denied") Assert.Equal("ReplayLaneUnsupported", command.RootElement.GetProperty("code").GetString());
+        if (mode == "cli-denied-setup") Assert.Equal("RuntimeFixtureNotApproved", command.RootElement.GetProperty("code").GetString());
         if (mode == "setup-selector")
         {
             Assert.Equal("ActionFailed", command.RootElement.GetProperty("code").GetString());
@@ -189,7 +200,7 @@ public sealed class ReplayRuntimeTests
         if (expectedExit == 2 || mode == "cancel-before") { Assert.False(File.Exists(pid)); return; }
         var details = command.RootElement.GetProperty("details");
         Assert.Equal(expectedClicks, int.Parse(await File.ReadAllTextAsync(pid + ".clicks")));
-        if (mode == "multiple")
+        if (mode is "multiple" or "cli-budget")
         {
             Assert.Equal("ActionsExhausted", command.RootElement.GetProperty("code").GetString());
             Assert.Equal(0, details.GetProperty("progress").GetProperty("dispatchedSteps").GetInt32());
@@ -205,6 +216,20 @@ public sealed class ReplayRuntimeTests
         bool gone; try { using var process = Process.GetProcessById(processId); gone = process.HasExited; } catch (ArgumentException) { gone = true; }
         Assert.True(gone);
         var runDirectory = details.GetProperty("artifactDirectory").GetString()!;
+        if (mode == "cli-budget")
+        {
+            using var header = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(runDirectory, "run.json")));
+            var runtime = header.RootElement.GetProperty("inputs").EnumerateArray()
+                .Single(item => item.GetProperty("name").ValueEquals("effective-runtime")).GetProperty("document");
+            var policy = runtime.GetProperty("cliRestrictions");
+            Assert.Equal(1, runtime.GetProperty("limits").GetProperty("MaxActions").GetInt32());
+            Assert.Equal(100, policy.GetProperty("maxActions").GetProperty("scenario").GetInt32());
+            Assert.Equal(50, policy.GetProperty("maxActions").GetProperty("environment").GetInt32());
+            Assert.Equal(1, policy.GetProperty("maxActions").GetProperty("cli").GetInt32());
+            Assert.Equal(["other", "unused"], policy.GetProperty("deniedActionIds").EnumerateArray().Select(x => x.GetString()));
+            Assert.Equal("scenario-environment-cli-minimum", header.RootElement.GetProperty("settings").EnumerateArray()
+                .Single(s => s.GetProperty("name").ValueEquals("maxActions")).GetProperty("source").GetString());
+        }
         var verified = await RunArtifactReader.ReadResultAsync(runDirectory, new(8 * 1024 * 1024, 8 * 1024 * 1024, 10000, 65536));
         Assert.Equal(ResultReadState.Verified, verified.State);
         if (mode == "save-failure")
@@ -212,6 +237,7 @@ public sealed class ReplayRuntimeTests
             Assert.Equal("Passed", command.RootElement.GetProperty("status").GetString());
             Assert.Equal("GoalSatisfied", command.RootElement.GetProperty("code").GetString());
             Assert.False(details.GetProperty("postProcessingComplete").GetBoolean());
+            Assert.Contains(details.GetProperty("postProcessing").EnumerateArray(), item => item.ValueEquals("ArtifactFailed"));
             Assert.Equal("NotEligible", details.GetProperty("trialState").GetString());
             Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(plan)!, "trial-*"));
             using var failed = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(runDirectory, "completion.json")));

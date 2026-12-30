@@ -10,6 +10,34 @@ public sealed class PipelineTests : IDisposable
     public void Dispose() => Directory.Delete(root, true);
 
     [Theory]
+    [InlineData("--max-actions", "1")]
+    [InlineData("--max-duration-ms", "2000")]
+    [InlineData("--deny-action", "click")]
+    public async Task PipelineRejectsDirectReplayRestrictionsButPreservesChildArguments(string option, string value)
+    {
+        var file = Path.Combine(root, "pipeline.json");
+        string[] child = ["replay-run", "--allow-candidate", "--argument", option];
+        File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(new { mode = "test-only", run = child }));
+        Assert.Equal(child, (await PipelineCommand.ReadAsync(file, default)).Profile.Run);
+
+        foreach (var mode in new[] { "test-only", "build-test", "build-deploy-test" })
+        {
+            string[] run = [.. child, option, value];
+            File.WriteAllBytes(file, JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                mode, run,
+                buildConfig = mode == "test-only" ? null : Path.Combine(root, "missing.json"),
+                product = mode == "test-only" ? null : "game.exe"
+            }));
+            using var output = new StringWriter();
+            Assert.Equal(2, await CliApplication.ExecuteAsync(["pipeline", "--config", file, "--json"], output));
+            using var response = JsonDocument.Parse(output.ToString());
+            Assert.Equal("PipelineProfileInvalid", response.RootElement.GetProperty("code").GetString());
+            await Assert.ThrowsAsync<InvalidDataException>(() => PipelineCommand.ReadAsync(file, default));
+        }
+    }
+
+    [Theory]
     [InlineData("test-only", "observe-run", false)]
     [InlineData("test-only", "click-run", true)]
     [InlineData("test-only", "scripted-explore-run", true)]

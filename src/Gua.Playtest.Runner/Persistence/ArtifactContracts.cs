@@ -30,6 +30,9 @@ public sealed record ArtifactReceipt(ArtifactKind Kind, ArtifactState State,
     IReadOnlyList<ArtifactFileReference>? AdditionalFiles = null);
 public sealed record PersistenceResult(PersistenceFailure Failure, bool PostProcessingIncomplete = false)
 {
+    // A published summary can still describe a failed required artifact. Keep
+    // that fact separate from cleanup failures when projecting the CLI result.
+    internal bool ArtifactFailed { get; init; }
     public bool Saved => Failure == PersistenceFailure.None;
     public int ExitCode(RunOutcome outcome) => outcome.Primary.ExitCode == 0 && (!Saved || PostProcessingIncomplete) ? 11 : outcome.ExitCode;
 }

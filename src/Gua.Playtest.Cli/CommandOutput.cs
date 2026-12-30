@@ -4,6 +4,23 @@ using Gua.Playtest.Runner.Execution;
 
 namespace Gua.Playtest.Cli;
 
+/// <summary>Describe the owner's outcome without changing the primary or reclassifying its exit code.</summary>
+internal sealed record RunPostProcessing(bool Complete, string[] Reasons, string Persistence, string? Diagnostic)
+{
+    internal static RunPostProcessing Describe(RunOutcome outcome, PersistenceResult persistence, bool trialSaveFailed = false)
+    {
+        var reasons = outcome.PostProcessing.Select(issue => issue.Reason.ToString()).ToList();
+        if (!persistence.Saved || persistence.ArtifactFailed || trialSaveFailed ||
+            persistence.PostProcessingIncomplete && outcome.PostProcessingComplete)
+            reasons.Add(nameof(PostProcessingReason.ArtifactFailed));
+        var complete = outcome.PostProcessingComplete && persistence.Saved && !persistence.PostProcessingIncomplete && !trialSaveFailed;
+        var distinct = reasons.Distinct(StringComparer.Ordinal).ToArray();
+        var diagnostic = complete ? null : "PostProcessingIncomplete: " + string.Join(", ", distinct)
+            + (persistence.Saved ? "" : $" (persistence: {persistence.Failure})") + (trialSaveFailed ? " (trial: SaveFailed)" : "");
+        return new(complete, distinct, persistence.Failure.ToString(), diagnostic);
+    }
+}
+
 internal static class CommandOutput
 {
     // Local CLI projection only. No labels, raw Values, scoring expressions or Planner settings.
@@ -68,15 +85,16 @@ internal static class CommandOutput
     }
     internal static async Task<int> WriteAsync(TextWriter output, TextWriter diagnostics, bool json,
         string status, string code, int exit, object? details = null, PersistenceRedactor? redactor = null,
-        LocalPlaytestDiagnostic? localPlaytest = null)
+        LocalPlaytestDiagnostic? localPlaytest = null, RunPostProcessing? postProcessing = null)
     {
         if (code == "TimeControlPortConflict")
         {
             localPlaytest = new("port-conflict");
             details = new { localPlaytest };
         }
-        if (exit != 0 && (redactor is null || redactor.Redact(code + diagnostics.NewLine) == code + diagnostics.NewLine))
-            await diagnostics.WriteLineAsync(code);
+        var diagnostic = postProcessing?.Diagnostic is { } warning ? $"{code} ({warning})" : code;
+        if (exit != 0 && (redactor is null || redactor.Redact(diagnostic + diagnostics.NewLine) == diagnostic + diagnostics.NewLine))
+            await diagnostics.WriteLineAsync(diagnostic);
         if (exit != 0 && localPlaytest is not null)
         {
             var hint = $"{localPlaytest.Code}  {localPlaytest.Hint}";
@@ -84,6 +102,7 @@ internal static class CommandOutput
                 await diagnostics.WriteLineAsync(hint);
         }
         var text = json ? Serialize(status, code, details) : $"{status}: {code}";
+        if (!json && postProcessing?.Diagnostic is { } issue) text += output.NewLine + issue;
         if (redactor is { HasSecrets: true })
         {
             // A bridge can echo a supply in a diagnostic field. Check JSON
