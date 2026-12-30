@@ -74,7 +74,7 @@
     Set-Content ./sample-evidence.json -Encoding utf8NoBOM
 ```
 
-`check-sample-evidence.ps1` は三つの Run ID、`acceptedRunId`、`acceptedTrialId`、Goal・後処理、実行バージョン、Trace / Recording / Scenario / Plan の対応、試行と再生の実効 Environment、操作と判断数を照合します。ゲーム側ログと入力・出力の SHA-256 を記録し、秘密値や Plan の管理キーは出力しません。検証には自分で生成した私有ディレクトリを使います。Run やゲームログの一括アップロードは避けてください。
+`check-sample-evidence.ps1` は三つの Run ID、`acceptedRunId`、`acceptedTrialId`、Goal・後処理、実行バージョン、Trace / Recording / Scenario / Plan の対応、試行と再生の実効 Environment、操作と判断数を照合します。各 Run に `report --json --run` を使い、主結果と最終結果の一致、Trace の添付を含む `Saved`、QA の 4 文書と未共有・ローカル保存を再確認します。負例には使い捨ての試験結果を用い、Replay の `events.jsonl`、`manifest.json` の各 1 バイト変更、`primary.json` の理由だけの変更、`run.json` 末尾の空白追加を個別に拒否することも確認します。ゲーム側ログと入力・出力の SHA-256 を記録し、秘密値や Plan の管理キーは出力しません。検証には自分で生成した私有ディレクトリを使います。Run やゲームログの一括アップロードは避けてください。
 
 ### 起動済みゲームの別試験
 

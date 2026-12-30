@@ -99,7 +99,7 @@ $run = $explore.details.artifactDirectory
 if ($LASTEXITCODE) { throw 'Check saved Run' }
 ```
 
-`explore.html` を手元のブラウザで開き、Start の操作、Goal、後処理を確認します。`completion.json` の Trace と Recording の保存状態、ファイル、SHA-256 を照合してください。Gua が Trace・Recording と Viewer を提供し、Playtest が Scenario の期待値、実行権限、判定と Plan の採用を管理します。動画と Recording は別物です。
+`explore.html` を手元のブラウザで開き、Goal、主結果、後処理、成果物の保存状態を確認します。操作の内訳は `$run/primary.json` の `dispatches` で確認します。ここでは `targetId` が `start`、`actionId` が `click` の 1 件です。`explore.log` のゲーム側の印字とも照合します。`completion.json` の Trace と Recording について、入口のファイルと `additionalFiles` の SHA-256 を照合してください。後述のダッシュボードから保存済みの Trace を開けます。Gua が Trace・Recording と Viewer を提供し、Playtest が Scenario の期待値、実行権限、判定と Plan の採用を管理します。動画と Recording は別物です。
 
 ## 候補を作り、AI なしで試す
 
@@ -140,6 +140,30 @@ if ($LASTEXITCODE) { throw 'Check Replay report' }
 ```
 
 `explore.log`、`trial.log`、`replay.log` にはゲーム側の Start メッセージがそれぞれ 1 行残ります。CLI の成功、ボタンの実行完了、ゲーム側の操作回数、`loading.visible` の成立を別々に確認できます。正式な試行の照合には `& $cli plan review @plan --json` を使い、`acceptedTrialId`、`acceptedRunId` を最初の試行と照合します。
+
+## 保存した 3 回の結果を比べる
+
+ゲームを終了したまま、同じ PowerShell セッションで実行します。サンプルの定義を登録し、Run ごとのディレクトリだけが入った保存先を指定します。空いているポートを選んでください。
+
+```powershell
+$registry = "$root/input/registry.json"
+@{
+    kind='scenarioRegistry'; schemaVersion=1; registryId='flight'; artifactRoots=@('.')
+    scenarios=@(@{
+        scenarioId='sample.start'; definitionVersion='v1'
+        file=@{path='scenario.json'; sha256=(Get-FileHash -LiteralPath $scenario -Algorithm SHA256).Hash.ToLowerInvariant()}
+    })
+} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $registry -Encoding utf8NoBOM
+& $cli validate --allow-root $root $registry
+if ($LASTEXITCODE) { throw 'Invalid registry' }
+& $cli dashboard --registry $registry --artifact-root $runs --allow-root $root --port 9000
+```
+
+表示された `http://127.0.0.1:9000/` を手元のブラウザで開きます。ビルドと実効 Environment の組み合わせを選びます。ビルドは `$settings.buildId`、実効 Environment は `$replay.details.effectiveEnvironmentSha256` です。後者は設定ファイル自体のハッシュとは異なる場合があります。
+
+- 「ゲーム開始」の最新結果から Run ID を開き、Goal と後処理を確認します。「履歴」では探索、試行、正式再生の各 ID と照合し、詳細から保存済み Trace の Viewer を開きます。欠損や省略のときは保存状態と参照先を確認します。
+- 「未実行」は選択した対象と現在の定義に一致する Run がない場合です。定義変更前や別ビルドの結果は履歴に残ります。識別不明の記録は「すべての Run」で確認します。読み取れない Run があれば最新と未実行の判定を保留します。
+- `Passed` でも必須後処理が未完了なら終了 11 です。保存・後片付けの失敗理由を確認します。ファイルの変更後は「再読み込み」を使い、閲覧を終えたら PowerShell で Ctrl+C を押します。
 
 ## コマンドを選ぶ
 

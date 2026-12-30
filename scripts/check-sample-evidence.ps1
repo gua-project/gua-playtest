@@ -43,10 +43,25 @@ $evidence = foreach ($stage in $stages.Keys) {
     foreach ($file in $header,$primary,$result,$completion) {
         if ($file.runId -cne $id) { throw "Unbound evidence at $stage" }
     }
+    if ($primary.result.status -cne $result.status -or $primary.result.cause.phase -cne $result.phase -or
+        $primary.result.cause.origin -cne $result.origin -or $primary.result.cause.reason -cne $result.reason -or
+        $receipt.phase -cne $result.phase -or $receipt.origin -cne $result.origin -or
+        $result.phase -cne 'Execution' -or $result.origin -cne 'Condition') { throw "Wrong primary result at $stage" }
+    # A readable report can still contain missing attachments. The existing reader
+    # verifies all Trace files and binds the four Run documents to the QA manifest.
+    $report = & $Cli report --json --allow-root "$Root/runs" --run $directory | ConvertFrom-Json
+    $review = $report.details
+    if ($LASTEXITCODE -or $review.run.runId -cne $id -or $review.run.state -cne 'Passed' -or
+        !$review.goalVerified -or $review.goalUnreadable -or $review.qaReport.state -cne 'Saved' -or
+        $review.qaReport.sharing -cne 'NotApproved' -or $review.qaReport.transfer -cne 'LocalOnly') {
+        throw "Run readback failed at $stage"
+    }
     # This assertion is independent of the CLI verdict, Planner and Gua Recording.
     $lines = @(Get-Content -LiteralPath "$Root/$stage.log" | Where-Object { $_ -ceq 'Start pressed. Loading flight.' })
     if ($lines.Count -ne 1) { throw "Expected one game-side Start event at $stage" }
-    if ($header.identity.scenarioSha256 -cne $scenario -or $header.identity.buildId -cne $build -or
+    if ($header.identity.scenarioId -cne 'sample.start' -or $header.identity.definitionVersion -cne 'v1' -or
+        $header.identity.environmentSha256 -cne $receipt.effectiveEnvironmentSha256 -or
+        $header.identity.scenarioSha256 -cne $scenario -or $header.identity.buildId -cne $build -or
         $header.profile -cne 'player' -or $header.versions.'Gua.Playtest.Cli' -cne '0.1.0-dev' -or
         $header.versions.'Gua.Testing' -cne '1.5.5' -or $header.versions.'Gua.Testing.Recording' -cne '1.5.5' -or
         $primary.dispatches.Count -ne 1 -or $primary.dispatches[0].actionId -cne 'click' -or
@@ -55,11 +70,13 @@ $evidence = foreach ($stage in $stages.Keys) {
         $result.status -cne 'Passed' -or $result.reason -cne 'GoalSatisfied' -or !$result.postProcessing.complete -or
         !$receipt.postProcessingComplete -or !$completion.goalVerified) { throw "Wrong evidence at $stage" }
     $trace = @($completion.artifacts | Where-Object kind -CEQ 'Trace')
+    $verified = @($review.run.details | Where-Object kind -CEQ 'Trace')
     if ($trace.Count -ne 1 -or $trace[0].state -cne 'Saved' -or
-        $trace[0].sha256 -cne (Get-Digest "$directory/$($trace[0].fileName)")) { throw "Unbound Trace at $stage" }
+        $verified.Count -ne 1 -or $verified[0].state -cne 'Saved') { throw "Unbound Trace at $stage" }
     if ($stage -eq 'explore') {
         $artifact = @($completion.artifacts | Where-Object kind -CEQ 'Recording')
-        if ($primary.decisions.Count -ne 1 -or $artifact.Count -ne 1 -or $artifact[0].state -cne 'Saved' -or
+        $recorded = @($review.run.details | Where-Object kind -CEQ 'Recording')
+        if ($recorded.Count -ne 1 -or $recorded[0].state -cne 'Saved' -or $primary.decisions.Count -ne 1 -or $artifact.Count -ne 1 -or $artifact[0].state -cne 'Saved' -or
             $artifact[0].fileName -cne 'recording/recording.json' -or $artifact[0].sha256 -cne $recording) {
             throw 'Wrong Explore decision or saved Recording'
         }
@@ -70,6 +87,7 @@ $evidence = foreach ($stage in $stages.Keys) {
         throw "Unexpected Planner decision or different Replay inputs at $stage"
     }
     [ordered]@{stage=$stage;runId=$id;status=$result.status;reason=$result.reason;versions=$header.versions
+        traceReadback=$verified[0].state;qaReadback=$review.qaReport.state
         decisions=$primary.decisions.Count;startEvents=$lines.Count;traceSha256=$trace[0].sha256
         gameLogSha256=(Get-Digest "$Root/$stage.log");environmentSha256=$header.identity.environmentSha256}
 }
