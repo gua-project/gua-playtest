@@ -118,6 +118,23 @@ public sealed class CodexAppServerTests
     }
 
     [Fact]
+    public void RawDefinitionBytesCountEvenWhenSchemaNormalizationShortensTheInput()
+    {
+        var input = NonPublicInput("definitionBytes");
+        var max = Size(input.ActionDefinitions);
+        input = input with { Limits = input.Limits with { MaxObservationBytes = max } };
+        var canonical = Encoding.UTF8.GetBytes(ContractJson.Serialize(input));
+        Assert.NotNull(PlannerExchange.ReadPlayerSnapshot(canonical));
+        input.ActionDefinitions["revision"] = JsonNode.Parse("1.0000");
+        var expanded = Encoding.UTF8.GetBytes(ContractJson.Serialize(input));
+        Assert.Equal(max + 5, Size(input.ActionDefinitions));
+        Assert.True(PlannerExchange.Validate(expanded, "plannerInput").IsValid);
+        Assert.Null(PlannerExchange.ReadPlayerSnapshot(expanded));
+        Assert.Null(PlannerExchange.PlayerSnapshot(input));
+        Assert.Null(PlannerExchange.ReadPlayerSnapshot([.. Encoding.UTF8.Preamble, .. expanded]));
+    }
+
+    [Fact]
     public void HostDoesNotPropagatePrivateActivityBaggageOrAmbientCredentials()
     {
         using var handler = CodexAppServer.CreateHandler();

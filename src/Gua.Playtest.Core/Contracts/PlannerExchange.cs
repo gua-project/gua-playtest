@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -38,11 +39,24 @@ public static class PlannerExchange
         if (observation["profile"]!.GetValue<string>() != "Player" ||
             observation["sources"]!.AsArray().Any(source => !JsonNode.DeepEquals(source!["sessionEpoch"], definitions["sessionEpoch"])) ||
             observation["reads"]!.AsArray().Count > limits.MaxObservationNodes || actions.Count > limits.MaxObservationNodes ||
+            !OriginalSizesFit(completedJson, limits.MaxObservationBytes) ||
             Encoding.UTF8.GetByteCount(observation.ToJsonString()) > limits.MaxObservationBytes ||
             Encoding.UTF8.GetByteCount(definitions.ToJsonString()) > limits.MaxObservationBytes ||
             actions.Any(action => action!["agentExposure"]?.GetValue<string>() == "private" || !ids.Add(action["id"]!.GetValue<string>())))
             return null;
         return snapshot;
+    }
+
+    // Schema validation normalizes wire integers (for example 1.0000 to 1).
+    // Bound both representations, including the exact text sent after redaction.
+    private static bool OriginalSizesFit(byte[] validatedJson, long limit)
+    {
+        if (validatedJson.Length <= limit) return true;
+        ReadOnlyMemory<byte> bytes = validatedJson;
+        if (bytes.Span.StartsWith(Encoding.UTF8.Preamble)) bytes = bytes[Encoding.UTF8.Preamble.Length..];
+        using var original = JsonDocument.Parse(bytes, new() { MaxDepth = MaxDepth });
+        return JsonMarshal.GetRawUtf8Value(original.RootElement.GetProperty("observation")).Length <= limit &&
+            JsonMarshal.GetRawUtf8Value(original.RootElement.GetProperty("actionDefinitions")).Length <= limit;
     }
 
     public static PlannerExchangeResult Validate(byte[] completedJson, string expectedKind)

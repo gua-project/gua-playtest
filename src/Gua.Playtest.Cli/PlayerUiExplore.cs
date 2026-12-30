@@ -500,11 +500,13 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         var revision = source["revision"]!.GetValue<ulong>();
         if (guard.Revision == revision) return true;
         if (guard.Revision < revision || guard.NodeId is null) return false;
-        var expected = PublicReads(guard.NodeId);
-        return basis.PublicReads.Length == expected.Length &&
-            expected.Select((read, index) => JsonNode.DeepEquals(read, basis.PublicReads[index])).All(match => match) &&
-            TargetAvailable(latest, expected);
+        // A planner can have several allowed buttons. Only the selected one
+        // must remain uniquely visible and enabled at both captures.
+        return SelectedTargetAvailable(basis, guard.NodeId) && SelectedTargetAvailable(latest, guard.NodeId);
     }
+    private static bool SelectedTargetAvailable(ProjectedPlannerState? state, string id) =>
+        state is not null && PublicReads(id).All(read => state.PublicReads.Count(allowed => JsonNode.DeepEquals(allowed, read)) == 1) &&
+        LivePlannerAdapter.Available(state.Observation, id);
     private static bool TargetAvailable(ProjectedPlannerState? state, JsonObject[] expected)
     {
         if (state?.Observation["complete"]?.GetValue<bool>() != true ||
@@ -521,7 +523,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         ? proposal["action"]?["kind"]?.GetValue<string>() != "ui" || TargetReady(proposal, basis) && TargetReady(proposal, latest!)
         : WithoutTarget(proposal) ||
           (!PlannerSelectsTarget ? TargetAvailable(latest, reads) : Target(proposal) is { } id &&
-            LivePlannerAdapter.Available(basis.Observation, id) && LivePlannerAdapter.Available(latest?.Observation, id));
+            SelectedTargetAvailable(basis, id) && SelectedTargetAvailable(latest, id));
 
     public ValueTask<bool> ReleaseAsync(CancellationToken token)
     {

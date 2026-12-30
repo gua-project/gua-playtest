@@ -504,24 +504,42 @@ public sealed class ScriptedExploreRuntimeTests
         if (mismatch == "basis-profile") basis.Observation["profile"] = "Debug";
         Assert.False(PlayerUiExplore.ContextCurrent(current, basis, guard));
     }
-    [Fact]
-    public void A_public_revision_change_requires_rechecking_the_click_target_not_the_original_counter()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_public_revision_change_requires_rechecking_the_click_target_not_the_original_counter(bool multipleTargets)
     {
         ProjectedPlannerState State(ulong revision)
         {
             var identity = new UiSnapshotIdentity("host", 1, "Player", revision, 10);
-            var reads = PlayerUiExplore.PublicReads("start");
-            var source = new ObservationIdentity("host", 1, "player", "ui", "start", revision, 10);
-            var point = new BridgeRead(ReadAvailability.Available, "value", source,
-                JsonSerializer.SerializeToElement(new { type = "bool", value = true }));
-            var ready = new BridgeReadCollection(DateTimeOffset.UnixEpoch, ReadAvailability.Available, [point]);
+            string[] targets = multipleTargets ? ["start", "back"] : ["start"];
+            var reads = targets.SelectMany(PlayerUiExplore.PublicReads).ToArray();
+            var collections = reads.Select(read =>
+            {
+                var target = read["target"]!["selector"]!["id"]!["value"]!.GetValue<string>();
+                var source = new ObservationIdentity("host", 1, "player", "ui", target, revision, 10);
+                var point = new BridgeRead(ReadAvailability.Available, "value", source,
+                    JsonSerializer.SerializeToElement(new { type = "bool", value = true }));
+                return new BridgeReadCollection(DateTimeOffset.UnixEpoch, ReadAvailability.Available, [point]);
+            }).ToArray();
             var id = $"public-{revision}";
-            return new(id, PlayerUiExplore.ProjectPublic(id, new(identity, [ready, ready]), reads), new(), reads, []);
+            return new(id, PlayerUiExplore.ProjectPublic(id, new(identity, collections), reads), new(), reads, []);
         }
         var basis = State(8);
         var current = State(9);
         var guard = new GuardedUiReceipt(GuaRemoteDispatchState.Rejected, false, null, null, "preflight", "host", 1, "Player", 9, "start");
         Assert.True(PlayerUiExplore.ContextCurrent(current, basis, guard));
+        if (multipleTargets)
+        {
+            var second = guard with { NodeId = "back" };
+            Assert.True(PlayerUiExplore.ContextCurrent(current, basis, second));
+            current.Observation["reads"]![3]!["value"]!["value"] = false;
+            Assert.True(PlayerUiExplore.ContextCurrent(current, basis, guard));
+            Assert.False(PlayerUiExplore.ContextCurrent(current, basis, second));
+            var earlier = State(8);
+            earlier.Observation["reads"]![0]!["value"]!["value"] = false;
+            Assert.False(PlayerUiExplore.ContextCurrent(current, earlier, guard));
+        }
         Assert.False(PlayerUiExplore.ContextCurrent(current, basis, guard with { NodeId = "replacement" }));
         Assert.False(PlayerUiExplore.ContextCurrent(State(7), basis, guard with { Revision = 7 }));
         Assert.False(PlayerUiExplore.ContextCurrent(PlayerUiExplore.StaleWhileSettling(current), basis, guard));
