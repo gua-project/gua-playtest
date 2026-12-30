@@ -154,3 +154,60 @@ foreach ($i in 0..$changes.Count) {
     if ($rejected -ne ($i -gt 0)) { throw "Unexpected outcome for complete Run check $i." }
 }
 Write-Output "Validated a complete three-click session and $($changes.Count) invalid controls."
+
+# With recording enabled, the first two clicks share a target but have distinct
+# request IDs, dispatch IDs and time windows on the same Running clock.
+$recorded = $original | ConvertFrom-Json -AsHashtable
+$recorded.command.details.video = @{state='Saved'; sharing='NotApproved'; transfer='NotSent'}
+$recorded.primary.dispatches = @()
+$recorded.track = @{schemaVersion=1; identity=@{runId=$id}; entries=@(@{kind='event'; id='start'; runUs=0})}
+$facts[1].frameSequence = 1
+foreach ($i in 0..2) {
+    $target = $facts[$i * 2 + 3].id
+    $facts[$i * 2 + 2].frameSequence = $turns[$i].frameSequence
+    $recorded.primary.dispatches += @{number=$i+1; decisionId="d$i"; actionExecutionId="a$i"; actionId='click'; targetId=$target}
+    $recorded.track.entries += @{id="action-$($i+1)"; kind='action'; name="click.$target"; runUs=$i*10000+3000}
+}
+# Exact lower bound and the final possible microsecond of the first receipt.
+$recorded.track.entries[1].runUs = 2000
+$recorded.track.entries[2].runUs = 15999
+$recorded.track.entries += @{kind='event'; id='stop'; runUs=26000}
+$recorded.events[2].data.runMilliseconds = 3
+$recorded.events | ForEach-Object { $_ | ConvertTo-Json -Depth 12 -Compress } | Set-Content -LiteralPath "$saved/trace/events.jsonl"
+$facts | ForEach-Object { $_ | ConvertTo-Json -Compress } | Set-Content -LiteralPath "$out/save/game.jsonl"
+$null = New-Item -ItemType Directory -Path "$saved/video"
+$source = $recorded | ConvertTo-Json -Depth 15
+$mutations = [ordered]@{
+    valid = {}
+    swappedRequests = { $trial.primary.dispatches[0].decisionId='d1'; $trial.primary.dispatches[1].decisionId='d0' }
+    reusedDispatch = { $trial.primary.dispatches[1].actionExecutionId='a0' }
+    wrongAction = { $trial.primary.dispatches[1].actionId='wait' }
+    wrongTarget = { $trial.primary.dispatches[2].targetId='left' }
+    wrongNumber = { $trial.primary.dispatches[0].number='1' }
+    duplicateDispatch = { $trial.primary.dispatches += $trial.primary.dispatches[0] }
+    otherRun = { $trial.track.identity.runId='b' * 32 }
+    missingAction = { $trial.track.entries[1].kind='event' }
+    repeatedAction = { $trial.track.entries[2].id='action-1' }
+    wrongButton = { $trial.track.entries[3].name='click.left' }
+    beforeDecision = { $trial.track.entries[1].runUs=1999 }
+    afterQueue = { $trial.track.entries[1].runUs=4000 }
+    afterCompletion = { $trial.track.entries[2].runUs=16000 }
+    coercedTime = { $trial.track.entries[2].runUs='15999' }
+    shared = { $trial.command.details.video.sharing='Approved' }
+    transferred = { $trial.command.details.video.transfer='Sent' }
+}
+foreach ($case in $mutations.Keys) {
+    $trial = $source | ConvertFrom-Json
+    & $mutations[$case]
+    $trial.command | ConvertTo-Json -Depth 12 > "$out/command.json"
+    $trial.primary | ConvertTo-Json -Depth 12 > "$saved/primary.json"
+    $trial.track | ConvertTo-Json -Depth 12 > "$saved/video/actions.json"
+    $rejected = $false
+    try { $null = & $runCheck -OutputDirectory $out }
+    catch {
+        if ($_.Exception.Message -cnotmatch '^Inconsistent recorded Live (session|action)') { throw }
+        $rejected = $true
+    }
+    if ($rejected -ne ($case -cne 'valid')) { throw "Unexpected recorded Live evidence outcome for $case." }
+}
+Write-Output "Validated recorded Live evidence and $($mutations.Count - 1) invalid controls."

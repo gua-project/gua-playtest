@@ -6,7 +6,7 @@
 | --- | --- |
 | `--provider scripted` | [従来の台本](scripted-explore-runtime.md)と同じく、指定した 1 個の UI を最大 1 回クリックします。外部送信はありません。 |
 | `--provider gpt-live-1.2 --share-video player --live-key-source stdin` | その Run だけ、Player の映像と公開情報を共有します。判断ごとに 1 個の UI を選びます。 |
-| `--provider codex` | [既存の変換・検証経路](codex-protocol.md)を維持しています。App Server の起動と隔離は [#13](https://github.com/gua-project/gua-playtest/issues/13) の範囲で、現在の CLI は `CodexRuntimeUnavailable` で終了します。 |
+| `--provider codex` | この CLI では `CodexRuntimeUnavailable` で終了します。[隔離した App Server](codex-protocol.md#isolated-app-server) は Linux x64 の信頼済みホストから明示的に接続する経路です。 |
 
 プロバイダーを省略できません。自動切替はありません。台本を指定しない `explore` はオフラインで入力を検証します。複数手の台本を外部モデルなしで実行するには [`explore --planner-script`](planner-exploration.md) を使います。`validate`、`replay`、`replay-run`、`report`、保存済み Run の閲覧には API キー、ブラウザ、Live 接続は不要です。Cloud Runner、pipeline、保存済みプロファイルや LAN 接続から Live を有効にする経路はありません。
 
@@ -42,6 +42,25 @@ if ($runExit -eq 0) { ./fixtures/live-choice/Assert-Run.ps1 -OutputDirectory $ou
 ```
 
 `-FirstSide left` と `-FirstSide right` は初期位置を固定します。この指定は Godot にだけ渡します。反復する場合は毎回新しい出力先を作ってください。`Assert-Run.ps1` は、無介入でちょうど 3 手の正解、画像の同一性と変化、Runner の判断・Gua Trace・ゲームの操作記録の対応、セッション終了を検査します。既存の出力に対して単独で実行でき、課金はありません。これは正例の検査です。失敗した Run の原因は `command.json` の `code`、`details.live` と Trace で確認します。
+
+### Live と同時に録画する
+
+Windows x64 では [自動録画の準備](run-video.md) を済ませ、上の有料コマンドを実行する**前**に `$launch` へ次の引数を足します。録画だけを指定しても Live への送信や Cloud 共有は許可されません。CLI は `.env` を読み込みません。キーは引き続き標準入力で渡します。
+
+```powershell
+$ffmpeg = (Get-Command ffmpeg.exe -CommandType Application | Select-Object -First 1).Source
+$launch += @('--record-video', $ffmpeg, '--allow-root', (Split-Path $ffmpeg -Parent))
+```
+
+録画付きで成功した Run は、保存先を `$out` に指定してオフラインで再検査できます。`ffmpeg` と `ffprobe` が PATH に必要です。
+
+```powershell
+$app = (Resolve-Path 'src/Gua.Playtest.Cli/bin/Release/net10.0/Gua.Playtest.Cli.exe').Path
+./fixtures/live-choice/Assert-Run.ps1 -OutputDirectory $out
+./fixtures/live-choice/Assert-Video.ps1 -Cli $app -OutputDirectory $out
+```
+
+`Assert-Run` は同じボタンを連続で選んだ場合も、各判断 ID と実行 ID が保存された送信記録と Trace の応答に対応することを検査します。操作時刻は判断開始と所要時間の和以上で、最初の受付応答（同期処理なら完了応答）のミリ秒内までです。判断と応答の時刻はミリ秒未満が切り捨てられ、録画の操作時刻はマイクロ秒単位です。`Assert-Video` で保存ファイルの整合性とデコードしたフレームへの対応も確認します。
 
 ## 自分のゲームに接続する
 
@@ -102,6 +121,18 @@ if ($runExit -eq 0) { ./fixtures/live-choice/Assert-Run.ps1 -OutputDirectory $ou
 `--share-video` はローカル録画・Cloud 共有を有効にしません。Live の操作は Trace に記録し、再生用の Gua Recording は生成しません。映像も残す場合は [自動録画](run-video.md) を別途指定します。上記の試行に録画はありません。録画を有効にした成功、キャンセル、別ビルドの [試験記録](run-evidence.md) を分けて掲載しています。
 
 リアルタイムアクションは実験対象です。[配送ロボットの実験](https://zenn.dev/test_myname/articles/live-1-2-sample) にある荷物を持っているかの見落としは状態の認識、ジャンプや停止のずれは入力のタイミングとして分けて調べる必要があります。操作の遅れだけでホスト側の取りこぼしとは断定できません。ここで確認したのは静止できる選択式の画面です。毎フレームの判断、キーの長押し、精密なタイミングを要する操作、一般のゲームでの成功率は保証しません。
+
+### 録画付きでの再検証（2026-12-30）
+
+`bebd73ba` の Release ビルド、Gua 1.5.5、Windows x64、.NET SDK 10.0.401、Chrome 159.0.8154.113、FFmpeg 8.1.1 で公開サンプル `live.star` を実 API で 3 回実行しました。初期位置は固定し、音声入力、手動クリック、ブラウザーの手動操作は全回 0 件です。各回ともテキストで開始し、同じ画面での 2 手と左右入れ替え後の 1 手を経て Runner が `GoalSatisfied` を判定しました。終了通知、解放、後処理も 3 回とも成功しました。
+
+| Run ID | Godot .NET と操作 | 判断時間（ms） | MP4 の全フレーム数と操作位置（0 始まり） | Responses 概算（USD） |
+| --- | --- | --- | --- | --- |
+| `f35a525366f24c46a6a5b827ae40a3a2` | 4.7、左・左・右 | 9324 / 2666 / 3714 | 149、75 / 106 / 143 | 0.0055215 |
+| `ac9c97252c19494e84c29772246df934` | 4.7、右・右・左 | 6712 / 1898 / 2026 | 110、57 / 81 / 105 | 0.0054315 |
+| `f5775b8fa6ee4a2b898e6d0df7dce4dc` | 4.7.2、左・左・右 | 5320 / 2121 / 1900 | 109、50 / 79 / 103 | 0.0055665 |
+
+3 回目はサンプルの一時コピーで、入れ替え後の案内だけを金色の `STAR moved! Tap STAR once` に変更しました。Scenario、選択肢、採点条件は共通です。ビルド ID は Godot 実行ファイルを識別します。全 9 操作の位置を検査し、録画の欠測は 0 件でした。公開 Gua SDK だけの別プロセスでも各 Trace を読み、3 操作ずつ照合しました。Live は各回 15 秒、計 0.0525 USD、Responses は計 0.0165195 USD、合計概算は 0.0690195 USD です。過去の試行を含めていません。
 
 ## 課金なしで境界を検査する
 

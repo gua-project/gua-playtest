@@ -42,7 +42,22 @@ if ($facts[0].kind -cne 'start' -or $facts[0].first -isnot [long] -or $facts[0].
     @($d.live.turns.decisionRequestId | Sort-Object -Unique).Count -ne 3) {
     throw 'Missing, repeated or manually triggered actions.'
 }
-if ($d.PSObject.Properties['video'] -and $d.video.state -in 'Saved','Partial') {
+$recorded = $d.PSObject.Properties['video'] -and $d.video.state -cin 'Saved','Partial'
+$trackPath = Join-Path $root 'video/actions.json'
+if ($recorded -ne (Test-Path -LiteralPath $trackPath -PathType Leaf)) {
+    throw 'Inconsistent recorded Live session: missing or unexpected action track.'
+}
+if ($recorded) {
+    # Assert-Video checks the bundle hashes, decoded PTS and frame offsets.
+    # Here join its action track to Live decisions and the host's receipts.
+    $track = Get-Content -LiteralPath $trackPath -Raw | ConvertFrom-Json -NoEnumerate
+    $recordedActions = @($track.entries | Where-Object kind -CEQ 'action')
+    if (!(Test-LiveFields $d.video @{sharing='NotApproved'; transfer='NotSent'}) -or
+        !(Test-LiveFields $track @{schemaVersion=1L}) -or !(Test-LiveFields $track.identity @{runId=$d.runId}) -or
+        $track.entries -isnot [array] -or $recordedActions.Count -ne 3 -or
+        $primary.dispatches -isnot [array] -or $primary.dispatches.Count -ne 3) {
+        throw 'Inconsistent recorded Live session.'
+    }
     # The runtime may batch two requests for one frame. Match the actual
     # published frame number, not a request ID or the engine's tick.
     $frames = @($d.live.turns.frameSequence)
@@ -63,6 +78,7 @@ for ($i = 0; $i -lt 3; $i++) {
     $click = $clicks[$i]
     $approval = $approvals[$i].data
     $receipt = $entry.receipt
+    $firstReceipt = $actions[$cursor].data
     $source = & "$PSScriptRoot/Assert-Observation.ps1" -Directory $files[0].DirectoryName -Events $events -Primary $primary -Approval $approvals[$i] -Turn $turn
     $reference = @{RunId=$d.runId; DecisionRequestId=$turn.decisionRequestId; BasedOnObservationId=$turn.basedOnObservationId}
     $identity = @{RunId=$d.runId; Profile='Player'; ActionId='click'; ActionExecutionId=$receipt.ActionExecutionId
@@ -108,6 +124,19 @@ for ($i = 0; $i -lt 3; $i++) {
             $views[$i + 1].tick -le $clicks[$i - 1].tick -or
             $turn.runMilliseconds -lt $confirmed[$i - 1].data.runMilliseconds))) {
         throw "Inconsistent Planner, Runner, host or game evidence at decision $($i + 1)."
+    }
+    if ($recorded) {
+        $attempt = $primary.dispatches[$i]
+        $action = $recordedActions[$i]
+        # Turn start, duration and the first (queued or synchronous) receipt
+        # truncate to milliseconds. Dispatch is measured in microseconds.
+        if (!(Test-LiveFields $attempt @{number=($i + 1L); actionExecutionId=$receipt.ActionExecutionId
+                decisionId=$turn.decisionRequestId; actionId='click'; targetId=$click.id}) -or
+            !(Test-LiveFields $action @{id="action-$($i+1)"; kind='action'; name="click.$($click.id)"}) -or
+            $action.runUs -isnot [long] -or $action.runUs -lt ($turn.runMilliseconds + $turn.durationMilliseconds) * 1000 -or
+            $action.runUs -ge ($firstReceipt.runMilliseconds + 1L) * 1000) {
+            throw "Inconsistent recorded Live action at decision $($i + 1)."
+        }
     }
     $cursor++
 }
