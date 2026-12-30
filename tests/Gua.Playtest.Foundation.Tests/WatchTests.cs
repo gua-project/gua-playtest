@@ -181,6 +181,72 @@ public sealed class WatchTests : AnalysisFixture
     }
 
     [Fact]
+    public async Task AcceptsOnlyAliasesOfThePinnedRootAndTracksTheRebasedName()
+    {
+        var root = Directory.CreateDirectory(FileIn("docs"));
+        var file = Save("docs/doc.json", Scenario);
+        var same = Directory.Exists(FileIn("DOCS"));
+        if (!same)
+        {
+            Directory.CreateDirectory(FileIn("DOCS"));
+            Save("DOCS/doc.json", Scenario);
+        }
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var lines = new Events();
+        var work = CliApplication.ExecuteAsync(["validate", "--watch", "--jsonl", "--allow-root", root.FullName,
+            FileIn("DOCS/doc.json")], lines, stop.Token);
+        try
+        {
+            var first = JsonNode.Parse(await lines.Next())!;
+            Assert.Equal(same ? "Valid" : "InvalidAllowedRoots", (string?)first["result"]!["code"]);
+            if (!same)
+            {
+                Assert.Equal("stopped", (string?)first["event"]);
+                Assert.Equal(2, await work);
+                return;
+            }
+            File.WriteAllText(file, "{");
+            Assert.Equal("MalformedDocument", (string?)JsonNode.Parse(await lines.Next())!["result"]!["code"]);
+        }
+        finally { await stop.CancelAsync(); await work.WaitAsync(TimeSpan.FromSeconds(10)); }
+    }
+
+    [Fact]
+    public async Task ReleasingAnExclusiveSaveLockClearsTheDiagnosticWithoutChangingTheBytes()
+    {
+        var file = Save("scenario.json", Scenario);
+        using var save = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None);
+        await Monitor([file], async read =>
+        {
+            // Opening a locked file can fail in admission (Windows) or in the
+            // shared reader after admission (Unix).
+            await read(OperatingSystem.IsWindows() ? "InvalidAllowedRoots" : "ReferenceUnreadable");
+            save.Dispose();
+            Assert.Empty((await read("Valid"))["diagnostics"]!.AsArray());
+        });
+    }
+
+    [Fact]
+    public async Task ATransientReadRefusalDuringAdmissionInvalidatesTheOriginalObservation()
+    {
+        var path = Save("scenario.json", Scenario);
+        var inputs = ValidationInputs.Watch(Root, path);
+        inputs.BeginPass();
+        var file = inputs.File(path, "InvalidAllowedRoots");
+        var validator = inputs.Validator();
+        // Hold the name only during the validator's second admission. The original
+        // file, including its filesystem identity and timestamp, is unchanged.
+        var hidden = FileIn("hidden.json");
+        File.Move(path, hidden);
+        try { Assert.NotEqual("Valid", (await validator.DiagnoseFileAsync(file)).Result.Code); }
+        finally { File.Move(hidden, path); }
+        Assert.True(inputs.Changed(default));
+        inputs.BeginPass();
+        Assert.Equal("Valid", (await validator.DiagnoseFileAsync(file)).Result.Code);
+        Assert.False(inputs.Changed(default));
+    }
+
+    [Fact]
     public async Task NoOutsideAccessAfterDirectoryReplacementAndNoWritingOrNetworkOptions()
     {
         var dir = Directory.CreateDirectory(FileIn("in"));

@@ -54,6 +54,7 @@ internal static class WatchCommand
         try
         {
             string[] validation = [.. request, "--diagnostics"];
+            bool confirmingError = false;
             while (true)
             {
                 token.ThrowIfCancellationRequested();
@@ -62,13 +63,17 @@ internal static class WatchCommand
                 using var errors = new StringWriter();
                 var exit = await ValidationCommand.ExecuteAsync(validation, result, errors, lines, token, inputs);
                 if (exit == 4 || token.IsCancellationRequested) return await Stop("validation-interrupted", 4);
-                // An editor may have replaced a dependency during a multi-file pass.
-                // Publish only a stable snapshot, even if it reports an invalid document.
-                if (inputs.Changed(token))
+                // A save may replace a dependency, or block only the actual read
+                // between two successful probes. Confirm errors once so persistent
+                // missing or malformed files still produce a snapshot.
+                var changed = inputs.Changed(token);
+                if (changed || (exit != 0 && !confirmingError))
                 {
+                    confirmingError = !changed;
                     await Task.Delay(100, token);
                     continue;
                 }
+                confirmingError = false;
                 if (lines) await Emit("snapshot", result.ToString());
                 else
                 {

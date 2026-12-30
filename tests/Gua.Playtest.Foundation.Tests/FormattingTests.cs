@@ -112,6 +112,25 @@ public sealed class FormattingTests : AnalysisFixture
             Assert.Equal(bytes, File.ReadAllBytes(path));
     }
 
+    [Theory]
+    [InlineData(".owner", false)]
+    [InlineData(".owner", true)]
+    [InlineData(".plan-authority", false)]
+    [InlineData(".plan-authority", true)]
+    public async Task ExplicitNestedRootsCannotEditSavedInputs(string marker, bool lint)
+    {
+        Save(marker, "PRIVATE");
+        var sub = Directory.CreateDirectory(FileIn("entry/inputs"));
+        var doc = Scenario;
+        doc["constraints"]!["allowedActionIds"] = new JsonArray("click", "click");
+        var file = Save("entry/inputs/scenario.json", doc);
+        var original = File.ReadAllBytes(file);
+        if (lint) await Check(2, "LintFixRejected", ["lint", "--fix", "--allow-root", sub.FullName, file]);
+        else await Check(2, "FormatWriteRejected", ["format", "--write", "--allow-root", sub.FullName, file]);
+        Assert.Equal(original, File.ReadAllBytes(file));
+        Assert.Single(sub.GetFiles());
+    }
+
     [Fact]
     public async Task RejectsLinksOutsideRootsAndStaleWrites()
     {

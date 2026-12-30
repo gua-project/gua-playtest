@@ -51,6 +51,16 @@ internal static class AuthoringFiles
         }
     }
 
+    // A caller can select an inputs subdirectory as its own allowed root. Ownership
+    // markers cover descendants too. Inspect names only, never open the authority key.
+    private static bool IsManaged(string path)
+    {
+        for (var directory = Path.GetDirectoryName(path); directory is not null; directory = Path.GetDirectoryName(directory))
+            if (Path.Exists(Path.Combine(directory, ".owner")) ||
+                Path.Exists(Path.Combine(directory, ".plan-authority"))) return true;
+        return false;
+    }
+
     // Validate a same-directory proposal before replacing an unchanged authoring file.
     internal static async Task<T> ReplaceAsync<T>(string input, string root, ValidatedFile source, byte[] proposal,
         Func<ValidatedFile, T> verify, CancellationToken token)
@@ -58,11 +68,9 @@ internal static class AuthoringFiles
         string Destination()
         {
             var path = ArtifactPathAuthority.LocalStorageRoot(input);
-            var directory = Path.GetDirectoryName(path)!;
             if (StaticPathAuthority.File(path, [root], "EditRejected") != source.Path ||
-                Path.Exists(Path.Combine(directory, ".owner")) ||
-                Path.GetDirectoryName(directory) is { } parent && Path.Exists(Path.Combine(parent, ".plan-authority")) ||
-                File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly)) throw new InvalidDataException();
+                IsManaged(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly))
+                throw new InvalidDataException();
             return path;
         }
 

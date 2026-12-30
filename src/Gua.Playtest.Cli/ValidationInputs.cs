@@ -8,7 +8,7 @@ namespace Gua.Playtest.Cli;
 internal sealed class ValidationInputs(string root)
 {
     private readonly record struct Dependency(string Path, bool Directory);
-    private readonly record struct Stamp(FileIdentity Identity, long Length, string? Digest);
+    private readonly record struct Stamp(FileIdentity Identity, long? Length, string? Digest);
     private readonly Dictionary<Dependency, Stamp?> observed = new();
     private FileIdentity? pinned;
 
@@ -32,11 +32,14 @@ internal sealed class ValidationInputs(string root)
     private string Local(string path)
     {
         var full = ArtifactPathAuthority.LocalPath(path, "InvalidPath");
-        // Before even probing an absent path, require the original root spelling.
         var prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
-        if (full != root && !full.StartsWith(prefix, StringComparison.Ordinal))
+        if (full == root || full.StartsWith(prefix, StringComparison.Ordinal)) return full;
+        // Never probe a child through an untrusted spelling. Rebase only a case
+        // alias of the pinned directory, after rejecting links in its parents.
+        if (!(full.Equals(root, StringComparison.OrdinalIgnoreCase) || full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) ||
+            FileIdentity.ReadDirectory(ArtifactPathAuthority.LocalStorageRoot(full[..root.Length])) != pinned)
             throw new InvalidDataException("ReferenceOutsideAllowedRoots");
-        return full;
+        return root + full[root.Length..];
     }
 
     private void RequireRoot()
@@ -53,8 +56,19 @@ internal sealed class ValidationInputs(string root)
         if (stamp is null) throw new InvalidDataException(refusal);
         // Do not use a previous observation as authority for the next read.
         RequireRoot();
-        return directory ? ArtifactPathAuthority.AuthorizeDirectory(entry.Path, [root], refusal)
-            : ArtifactPathAuthority.AuthorizeFile(entry.Path, [root], refusal);
+        try
+        {
+            return directory ? ArtifactPathAuthority.AuthorizeDirectory(entry.Path, [root], refusal)
+                : ArtifactPathAuthority.AuthorizeFile(entry.Path, [root], refusal);
+        }
+        catch
+        {
+            // The editor may have held or renamed the file only during this read.
+            // A subsequent successful probe must invalidate the failure even when
+            // the original bytes, file ID and timestamp have all been restored.
+            observed[entry] = null;
+            throw;
+        }
     }
 
     private Stamp? Probe(Dependency entry)
@@ -72,6 +86,12 @@ internal sealed class ValidationInputs(string root)
             var (stream, identity) = FileIdentity.OpenRegular(file);
             using (stream)
             {
+                // Unix identity checks use a nonblocking native descriptor, which
+                // does not observe .NET sharing locks. Check the validator's actual
+                // read mode too. A held lock is distinct from a missing name.
+                using var shared = OperatingSystem.IsWindows() ? null : SharedRead(file);
+                if (!OperatingSystem.IsWindows() && shared is null) return new(identity, null, null);
+                if (shared is not null && FileIdentity.Read(shared.SafeFileHandle) != identity) return null;
                 var length = stream.Length;
                 // No valid static input exceeds 4 MiB. Never stream an unbounded growing file.
                 if (length > 4 * 1024 * 1024) return new(identity, length, null);
@@ -90,6 +110,12 @@ internal sealed class ValidationInputs(string root)
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
         { return null; } // Retain missing/refused local names so recreation can repair the owner.
+    }
+
+    private static FileStream? SharedRead(string file)
+    {
+        try { return System.IO.File.OpenRead(file); }
+        catch (IOException) { return null; }
     }
 
     internal void BeginPass()
