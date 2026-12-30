@@ -208,9 +208,11 @@ internal static class PipelineCommand
         if (profile.Run[0] == "replay-run" && profile.Run.Contains("--secret-env", StringComparer.Ordinal)) return false;
         if (profile.Mode == "test-only")
         {
-            // Keep test-only passthrough (including named devices). If the token
-            // occurs, parse it to distinguish a real option from a child argument.
-            if (profile.Run.Contains(PlayerVideoRecorder.Option, StringComparer.Ordinal)) ParseRun(profile.Run);
+            // Local test-only runs re-enter the direct CLI. Check direct-only
+            // options here too, without rejecting the same words as child arguments.
+            if (profile.Run.Contains(PlayerVideoRecorder.Option, StringComparer.Ordinal) ||
+                profile.Run[0] == "replay-run" && profile.Run.Any(arg => EffectiveExecution.Options.Contains(arg, StringComparer.Ordinal)))
+                ParseRun(profile.Run);
             return profile.Source is null && profile.BuildConfig is null && profile.Product is null && profile.Ios is null;
         }
         if (profile.Mode is not ("build-test" or "build-deploy-test") || !Path.IsPathFullyQualified(profile.BuildConfig ?? "")
