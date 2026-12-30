@@ -169,31 +169,14 @@ function Assert-NuGetConsumer([string]$Feed, [string]$Sample, [string]$Cache) {
   <ItemGroup>$($refs -join [Environment]::NewLine)</ItemGroup>
 </Project>
 "@ | Set-Content -LiteralPath "$consumer/Consumer.csproj" -Encoding utf8NoBOM
-    @'
-using System.Reflection;
-using Gua.Playtest.Core;
-using Gua.Playtest.Core.Contracts;
-using Gua.Playtest.GuaIntegration;
-using Gua.Playtest.Planners.Codex;
-using Gua.Playtest.Planners.Live;
-using Gua.Playtest.Runner;
-
-var runner = new ValidationRunner(new ContractValidatorAdapter(new StaticContractValidator([args[0]])));
-foreach (var file in new[] { "scenario.json", "environment.json" })
-    if ((await runner.ValidateAsync(Path.Combine(args[0], file))).Status != ValidationStatus.Valid)
-        throw new InvalidDataException("Library did not admit the distributed example");
-foreach (var type in new[] { typeof(StaticContractValidator), typeof(ValidationRunner), typeof(PackageCompatibility),
-    typeof(CodexAppServer), typeof(LivePlanner) })
-    if (type.Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] != "0.1.0-dev")
-        throw new InvalidDataException("Mismatched Playtest assembly");
-PackageCompatibility.CheckNative();
-'@ | Set-Content -LiteralPath "$consumer/Program.cs" -Encoding utf8NoBOM
+    Copy-Item -LiteralPath "$root/scripts/nuget-consumer.cs" -Destination "$consumer/Program.cs"
     $projectFile = "$consumer/Consumer.csproj"
     Invoke-Dotnet @('restore',$projectFile,'--packages',"$stage/library-cache",'--source',$Feed,'--source',$prerequisites)
     Invoke-Dotnet @('build',$projectFile,'-c','Release','--no-restore')
-    Invoke-Dotnet @("$consumer/bin/Release/net10.0/Consumer.dll",$Sample)
+    Invoke-Dotnet @("$consumer/bin/Release/net10.0/Consumer.dll",$Sample,"$consumer/trace")
     $script:records += [pscustomobject]@{
         operation='NuGet consumer'; packages=$libraries; version='0.1.0-dev'; validation='scenario + environment'
-        scope='Fresh cache, locked local sources, native identity and embedded Viewer metadata. No Planner connection.'
+        scope='Fresh cache, locked local sources, native identity and embedded Viewer. No Planner connection.'
+        renderer='Published package, safe round trip, exact UTF-8 limit, one byte short, redaction, no overwrite'
     }
 }

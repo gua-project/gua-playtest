@@ -7,6 +7,8 @@
 
 [Contact us](https://gua-project.dev/contact/) · [お問い合わせ](https://gua-project.dev/ja/contact/)
 
+開発版の ZIP または .NET Tool を手元で検証する手順は、[配布ガイド](docs/distribution/README.md) にまとめています。付属の小さな Godot ゲームで、台本による探索、記録の確認、候補の試行、明示的な採用、別 Run での再生を試せます。利用できる経路と未確認の環境も同じガイドで確認してください。
+
 変更の検証、累積差分に応じたローカル独立監査の要否、マージ条件は
 [AGENTS.md](AGENTS.md) を参照する。独立調査には
 [$playtest-bug-hunt](.agents/skills/playtest-bug-hunt/SKILL.md) を使う。
@@ -147,7 +149,7 @@ Trace writer/reader/詳細 Viewer は Gua の `GuaTraceSession` / `GuaTraceReade
 
 [Replay composition](docs/replay.md) は保持した Plan/Recording bytes、既存 Run owner、初期・中間条件、全操作完了を接続する。GuaIntegration の公開 `Gua.Testing.Recording` 1.5.5 adapter が Gua の UI/Timed Segment scheduler を消費する。CLI の UI 再生は各操作の受付時にリモート側で対象と状態を一括照合する。従来のローカル UI adapter には host 全体の lifecycle lease が必要。記録時刻を使う再生は必要な時計・順序保証を持つ Timed Segment host に限る。native/transport fixture は実 engine/Planner の受け入れと区別する。
 
-PR/push CI は build、tests、実際に zip 展開した self-contained archive と独立 tool-path への .NET Tool install を実行する。公開/release job はない。現 smoke は早期実行試験であり、最終配布、ライセンス閉包、engine、実 Codex、全 E2E の完了は #18 で確認する。[要件対応と残件](foundation-evidence.md)。
+PR/push CI は build、tests、ZIP 展開、独立した tool-path への .NET Tool 導入、5 つの NuGet ライブラリを参照する新規プロジェクトを検証する。各配布候補には `SHA256SUMS`、依存物の表示と [MIT ライセンス](LICENSE) を添える。公開ジョブはない。[配布の検証と残件](docs/delivery-verification.md) で実ゲーム、ブラウザ、実 Codex の証拠を区別する。[初期の検証記録](foundation-evidence.md) も参照できる。
 
 [Plan adoption](docs/plan-adoption.md) は管理下の候補コピー、driver 発行の完走証明、保存後の照合と明示採用を定義する。
 

@@ -47,12 +47,16 @@ jobs:
       - name: Published native-free contract validation
         shell: pwsh
         run: ./scripts/contract-smoke.ps1
+      - name: Index requirements and test results
+        shell: pwsh
+        run: ./scripts/check-delivery.ps1 -Rid '${{ matrix.rid }}' -TestDirectory artifacts/tests -OutputPath artifacts/delivery-index.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: foundation-${{ matrix.rid }}-${{ github.sha }}
           path: |
             artifacts/tests/*.trx
+            artifacts/delivery-index.json
             artifacts/tests/runtime-evidence/**
             artifacts/tests/single-ui/**
             # Keep only Replay diagnostics/summaries. Never publish the private

@@ -26,8 +26,12 @@ $feed = (Resolve-Path ./feed).Path
 $source = [Security.SecurityElement]::Escape($feed)
 "<configuration><packageSources><clear/><add key='local' value='$source'/></packageSources></configuration>" |
     Set-Content ./NuGet.local.config -Encoding utf8NoBOM
-dotnet tool install Gua.Playtest.Cli --version 0.1.0-dev --tool-path ./tool --configfile ./NuGet.local.config
-if ($LASTEXITCODE) { throw 'Tool install failed' }
+$previousCache = $env:NUGET_PACKAGES
+try {
+    $env:NUGET_PACKAGES = (New-Item -ItemType Directory ./tool-cache).FullName
+    dotnet tool install Gua.Playtest.Cli --version 0.1.0-dev --tool-path ./tool --configfile ./NuGet.local.config
+    if ($LASTEXITCODE) { throw 'Tool install failed' }
+} finally { $env:NUGET_PACKAGES = $previousCache }
 $cli = (Resolve-Path ./tool/gua-playtest.exe).Path
 $guide = (Get-ChildItem ./tool/.store -Force -Recurse -Directory -Filter guide | Select-Object -First 1).FullName
 ```
@@ -188,7 +192,7 @@ Ctrl+C の後は停止、入力解除、保存と所有プロセスの回収を�
 | RID | ZIP / Tool / NuGet | native・schema・Viewer | ゲーム起動 | 起動済みへの接続 | 描画 / headless | Planner |
 | --- | --- | --- | --- | --- | --- | --- |
 | win-x64 | Windows x64 で実行 | 実行・Chromium で閲覧 | Godot 4.7 | 未確認 | 描画未確認 / 実行 | Player の台本 |
-| linux-x64 | CI | CI で照合 | 未確認 | 未確認 | 両方未確認 | 隔離プローブのみ |
+| linux-x64 | WSL2 Ubuntu 26.04 で実行 | 同環境で照合・HTML 生成 | 未確認 | 未確認 | 両方未確認 | 隔離プローブのみ |
 | osx-x64 | CI | CI で照合 | 未確認 | 未確認 | 両方未確認 | 未確認 |
 | osx-arm64 | CI | CI で照合 | 未確認 | 未確認 | 両方未確認 | 未確認 |
 

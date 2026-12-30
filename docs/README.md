@@ -8,6 +8,8 @@
 
 | 知りたいこと | 参照先 |
 | --- | --- |
+| ZIP や .NET Tool を導入し、付属ゲームで探索から正式な再生まで試したい | [配布ガイド](distribution/README.md) |
+| 各 RID の配布試験、要件と実行証拠、未確認の環境を調べたい | [配布の検証と残件](delivery-verification.md) |
 | どのコマンドでゲームを起動できるか | [CLI のコマンド一覧](cli.md) |
 | ひな形を作り、ゲーム固有の ID と型を調べたい | [init とプロジェクト検証](authoring.md#init)、[inspect と公開カタログ](authoring.md#inspect) |
 | Codex で Scenario を作成し、ID や型の誤りを直したい | [公式 Skill の導入](authoring.md#codex-skill)、[武器購入の修正差分](../skills/gua-playtest-scenario/references/repair.md) |

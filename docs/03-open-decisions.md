@@ -63,6 +63,8 @@ Environment には有限の上限を明示します。Run の時間・件数上�
 
 現行 SDK の依存とパッケージ検査は [文書契約](contracts.md) と [Gua bridge](gua-bridge.md#distribution-purpose) にあります。配布時の互換性を示すには、対象のネイティブ配布物、エンジン、OS、Viewer、Codex の組み合わせで実行した証拠が必要です。
 
+開発版で試した経路と未確認の組み合わせは [配布ガイド](distribution/README.md#動作の確認範囲)、要件・実 Issue・試験結果の照合先は [配布の検証と残件](delivery-verification.md) にあります。
+
 ## OPEN-12 正式名称とIssue対応の確定
 
 型とスキーマの名称は [文書契約](contracts.md)、作業 ID と実 Issue の対応は [traceability.json](traceability.json) にあります。結果の理由と同順位の規則は [実行契約](execution.md)、現在使えるコマンドは [CLI](cli.md) を参照してください。
