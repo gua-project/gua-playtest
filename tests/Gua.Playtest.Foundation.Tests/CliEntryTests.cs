@@ -138,17 +138,34 @@ public sealed class CliEntryTests
     public async Task RunDisplayReusesOutcomeAndPersistenceExitsWithoutHidingPrimary(ResultStatus status, RunReason reason, RunOrigin origin, int expected)
     {
         var primary = new PrimaryResult(status, new(reason, RunPhase.Execution, origin));
-        foreach (var cleanupFailed in new[] { false, true })
+        foreach (var cleanup in new PostProcessingReason?[] { null, PostProcessingReason.InputReleaseUnconfirmed,
+                     PostProcessingReason.ResourceReleaseUnconfirmed, PostProcessingReason.Cancelled })
         foreach (var storageFailed in new[] { false, true })
         {
-            var outcome = new RunOutcome(primary, [], cleanupFailed ? [new(PostProcessingReason.ResourceReleaseUnconfirmed)] : [], []);
+            var outcome = new RunOutcome(primary, [], cleanup is { } issue ? [new(issue)] : [], []);
             var persistence = new PersistenceResult(storageFailed ? PersistenceFailure.InvalidEvidence : PersistenceFailure.None);
             using var output = new StringWriter(); using var error = new StringWriter();
             var actual = await CliApplication.WriteRunResultAsync(outcome, persistence, output, error, true);
-            Assert.Equal(expected == 0 && (cleanupFailed || storageFailed) ? 11 : expected, actual);
+            var incomplete = storageFailed || cleanup is PostProcessingReason.InputReleaseUnconfirmed or PostProcessingReason.ResourceReleaseUnconfirmed;
+            Assert.Equal(expected == 0 && incomplete ? 11 : expected, actual);
             using var result = JsonDocument.Parse(output.ToString());
             Assert.Equal(status.ToString(), result.RootElement.GetProperty("status").GetString());
             Assert.Equal(reason.ToString(), result.RootElement.GetProperty("code").GetString());
+            var details = result.RootElement.GetProperty("details");
+            Assert.Equal(!incomplete, details.GetProperty("postProcessingComplete").GetBoolean());
+            var reasons = details.GetProperty("postProcessing").EnumerateArray().Select(x => x.GetString()).ToArray();
+            if (cleanup is { } recorded) Assert.Contains(recorded.ToString(), reasons);
+            Assert.Equal(storageFailed, reasons.Contains("ArtifactFailed"));
+            using var text = new StringWriter();
+            Assert.Equal(actual, await CliApplication.WriteRunResultAsync(outcome, persistence, text, TextWriter.Null, false));
+            Assert.StartsWith($"{status}: {reason}", text.ToString());
+            foreach (var rendered in new[] { text.ToString(), error.ToString() })
+            {
+                Assert.Equal(incomplete, rendered.Contains("PostProcessingIncomplete", StringComparison.Ordinal));
+                if (!incomplete) continue;
+                if (storageFailed) Assert.Contains("InvalidEvidence", rendered);
+                if (cleanup is not null and not PostProcessingReason.Cancelled) Assert.Contains(cleanup.ToString()!, rendered);
+            }
         }
     }
 
@@ -247,6 +264,51 @@ public sealed class CliEntryTests
         Assert.False(effective.HostVerified);
         Assert.Same(((ScenarioDocument)source.Document!).Goal, scenario.Goal);
         Assert.Equal(before, source.Files.Values.Single().CopyBytes());
+    }
+
+    [Fact]
+    public void DirectRestrictionsCannotChangeRegisteredJobsOrBecomeChildArguments()
+    {
+        string[] args = ["replay-run", "--max-actions", "2", "--deny-action", "click"];
+        Assert.Throws<InvalidDataException>(() => ReplayRunCommand.Parse(args));
+        Assert.Throws<InvalidDataException>(() => ReplayRunCommand.Parse([.. args, "--max-actions", "1"], true));
+        Assert.Throws<InvalidDataException>(() => ObservationRunCommand.Parse(["explore", "--max-actions", "2", "--max-actions", "1"],
+            true, false, scriptedTurns: true));
+        var child = ReplayRunCommand.Parse(["replay-run", "--argument", "--deny-action"], true);
+        Assert.False(child.ContainsKey("--deny-action"));
+        Assert.Equal("--deny-action", Assert.Single(child["--argument"]));
+    }
+
+    [Theory]
+    [InlineData("explore", "--scenario", "scenario.json")]
+    [InlineData("replay", "--plan", "plan.json")]
+    public async Task ExplicitTimePolicyIsNeverDowngradedAndLimitsDoNotBroadenPermissions(string command, string flag, string name)
+    {
+        var root = PrivateRoot();
+        try
+        {
+            var path = Path.Combine(root.FullName, "environment.json");
+            var env = JsonNode.Parse(await File.ReadAllTextAsync(Fixture("environment.json")))!;
+            env["timeControl"] = JsonNode.Parse("""{"mode":"step-based","stepTicks":10,"requiredScope":["gameLogic"]}""");
+            await File.WriteAllTextAsync(path, env.ToJsonString());
+            string[] args = [command, "--json", "--allow-root", root.FullName, "--allow-root", Path.GetDirectoryName(Fixture(name))!,
+                flag, Fixture(name), "--environment", path, "--max-actions", "1", "--deny-action", "purchase"];
+            using var output = new StringWriter();
+            Assert.Equal(2, await CliApplication.ExecuteAsync(args, output));
+            using var response = JsonDocument.Parse(output.ToString());
+            var policy = response.RootElement.GetProperty("details").GetProperty("effective");
+            Assert.Equal("step-based", policy.GetProperty("timeControl").GetProperty("mode").GetString());
+            Assert.Equal(1, policy.GetProperty("maxActions").GetProperty("value").GetInt32());
+            Assert.Empty(policy.GetProperty("actionIds").EnumerateArray());
+            foreach (string[] extra in new string[][] { ["--time-mode", "real-time"], ["--deny-action", "purchase "], ["--max-duration-ms", "0"] })
+            {
+                using var denied = new StringWriter();
+                Assert.Equal(2, await CliApplication.ExecuteAsync([.. args, .. extra], denied));
+                using var rejection = JsonDocument.Parse(denied.ToString());
+                Assert.Equal("Invalid", rejection.RootElement.GetProperty("status").GetString());
+            }
+        }
+        finally { root.Delete(true); }
     }
 
     [Theory]

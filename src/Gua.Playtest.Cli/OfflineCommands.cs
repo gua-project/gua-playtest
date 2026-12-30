@@ -27,7 +27,7 @@ internal static class OfflineCommands
             var options = Options.Parse(args[1..], args[0] == "report"
                 ? ["--allow-root", "--trace", "--run", "--output", "--qa-checkpoint", "--approve-sharing", "--reviewed-for-secrets",
                     "--video-frames", "--qa-video", "--qa-output-root", "--time-summary"]
-                : ["--allow-root", "--scenario", "--plan", "--environment", "--max-actions", "--max-duration-ms", "--deny-action", .. GameTimeOptions.Names]);
+                : ["--allow-root", "--scenario", "--plan", "--environment", .. EffectiveExecution.Options, .. GameTimeOptions.Names]);
             var roots = options.All("--allow-root");
             if (options.Has("--time-summary"))
             {
@@ -105,8 +105,7 @@ internal static class OfflineCommands
                 scenario = JsonSerializer.Deserialize<ScenarioDocument>(input.Files.Values.Single(f => f.Sha256 == plan.Scenario.Sha256).CopyJson(), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
             }
             else scenario = input.Document as ScenarioDocument ?? throw new InvalidDataException("ScenarioRequired");
-            var effective = EffectiveExecution.Resolve(scenario, env,
-                options.Positive("--max-actions"), options.Positive("--max-duration-ms"), options.All("--deny-action")) with
+            var effective = EffectiveExecution.FromOptions(scenario, env, options.Optional, options.All("--deny-action")) with
                 { TimeControl = GameTimeOptions.Resolve(env, options.Optional) };
             // No guessed launch/attach, clock, authentication, fixture or local guard surrogate.
             // These hashes describe retained source bytes, not a host-certified effective Run identity.
@@ -128,7 +127,7 @@ internal static class OfflineCommands
     private static readonly HashSet<string> Codes = new(StringComparer.Ordinal)
     {
         "CommandArgumentsRequired", "DuplicateOption", "ExecutionArgumentsRequired", "ExecutionInputInvalid",
-        "EnvironmentRequired", "ScenarioRequired", "ReplayPlanRequired", "PositiveLimitRequired", "TimeControlInvalid", "TimeEvidenceUnavailable",
+        "EnvironmentRequired", "ScenarioRequired", "ReplayPlanRequired", "PositiveLimitRequired", "InvalidDeniedAction", "TimeControlInvalid", "TimeEvidenceUnavailable",
         "RunScenarioMismatch", "SavedRecordingRequired", "ManagedRootInsideRun",
         "ReportTraceDirectoryRequired", "SavedTraceInvalidOrIncomplete", "ReportOutputInsideSource", "ReportOutputExists",
         "ReportWriteRejected", "ReportRunDirectoryRequired", "ReportSizeExceeded",
@@ -289,13 +288,6 @@ internal static class OfflineCommands
         internal string[] All(string key) => values.TryGetValue(key, out var list) ? list.ToArray() : [];
         internal string? Optional(string key) => values.TryGetValue(key, out var list) ? list.Single() : null;
         internal string Required(string key) => Optional(key) ?? throw new InvalidDataException("CommandArgumentsRequired");
-        internal long? Positive(string key)
-        {
-            if (Optional(key) is not { } value) return null;
-            if (!long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number <= 0)
-                throw new InvalidDataException("PositiveLimitRequired");
-            return number;
-        }
         internal static Options Parse(string[] args, string[] allowed)
         {
             var options = new Options();

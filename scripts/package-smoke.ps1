@@ -39,6 +39,32 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($trace)) { throw 'Gua-o
 if ($IsWindows) {
     Invoke-Dotnet @('build', 'tests/Gua.Playtest.ProcessProbe', '-c', 'Release', '--no-restore')
 }
+function Assert-PackagedInterruption([string]$Distribution, [string]$Label) {
+    if (!$IsWindows) { return }
+    # Exercise the trusted public Run entry with a user cancellation and an
+    # unexpected Runner exception. Never expose fault injection in the product.
+    $consumer = Join-Path $stage ('interruption-' + $Label)
+    $source = Join-Path $root 'tests/Gua.Playtest.ProcessProbe/bin/Release/net10.0'
+    Copy-Item -LiteralPath $source -Destination $consumer -Recurse
+    $product = @(Get-ChildItem -LiteralPath $Distribution -Filter 'Gua.Playtest.Cli.dll' -File -Recurse -Force)
+    if ($product.Count -ne 1) { throw 'Expected one packaged CLI assembly' }
+    foreach ($assembly in 'Gua.Playtest.Cli.dll','Gua.Playtest.Runner.dll','Gua.Playtest.Core.dll') {
+        $original = Join-Path $product[0].DirectoryName $assembly
+        $path = Join-Path $consumer $assembly
+        Copy-Item -LiteralPath $original -Destination $path -Force
+        if ((Get-FileHash -LiteralPath $original).Hash -ne (Get-FileHash -LiteralPath $path).Hash) { throw 'Consumer assembly mismatch' }
+    }
+    foreach ($case in @(@{ mode='cancel'; exit=4; code='Cancelled'; status='Aborted' }, @{ mode='fault'; exit=10; code='ExecutionError'; status='Failed' })) {
+        $lines = & dotnet (Join-Path $consumer 'Gua.Playtest.ProcessProbe.dll') run-interruption $case.mode
+        $actual = $LASTEXITCODE
+        $result = ($lines -join "`n") | ConvertFrom-Json
+        if ($actual -ne $case.exit -or $result.code -cne $case.code -or $result.status -cne $case.status -or
+            ($case.mode -eq 'fault' -and $result.details.origin -cne 'Runner') -or ($lines -match 'private-test-fault')) {
+            throw "Packaged Run consumer mismatch ($actual): $lines"
+        }
+        $script:records += [pscustomobject]@{ operation='RunExecutor consumer'; placement=$Label; exit=$actual; code=$result.code }
+    }
+}
 function Assert-PackagedReplay([string]$Command, [string]$Label) {
     if (!$IsWindows) { return }
     $directory = (New-Item -ItemType Directory -Path (Join-Path $stage ('replay-' + $Label))).FullName
@@ -85,7 +111,8 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
             } }
         )
     } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $proposals -Encoding utf8NoBOM
-    $turns = Assert-Cli $Command (@('explore','--scenario',$scenarioPath,'--target-id','start','--planner-script',$proposals) +
+    $turns = Assert-Cli $Command (@('explore','--scenario',$scenarioPath,'--target-id','start','--planner-script',$proposals,
+        '--max-actions','1','--max-duration-ms','20000','--deny-action','other') +
         $runtime + @('--argument', "$directory/turns")) 0 'GoalSatisfied' -PassThru
     if ($turns.plannerRequests -ne 4 -or $turns.actions -ne 1 -or $turns.exploration.recoveryDecisions -ne 1 -or
         ($turns.exploration.feedback.code -join ',') -ne 'OutputInvalid,Approved,Confirmed,Approved,Confirmed,Approved,Confirmed') {
@@ -117,6 +144,8 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     $replay = @('replay') + $inputs + $runtime
     Assert-Cli $Command ($replay + @('--argument', "$directory/denied")) 2 'ReplayCandidateNotAccepted'
     if (Test-Path -LiteralPath "$directory/denied") { throw 'Candidate refusal launched a game' }
+    Assert-Cli $Command ($replay + @('--argument', "$directory/forbidden", '--allow-candidate', '--deny-action', 'click')) 2 'ReplayLaneUnsupported'
+    if (Test-Path -LiteralPath "$directory/forbidden") { throw 'Denied click launched a game' }
     $trial = Assert-Cli $Command ($replay + @('--argument', "$directory/trial", '--allow-candidate')) 0 'GoalSatisfied' -PassThru
     if ($trial.trialState -ne 'Saved' -or !$trial.trialId -or $trial.acceptedAtStart) { throw 'Missing full candidate trial' }
     $checked = Assert-Cli $Command ($review + @('--trial',$trial.trialId)) 0 'PlanReviewed' -PassThru
@@ -131,7 +160,7 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     $approved = Assert-Cli $Command $review 0 'PlanReviewed' -PassThru
     if (!$approved.accepted -or $approved.readyForApproval -or $approved.acceptedRunId -ne $trial.runId -or
         $approved.acceptedTrialId -ne $trial.trialId -or $approved.planSha256 -ne $candidate.planSha256) { throw 'Adoption binding changed' }
-    $adopted = Assert-Cli $Command ($replay + @('--argument', "$directory/adopted")) 0 'GoalSatisfied' -PassThru
+    $adopted = Assert-Cli $Command ($replay + @('--argument', "$directory/adopted", '--max-actions', '1000')) 0 'GoalSatisfied' -PassThru
     if (!$adopted.acceptedAtStart -or $adopted.runId -eq $trial.runId -or $adopted.planSha256 -ne $trial.planSha256) {
         throw 'Replay did not consume the adopted Plan in a fresh Run'
     }
@@ -158,6 +187,36 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     foreach ($phase in @('turns','explore','trial','adopted')) {
         if ((Get-Content -Raw -LiteralPath "$directory/$phase.clicks") -ne '1') { throw 'Expected exactly one real click' }
     }
+    foreach ($saved in @($turns, $adopted)) {
+        $header = Get-Content -LiteralPath (Join-Path $saved.artifactDirectory 'run.json') -Raw | ConvertFrom-Json
+        $configuration = ($header.inputs | Where-Object name -CEQ 'effective-runtime').document
+        $expectedLimit = if ($saved.runId -eq $turns.runId) { 1 } else { 50 }
+        if ($configuration.limits.maxActions -ne $expectedLimit -or $configuration.cliRestrictions.maxActions.value -ne $expectedLimit) {
+            throw 'CLI raised a limit or failed to record its source'
+        }
+    }
+    $single = @('scripted-explore-run', '--scenario', $scenarioPath, '--target-id', 'start') + $runtime
+    $failed = Assert-Cli $Command (($single -replace '^scripted-ui-click-host$', 'scripted-ui-click-host-fail') +
+        @('--argument', "$directory/failed")) 1 'ActionFailed' -PassThru
+    $partial = Assert-Cli $Command (($single -replace '^scripted-ui-click-host$', 'scripted-ui-click-host-private-event') +
+        @('--argument', "$directory/partial")) 11 'GoalSatisfied' -PassThru
+    foreach ($saved in @($failed, $partial)) {
+        if ($saved.postProcessingComplete -or 'ArtifactFailed' -notin $saved.postProcessing) {
+            throw 'A required Recording failure must be visible independently of the primary exit'
+        }
+    }
+    $objective = Join-Path $directory 'objective.json'
+    $scenario.goal.PSObject.Properties.Remove('success')
+    $scenario | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $objective -Encoding utf8NoBOM
+    Assert-Cli $Command (@('scripted-explore-run','--scenario',$objective,'--target-id','start') +
+        $runtime + @('--argument', "$directory/unverified")) 5 'ExplorationFinished'
+    $observation = Join-Path $directory 'observation.json'
+    $environment.permissions.actionIds = @()
+    $environment.limits.maxDurationMilliseconds = 500
+    $environment | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $observation -Encoding utf8NoBOM
+    $observe = $runtime.Clone()
+    $observe[[Array]::IndexOf($observe, $environmentPath)] = $observation
+    Assert-Cli $Command (@('observe-run','--scenario',$scenarioPath) + $observe + @('--argument', "$directory/timeout")) 3 'MaxDuration'
 }
 function Assert-PackagedDashboard([string]$Command, [string]$Label) {
     $dashboardRoot = Join-Path $stage ('dashboard-' + $Label)
@@ -418,6 +477,7 @@ Assert-Cli $exe @('doctor', '--native') 0 'native-package-compatible'
 Assert-NativeIdentity $exe $extracted 'archive'
 Assert-OfflineCommands $exe 'archive'
 Assert-PackagedReplay $exe 'archive'
+Assert-PackagedInterruption $extracted 'archive'
 Assert-PackagedDashboard $exe 'archive'
 # Remove just Gua native assets from this uniquely created extraction. Offline validation must still work.
 $nativeNames = @('gua.dll', 'gua_runtime.dll', 'gua_testing.dll', 'libgua.so', 'libgua_runtime.so', 'libgua_testing.so', 'libgua.dylib', 'libgua_runtime.dylib', 'libgua_testing.dylib')
@@ -449,6 +509,7 @@ Assert-Cli $toolExe @('doctor', '--native') 0 'native-package-compatible'
 Assert-NativeIdentity $toolExe $tool 'tool'
 Assert-OfflineCommands $toolExe 'tool'
 Assert-PackagedReplay $toolExe 'tool'
+Assert-PackagedInterruption $tool 'tool'
 Assert-PackagedDashboard $toolExe 'tool'
 [pscustomobject]@{
     rid = $Rid

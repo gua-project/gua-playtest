@@ -83,7 +83,8 @@ internal static class ObservationRunCommand
             if ((deployment is not null || named is not null) && timeSettings.Mode != GameTimeSettings.Real)
                 throw new InvalidDataException("TimeControlHostRequired");
             var presses = input ? GameInputSequence.Resolve(scenario, environment, options) : null;
-            var effective = EffectiveExecution.Resolve(scenario, environment);
+            var effective = EffectiveExecution.FromOptions(scenario, environment, options);
+            if (scriptedTurns) environment = effective.Restrict(environment);
             var limits = effective.Limits;
             var assertion = new AssertionOptions(checked((int)limits.RegexTimeoutMilliseconds), checked((int)limits.RegexMaxPatternLength));
             var program = scriptedTurns ? await ScriptedExploreOptions.LoadAsync(scenario, environment, options, roots, assertion, token) : null;
@@ -153,6 +154,7 @@ internal static class ObservationRunCommand
                 var configured = JsonNode.Parse(runtimeConfiguration.GetRawText())!.AsObject();
                 configured["driver"] = driverName; configured["planner"] = useLive ? LivePlanner.Model : scriptedTurns ? "scripted" : "scripted-one-ui-click";
                 program?.Describe(configured, redactor);
+                effective.Describe(configured);
                 configured["publicObservationProfile"] = "Player";
                 if (useLive)
                 {
@@ -181,7 +183,7 @@ internal static class ObservationRunCommand
             var identity = new RunIdentity(scenario.ScenarioId, scenario.DefinitionVersion, scenarioFile.Sha256, environment.BuildId, runtimeHash);
             RunAdmission.Require(admission, store.RunId, identity, environmentFile.Sha256, token);
             var metadata = new RunArtifactMetadata(environment.Profile.ToLowerInvariant(),
-                GuaRunArtifacts.Settings(driverName, target.BuildSetting, runtimeHash, limits, environment, useLive, video is not null),
+                GuaRunArtifacts.Settings(driverName, target.BuildSetting, runtimeHash, limits, environment, useLive, video is not null, effective),
                 GuaRunArtifacts.UsedVersions(),
                 [new("scenario", JsonSerializer.SerializeToElement(scenarioFile.CopyJson()), scenarioFile.CopyBytes(), Path.GetExtension(scenarioPath)),
                     new("environment", JsonSerializer.SerializeToElement(environmentFile.CopyJson()), environmentFile.CopyBytes(), Path.GetExtension(environmentPath)),
@@ -423,6 +425,7 @@ internal static class ObservationRunCommand
             store.OfferTimeControl(time.Report(outcome.RealElapsedUs, outcome.RealMissingReason));
             var completion = await CompletePreservingOutcomeAsync(artifacts, outcome, capturedRecording);
             var exit = completion.ExitCode(outcome);
+            var post = RunPostProcessing.Describe(outcome, completion.Persistence);
             var qaReport = await QaRunReport.PublishAsync(store, exit);
             var localPlaytest = target.Pair?.Diagnostic(store.TimeControl, outcome.Primary.Cause, artifacts.PreparationResult);
             return await CommandOutput.WriteAsync(output, diagnostics, json, outcome.Primary.Status.ToString(), outcome.Primary.Cause.Reason.ToString(),
@@ -445,9 +448,8 @@ internal static class ObservationRunCommand
                     recordingState = completion.Receipts.SingleOrDefault(x => x.Kind == ArtifactKind.Recording)?.State.ToString(),
                     recordedActions = capturedRecording?.Recording?.Steps.Count ?? 0,
                     phase = outcome.Primary.Cause.Phase.ToString(), origin = outcome.Primary.Cause.Origin.ToString(),
-                    postProcessingComplete = outcome.PostProcessingComplete && completion.Persistence.Saved && !completion.Persistence.PostProcessingIncomplete,
-                    persistence = completion.Persistence.Failure.ToString(),
-                    postProcessing = outcome.PostProcessing.Select(x => x.Reason.ToString()).ToArray() }, redactor, localPlaytest);
+                    postProcessingComplete = post.Complete, persistence = post.Persistence,
+                    postProcessing = post.Reasons }, redactor, localPlaytest, post);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         { return await CommandOutput.WriteAsync(output, diagnostics, json, "Interrupted", "CommandInterrupted", 4); }
@@ -501,6 +503,7 @@ internal static class ObservationRunCommand
         "RuntimeExecutableOutsideRoots", "RuntimeWorkingDirectoryOutsideRoots", "RuntimeOutputOutsideRoots", "RuntimeBuildIdentityInvalid",
         "RuntimeBuildHashMismatch", "WindowsLoopbackRequired", "RuntimeChildEnvironmentInvalid", "RuntimeSaveOutsideRoots",
         "RuntimeStorageUnavailable", "ObservationOnlyCapabilityUnavailable", "RuntimeArgumentsInvalid", "ScriptedExplorePublicUiRequired",
+        "PositiveLimitRequired", "InvalidDeniedAction",
         "PlannerProviderRequired", "PlannerProviderInvalid", "CodexRuntimeUnavailable", "LiveConsentRequired",
         "LiveScenarioInvalid", "LiveBrowserRequired", "LiveCredentialRequired", "LivePrivateInput",
         "RunAdmissionRejected", "RunAdmissionFailed", ApprovedUiSetup.Refusal, GameInputSequence.Refusal, ScriptedExploreOptions.Refusal
@@ -551,7 +554,7 @@ internal static class ObservationRunCommand
         if (selectProvider) allowed.AddRange(["--provider", "--share-video", "--live-key-source"]);
         if (input) allowed.AddRange([GameInputSequence.Semantic, GameInputSequence.Keyboard, GameInputSequence.Hold]);
         if (scriptedTurns) allowed.AddRange([ScriptedExploreOptions.ScriptOption, ScriptedExploreOptions.PolicyOption,
-            ScriptedExploreOptions.ButtonOption, ScriptedExploreOptions.KeyOption]);
+            ScriptedExploreOptions.ButtonOption, ScriptedExploreOptions.KeyOption, .. EffectiveExecution.Options]);
         if (singleClick || input) allowed.AddRange([ApprovedUiSetup.LaunchOption, ApprovedUiSetup.AttachOption]);
         if (args.Length > 256 || args.Length % 2 != 1) throw new InvalidDataException("RuntimeArgumentsRequired");
         var result = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -561,7 +564,7 @@ internal static class ObservationRunCommand
                 throw new InvalidDataException("RuntimeArgumentsInvalid");
             if (!result.TryGetValue(args[i], out var values)) result.Add(args[i], values = []);
             if (values.Count != 0 && !((sequence || scriptedTurns || selectProvider) && args[i] == "--target-id") &&
-                args[i] is not (ScriptedExploreOptions.ButtonOption or ScriptedExploreOptions.KeyOption) &&
+                args[i] is not (ScriptedExploreOptions.ButtonOption or ScriptedExploreOptions.KeyOption or "--deny-action") &&
                 args[i] is not ("--allow-root" or "--argument" or "--child-env" or GameInputSequence.Semantic or GameInputSequence.Keyboard))
                 throw new InvalidDataException("RuntimeArgumentsInvalid");
             values.Add(args[i + 1]);

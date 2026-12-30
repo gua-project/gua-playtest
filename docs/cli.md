@@ -134,9 +134,13 @@ QA の回数は初期成立を含み、時刻はマイクロ秒です。確認�
 
 ## `explore` と `replay` が決める上限
 
-ここでの上限指定はオフラインの入力検証用です。`--executable` または `--network-profile` を明示した `replay` は `replay-run` と同じ引数と事前検査を使い、Scenario と Environment の両方が許す範囲で実行します。実行用コマンドに以下の上限変更や操作除外のオプションを渡すと拒否します。
+オフラインでの入力確認と、直接実行する `explore --planner-script`、`replay`、`replay-run` で同じ上限を指定できます。実行には引き続き起動設定または対応する接続先の明示が必要です。登録済みのパイプラインや Cloud Job の引数は変更しません。
 
-両コマンドは複数の `--allow-root`、正の `--max-actions` と `--max-duration-ms`、複数の `--deny-action` を受け付けます。元の入力のバイト列とハッシュを保持し、Scenario、Environment、CLI の上限をそれぞれ示します。その最小値を適用するので、大きい値を CLI に渡しても既存の上限は上がりません。他の上限は Environment の明示値を使います。操作 ID は Scenario と Environment の両方が許すものに絞り、最後に `--deny-action` の指定を除きます。この計算では接続先の許可や実行時の識別情報を確認せず、認証情報も解決しません。
+たとえば Scenario で 100 回、Environment で 50 回まで許可した場合、`--max-actions 1000` を付けても上限は 50 回です。`--max-actions 10 --max-duration-ms 15000` を加えると、操作は最大 10 回、実時間は最長 15 秒になります。各上限には正の整数を一度だけ指定します。Environment に設定したゲーム時間の方式や適用範囲は変更できません。
+
+`--deny-action <操作 ID>` は繰り返せます。Scenario と Environment の両方が許す操作から、指定した ID を除きます。ID は Environment と同じ形式で、大文字と小文字を区別します。`--deny-action click` とクリックを伴うロード、探索対象、再生手順を同時に指定すると、ゲームの起動・接続前に拒否します。
+
+オフラインでは `--json` の `details.effective` で計算結果を確認できます。この段階では認証情報を解決せず、実行の前提がそろわないため終了 2 です。実行時に上限や禁止操作を指定すると、`run.json` 内の `effective-runtime` の `cliRestrictions` に各上限の出所と最小値、許可と禁止の ID が残ります。元の Scenario、Environment、Plan の内容は保持されます。指定がなければ従来どおりの実効環境ハッシュを使います。
 
 操作を実行する信頼済みの呼び出し側は、Environment v1 にない起動方式、実行ファイル、基準となる時計、認証ポリシーを明示し、実際のゲームビルドを確認します。Plan の時間規則（シミュレーションを含む）を守り、許可と資源上限を現在のホスト権限に合わせて絞ります。準備と保存に渡す秘密は必要なものに限ります。実行時に適用した秘密を含まない条件のハッシュと、入力 Environment のハッシュは個別に保持します。不足する入力を既定値で補うことはできません。
 
@@ -157,7 +161,11 @@ Gua.Testing 1.5.5 の API を使う経路でも、ホスト側で状態確認と
 | 10 | Runner エラー |
 | 11 | 一次結果は Passed。必須の後処理または保存が未完了 |
 
-一次結果が Passed 以外なら、後処理に失敗してもその終了コードを維持します。コマンド自体の中断は終了 4 です。子プロセスの標準出力と標準エラー出力は、そのまま蓄積・保存せずに読み捨てます。CLI の JSON や診断にも混ぜません。
+一次結果が Passed 以外なら、後処理に失敗してもその終了コードを維持します。たとえば入力解除を確認できなければ、Passed は終了 11、Failed は終了 1 となり、どちらにも `InputReleaseUnconfirmed` が残ります。必須の後処理を終えた後の中断記録だけで終了 11 にはなりません。
+
+通常表示と標準エラー出力には未完了の理由を `PostProcessingIncomplete` として示します。`--json` では `status` と `code` が一次結果、`details.postProcessingComplete` が後処理の完了、`details.postProcessing` が理由の一覧です。`details.persistence` はサマリーの保存結果で、これが `None` でも必須の Trace や Recording が保存できなければ `ArtifactFailed` が残ります。Replay の試行証拠の保存状況は `details.trialState` で確認できます。
+
+コマンド自体の中断は終了 4 です。子プロセスの標準出力と標準エラー出力は、そのまま蓄積・保存せずに読み捨てます。CLI の JSON や診断にも混ぜません。
 
 ## Cloud Runner の資格情報（Windows）
 

@@ -15,14 +15,15 @@ public static class CliApplication
     /// <summary>Result boundary for a trusted execution composition. Does not execute or certify a Run.</summary>
     public static Task<int> WriteRunResultAsync(RunOutcome outcome, PersistenceResult persistence,
         TextWriter output, TextWriter diagnostics, bool json)
-        => CommandOutput.WriteAsync(output, diagnostics, json, outcome.Primary.Status.ToString(), outcome.Primary.Cause.Reason.ToString(),
+    {
+        var post = RunPostProcessing.Describe(outcome, persistence);
+        return CommandOutput.WriteAsync(output, diagnostics, json, outcome.Primary.Status.ToString(), outcome.Primary.Cause.Reason.ToString(),
             persistence.ExitCode(outcome), new
             {
                 phase = outcome.Primary.Cause.Phase.ToString(), origin = outcome.Primary.Cause.Origin.ToString(),
-                postProcessingComplete = outcome.PostProcessingComplete && persistence.Saved && !persistence.PostProcessingIncomplete,
-                postProcessing = outcome.PostProcessing.Select(x => x.Reason.ToString()).ToArray(),
-                persistence = persistence.Failure.ToString()
-            });
+                postProcessingComplete = post.Complete, postProcessing = post.Reasons, persistence = post.Persistence
+            }, postProcessing: post);
+    }
     public static async Task<int> ExecuteAsync(string[] args, TextWriter output, CancellationToken cancellationToken = default)
         => await ExecuteAsync(args, output, TextWriter.Null, cancellationToken);
 
@@ -128,6 +129,7 @@ public static class CliApplication
             help += "\ngua-playtest plan accept --managed-root <private-root> --plan <managed-plan.json> --trial <id> --approve --approve-expectations";
             help += "\nFor sensitive set_value, repeat --secret-env <secret-key>=<variable-name> on plan commands and direct Windows Replay launch.";
             help += "\ngua-playtest replay-run --managed-root <private-root> --plan <managed-plan.json> --environment <file> (conditionSynchronized UI, explicit runtime, --allow-candidate before adoption, also replay with runtime options, see docs/replay-runtime.md)";
+            help += "\nDirect explore and replay restrictions: [--max-actions <positive>] [--max-duration-ms <positive>] [--deny-action <id>]...";
             help += "\nobserve-run, click-run, input-run and replay-run accept --network-profile <local-json> for authenticated Windows/macOS LAN attach in place of executable/working-directory options.";
             await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "HelpShown", help }) : help);
             return 0;
@@ -178,7 +180,7 @@ public static class CliApplication
             return await ObservationRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, scriptedExplore: true);
         if (args.FirstOrDefault() == "replay-run")
             return await ReplayRunCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, admission, includeTimingDiagnostics,
-                attemptRunId: attemptRunId, allowSecretBindings: attemptRunId is null && admission is null);
+                attemptRunId: attemptRunId, directCommand: attemptRunId is null && admission is null);
         if (args.FirstOrDefault() is "plan" or "report" or "explore" or "replay")
             return await OfflineCommands.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         ValidationResult result;

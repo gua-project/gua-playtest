@@ -122,6 +122,8 @@ public sealed partial class ObservationRuntimeTests
     [InlineData("long-invalid", 0, 1)]
     [InlineData("private-wait", 2, 0)]
     [InlineData("unauthorized", 2, 0)]
+    [InlineData("cli-denied", 2, 0)]
+    [InlineData("cli-budget", 1, 1)]
     [InlineData("duplicate", 2, 0)]
     public async Task PlannerScriptRunsOnlyApprovedTurnsOnTheGuardedPlayerHost(string mode, int expectedExit, int expectedConsumed)
     {
@@ -137,7 +139,7 @@ public sealed partial class ObservationRuntimeTests
         args[^3] = mode switch
         {
             "lost" => "scripted-ui-click-host-no-result",
-            "metric" or "repeat" => "scripted-ui-click-host-no-goal",
+            "metric" or "repeat" or "cli-budget" => "scripted-ui-click-host-no-goal",
             "input" => "scripted-explore-inputs",
             _ => "scripted-ui-click-host"
         };
@@ -238,6 +240,8 @@ public sealed partial class ObservationRuntimeTests
         var options = new List<string> { "--planner-script", FileAt("proposals"), "--explore-policy", FileAt("policy") };
         if (mode is not ("zero-scope" or "long-script")) options.AddRange(["--target-id", "start"]);
         if (mode == "input") options.AddRange(["--allow-button", "move", "--allow-key", "KeyJ"]);
+        if (mode == "cli-denied") options.AddRange(["--deny-action", "other", "--deny-action", "click"]);
+        if (mode == "cli-budget") options.AddRange(["--max-actions", "1", "--max-duration-ms", "14000"]);
         using var output = new StringWriter();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         int exit = await CliApplication.ExecuteAsync([.. args, .. options], output, deadline.Token);
@@ -271,6 +275,14 @@ public sealed partial class ObservationRuntimeTests
         Assert.All(trace.Events, e => Assert.DoesNotContain("PRIVATE_METRIC", e.Data.ToString()));
         switch (mode)
         {
+            case "cli-budget":
+                Assert.Equal("ActionsExhausted", result["code"]!.GetValue<string>());
+                var header = JsonNode.Parse(File.ReadAllText(Path.Combine(directory, "run.json")))!;
+                var runtime = header["inputs"]!.AsArray().Single(i => i!["name"]!.GetValue<string>() == "effective-runtime")!["document"]!;
+                Assert.Equal(1, runtime["limits"]!["MaxActions"]!.GetValue<int>());
+                Assert.Equal(14000, runtime["limits"]!["MaxDurationMilliseconds"]!.GetValue<int>());
+                Assert.Equal(14000, runtime["cliRestrictions"]!["maxDurationMilliseconds"]!["cli"]!.GetValue<int>());
+                break;
             case "turns":
                 Assert.Equal("GoalSatisfied", result["code"]!.GetValue<string>());
                 Assert.Equal(7, details["decisions"]!.GetValue<int>());
