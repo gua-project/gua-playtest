@@ -114,6 +114,11 @@ $queued.data.receipt.GuaErrorCode=$null
 $events = @($events[0], $events[1], $queued) + $events[2..($events.Length-1)]
 $original = @{command=$command; events=$events; primary=$primary} | ConvertTo-Json -Depth 15
 $changes = @(
+    { $trial.command.details.video.transfer='Sent' },
+    { $trial.command.details.video.sharing='Approved' },
+    { $trial.command.details.video.state='Unknown' },
+    { $trial.command.details.video.state=@('NotRequested') },
+    { $trial.command.details.PSObject.Properties.Remove('video') },
     { $trial.primary.dispatches[0].decisionId='d1'; $trial.primary.dispatches[1].decisionId='d0' },
     { $trial.primary.PSObject.Properties.Remove('dispatches') },
     { $trial.primary.dispatches[1].actionExecutionId='a0' },
@@ -146,13 +151,15 @@ $changes = @(
     { $trial.events[3].data.receipt.SourceId='other' },
     { $trial.events[3].data.receipt.Revision=2 }
 )
-foreach ($i in -1..$changes.Count) {
+$unrecorded = @('NotRequested', 'Unsupported', 'CaptureFailed', 'SaveFailed')
+foreach ($i in (-$unrecorded.Count)..$changes.Count) {
     $trial = $original | ConvertFrom-Json
-    if ($i -eq -1) {
+    if ($i -eq -$unrecorded.Count) {
         # Before automatic recording, neither CLI video status nor the dispatch ledger existed.
         $trial.command.details.PSObject.Properties.Remove('video')
         $trial.primary.PSObject.Properties.Remove('dispatches')
     } elseif ($i -gt 0) { & $changes[$i-1] }
+    else { $trial.command.details.video.state = $unrecorded[-$i] }
     $trial.command | ConvertTo-Json -Depth 12 > "$out/command.json"
     $trial.primary | ConvertTo-Json -Depth 12 > "$saved/primary.json"
     $trial.events | ForEach-Object { $_ | ConvertTo-Json -Depth 12 -Compress } |
@@ -160,7 +167,7 @@ foreach ($i in -1..$changes.Count) {
     $rejected = $false
     try { $null = & $runCheck -OutputDirectory $out }
     catch {
-        if ($_.Exception.Message -notmatch '^(Expected a persisted|The WebRTC session|Inconsistent Live dispatch|Inconsistent Planner|Inconsistent queued|Missing or ambiguous public|Missing public snapshot|Invalid public snapshot|Public observation does not match)') { throw }
+        if ($_.Exception.Message -notmatch '^(Expected a persisted|The WebRTC session|Inconsistent Live (dispatch|video status)|Inconsistent Planner|Inconsistent queued|Missing or ambiguous public|Missing public snapshot|Invalid public snapshot|Public observation does not match)') { throw }
         $rejected = $true
     }
     if ($rejected -ne ($i -gt 0)) { throw "Unexpected outcome for complete Run check $i." }
@@ -213,7 +220,7 @@ foreach ($case in $mutations.Keys) {
     $rejected = $false
     try { $null = & $runCheck -OutputDirectory $out }
     catch {
-        if ($_.Exception.Message -cnotmatch '^Inconsistent (recorded Live (session|action)|Live dispatch)') { throw }
+        if ($_.Exception.Message -cnotmatch '^Inconsistent (recorded Live (session|action)|Live (dispatch|video status))') { throw }
         $rejected = $true
     }
     if ($rejected -ne ($case -cnotin 'valid','partial')) { throw "Unexpected recorded Live evidence outcome for $case." }

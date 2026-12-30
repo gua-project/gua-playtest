@@ -50,6 +50,12 @@ if ($hasDispatches -ne $hasVideoStatus -or ($hasDispatches -and
     ($primary.dispatches -isnot [array] -or $primary.dispatches.Count -ne 3))) {
     throw 'Inconsistent Live dispatch history.'
 }
+if ($hasVideoStatus -and (
+    !(Test-LiveFields $d.video @{sharing='NotApproved'; transfer='NotSent'}) -or
+    $d.video.state -isnot [string] -or
+    $d.video.state -cnotin 'NotRequested','Unsupported','CaptureFailed','SaveFailed','Saved','Partial')) {
+    throw 'Inconsistent Live video status or sharing consent.'
+}
 $recorded = $hasVideoStatus -and $d.video.state -cin 'Saved','Partial'
 $trackPath = Join-Path $root 'video/actions.json'
 if ($recorded -ne (Test-Path -LiteralPath $trackPath -PathType Leaf)) {
@@ -60,8 +66,7 @@ if ($recorded) {
     # Here join its action track to Live decisions and the host's receipts.
     $track = Get-Content -LiteralPath $trackPath -Raw | ConvertFrom-Json -NoEnumerate
     $recordedActions = @($track.entries | Where-Object kind -CEQ 'action')
-    if ($d.video.state -isnot [string] -or !(Test-LiveFields $d.video @{sharing='NotApproved'; transfer='NotSent'}) -or
-        !(Test-LiveFields $track @{schemaVersion=1L}) -or !(Test-LiveFields $track.identity @{runId=$d.runId}) -or
+    if (!(Test-LiveFields $track @{schemaVersion=1L}) -or !(Test-LiveFields $track.identity @{runId=$d.runId}) -or
         $track.entries -isnot [array] -or $recordedActions.Count -ne 3) {
         throw 'Inconsistent recorded Live session.'
     }
