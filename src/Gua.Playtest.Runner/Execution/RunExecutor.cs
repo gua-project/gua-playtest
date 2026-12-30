@@ -51,6 +51,18 @@ public static class RunExecutor
             token => prepare(run, cleanup, token), boundary => new PreparedRun(true, boundary
                 ?? throw new InvalidOperationException("RunningBoundaryCertificateRequired")), execute, cancellationToken, confirmPrimary, registerInitialObservation).ConfigureAwait(false);
 
+    // Exercise a completed boolean preparation under the same independent test
+    // clock as the certified path. Public callers always use the physical clock.
+    internal static ValueTask<RunOutcome> ExecuteWithTimeAsync(RunSession run, IClock realClock,
+        OwnedCleanup cleanup, Func<OwnedCleanup, CancellationToken, ValueTask<bool>> prepare,
+        Func<RunSession, CancellationToken, ValueTask<bool>> execute, CancellationToken cancellationToken,
+        IExecutorTime time)
+    {
+        ArgumentNullException.ThrowIfNull(time);
+        return ExecuteCoreAsync(run, realClock, cleanup, token => prepare(cleanup, token),
+            ready => new PreparedRun(ready, null), execute, cancellationToken, null, time: time);
+    }
+
     internal static ValueTask<RunOutcome> ExecuteWithTimeAsync(RunSession run, IClock realClock,
         OwnedCleanup cleanup, Func<RunSession, OwnedCleanup, CancellationToken, ValueTask<RunStartBoundary>> prepare,
         Func<RunSession, CancellationToken, ValueTask<bool>> execute, CancellationToken cancellationToken,
