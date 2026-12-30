@@ -95,6 +95,8 @@ public static class CliApplication
             help += "\ngua-playtest report --run <saved-run-directory> --allow-root <root> --json --time-summary";
             help += "\ngua-playtest report --run <saved-run-directory> --allow-root <root> --json --qa-video preview|<approved-sha256> [--qa-output-root <private-dir> --approve-sharing <run-id> --reviewed-for-secrets]";
             help += "\ngua-playtest explain <diagnostic-code>";
+            help += "\ngua-playtest format (--check | --write) --allow-root <root> <scenario-or-environment>";
+            help += "\ngua-playtest validate --watch [--jsonl] --allow-root <root> (<file> | --project <playtest.json>) (offline; replace all diagnostics per snapshot; --json is single-shot only)";
             help += "\ngua-playtest schema export --output <local-directory>";
             help += "\ngua-playtest init [--output <local-directory>] [--editor] [--ai] [--agent codex]";
             help += "\ngua-playtest validate [--diagnostics] --allow-root <existing-directory> --project <playtest.json>";
@@ -134,6 +136,10 @@ public static class CliApplication
             await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "HelpShown", help }) : help);
             return 0;
         }
+        if (args.FirstOrDefault() == "format")
+            return await FormatCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
+        if (args.FirstOrDefault() == "validate" && args.Any(a => a is "--watch" or "--jsonl"))
+            return await WatchCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() is "validate" or "explain" or "lint")
             return await ValidationCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
         if (args.FirstOrDefault() == "inspect")

@@ -51,6 +51,52 @@ internal static class AuthoringFiles
         }
     }
 
+    // Validate a same-directory proposal before replacing an unchanged authoring file.
+    internal static async Task<T> ReplaceAsync<T>(string input, string root, ValidatedFile source, byte[] proposal,
+        Func<ValidatedFile, T> verify, CancellationToken token)
+    {
+        string Destination()
+        {
+            var path = ArtifactPathAuthority.LocalStorageRoot(input);
+            var directory = Path.GetDirectoryName(path)!;
+            if (StaticPathAuthority.File(path, [root], "EditRejected") != source.Path ||
+                Path.Exists(Path.Combine(directory, ".owner")) ||
+                Path.GetDirectoryName(directory) is { } parent && Path.Exists(Path.Combine(parent, ".plan-authority")) ||
+                File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly)) throw new InvalidDataException();
+            return path;
+        }
+
+        token.ThrowIfCancellationRequested();
+        var path = Destination();
+        var temporary = ArtifactPathAuthority.LocalStorageRoot(Path.Combine(Path.GetDirectoryName(path)!,
+            Path.GetRandomFileName() + Path.GetExtension(path)));
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        var stream = new FileStream(temporary, options);
+        bool published = false;
+        try
+        {
+            await using (stream) await stream.WriteAsync(proposal, token);
+            var validator = StaticPathAuthority.Validator([root]);
+            var candidate = await validator.ValidateFileAsync(temporary, token);
+            token.ThrowIfCancellationRequested();
+            if (candidate.Document is not (ScenarioDocument or EnvironmentDocument)) throw new InvalidDataException();
+            var revised = candidate.Files.Values.Single();
+            var result = verify(revised);
+
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temporary, File.GetUnixFileMode(path));
+            var pending = await AuthoringFiles.ReadBytesAsync(ArtifactPathAuthority.LocalStorageRoot(temporary), revised.ByteLength, token);
+            if (!proposal.AsSpan().SequenceEqual(revised.CopyBytes()) || !pending.AsSpan().SequenceEqual(proposal)) throw new InvalidDataException();
+            var current = await AuthoringFiles.ReadBytesAsync(Destination(), source.ByteLength, token);
+            if (!current.AsSpan().SequenceEqual(source.CopyBytes())) throw new InvalidDataException();
+            token.ThrowIfCancellationRequested();
+            File.Replace(temporary, path, null);
+            published = true;
+            return result;
+        }
+        finally { if (!published) File.Delete(temporary); }
+    }
+
     // Publish only complete files. A failed batch can be safely resumed by init.
     internal static void Publish(string path, byte[] contents, CancellationToken token)
     {

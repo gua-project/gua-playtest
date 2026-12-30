@@ -35,6 +35,38 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 成功は `ProjectValid`、対象ゼロは `NoValidationTargets`、設定不正は `InvalidProject`、対象が一つでも不正なら `ProjectInvalid` です。失敗は終了 2、中断は 4 です。`details.count` と `failed` は対象数と失敗数、`results[].index` は一覧の添字（0 始まり）です。`--json --diagnostics` では各結果の `details` に単一文書と同じ診断が入ります。既定では各文書を静的に検証します。[`--catalog` での公開定義との照合と独立した lint](scenario-analysis.md)もオフラインで実行できます。実行時の権限は判定しません。
 
+## 編集中の整形と継続検証
+
+### format
+
+整形対象は明示した Scenario または Environment の 1 ファイルです。CI では次の 1 行目だけを使います。手元で反映する場合は、先に変更を保存し、他の書き込みを止めてから 2 行目を実行してください。
+
+```powershell
+gua-playtest format --check --allow-root ./shop ./shop/scenario.json
+gua-playtest format --write --allow-root ./shop ./shop/scenario.json
+gua-playtest validate --allow-root ./shop --project ./shop/playtest.json
+```
+
+- `--check` はメモリ上の比較だけを行います。差分ありは `FormatRequired`（終了 2）、差分なしは `FormatClean`（0）。`--write` だけが変更を反映し、`Formatted`（0）を返します。差分がなければ更新日時も変えません。両方の指定や省略は終了 2、中断は 4 です。
+- UTF-8 の BOM の有無を維持します。CRLF を含むファイルは CRLF、それ以外は LF で、末尾に改行を付けます。JSON は 2 空白で字下げし、数値の元の表記を残します。文字列のエスケープ表記は変わる場合があります。JSON のコメントは静的検証で拒否します。
+- YAML は値の引用符、型、コメント本文を保持し、字下げと区切りの空白を整えます。ブロックスカラー、複数行の値など、安全に処理できない構文は `FormatUnsupportedSyntax` です。重複キーや無効な文書には検証コードを返します。いずれも終了 2 で変更しません。
+- 提案を再解釈し、文書モデル全体が等価で、再整形しても同一バイト列になることを確認します。書き込み時は同じディレクトリの一時ファイルを再検証し、元の内容も照合して置換します。リンク経由、管理中の候補のコピー、読取専用や照合失敗は `FormatWriteRejected`。自分で管理するディレクトリで使ってください。
+
+**空白や改行だけでも SHA-256 が変わります。** Plan、Recording、採用証拠、保存 Run は整形しません。参照元のハッシュも自動更新しません。`HashMismatch` の場合は元の固定コピーを使うか、変更した内容をレビューし、新しい候補で試行・明示採用をやり直します。過去の成功を新しい入力へ付け替えないでください。
+
+### validate --watch
+
+```powershell
+gua-playtest validate --watch --allow-root ./shop ./shop/scenario.json
+gua-playtest validate --watch --jsonl --allow-root ./shop --project ./shop/playtest.json
+```
+
+最初に全対象を診断し、その後は検証で参照したローカルファイルの内容と識別子、登録されたディレクトリの有無を約 350 ms 間隔で照合します。連続保存は 100 ms 待ってまとめます。固定参照だけが変更された場合も、参照元を含めて再診断します。削除や改名は元のパスの欠落として扱います。改名先を使う場合はプロジェクトや参照元を明示的に編集してください。再作成後は自動で再診断します。保存途中の全イベントの記録は行いません。
+
+通常の `--catalog` と `--build-id` または `--environment` も組み合わせられます。許可ルートは開始時の実ディレクトリに固定し、リンク経由の監視や外部の参照を拒否します。ルートの削除や差し替えは `WatchRootUnavailable`（終了 2）です。ツリーの自動探索、ゲーム接続、外部送信、秘密値解決、文書の編集はありません。`--gua-schema` は単発専用です。
+
+通常表示では標準出力に `[snapshot 1]` から始まる判定、標準エラーに位置付きの診断を出します。機械処理には `--watch --jsonl` を使います。各行は `version: 1`、1 始まりの `sequence`、`event`、`result` を持ちます。`snapshot` の `result` は単発の `--json --diagnostics` と同じ構造です。毎回、以前の文書一覧と診断を**すべて置き換えます**。空の診断や一覧から消えた項目も反映してください。無効な文書も監視を続け、Ctrl+C で `stopped`（`Interrupted` / `validation-interrupted`、終了 4）を返します。`--watch --json` は 1 件のエラーで終了 2 となり、継続出力には切り替わりません。
+
 ## Codex Skill
 
 配布 CLI から Gua Playtest 公式の [`gua-playtest-scenario`](../skills/gua-playtest-scenario/SKILL.md) を導入できます。

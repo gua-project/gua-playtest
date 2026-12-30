@@ -103,6 +103,10 @@ gua-playtest validate --allow-root ./playtest ./playtest/scenario.json
 gua-playtest validate --json --allow-root ./playtest --project ./playtest/playtest.json
 ```
 
+[整形と継続検証](docs/authoring.md#編集中の整形と継続検証) には `format --check` と
+`validate --watch` を使う。書き込みには明示的に `format --write` が必要。
+整形後は内容ハッシュが変わるため、固定参照を再検証する。
+
 Codex で Scenario を書く場合は `gua-playtest init --output ./playtest --agent codex` で
 [公式 Skill と武器購入の修正例](docs/authoring.md#codex-skill)を追加できる。導入はローカルで完結し、ゲームや AI は起動しない。
 
