@@ -146,23 +146,32 @@ public sealed partial class RunTests
     }
 
     [Theory]
-    [InlineData(RunReason.ActionsExhausted, "primary.encode.returned", 592)]
-    [InlineData(RunReason.FailureCondition, "primary.flush.start", 500)]
-    public async Task LatePrimarySavePreservesFailureAndRelease(RunReason reason, string phase, int elapsedMs)
+    [InlineData(RunReason.ActionsExhausted, "primary.encode.returned", 592, 8)]
+    [InlineData(RunReason.FailureCondition, "primary.flush.start", 500, 8)]
+    [InlineData(RunReason.GoalSatisfied, "primary.flush.returned", 342, 9)]
+    [InlineData(RunReason.GoalSatisfied, "primary.flush.returned", 402, 10)]
+    [InlineData(RunReason.ActionsExhausted, "primary.flush.returned", 1065, 10)]
+    public async Task LatePrimarySavePreservesFailureAndRelease(RunReason reason, string phase, int elapsedMs, int stageCount)
     {
-        // Reproduce the two observed Windows save delays with a controlled clock.
-        // The original 3 s budget is shared by the snapshot and seven more stages.
+        // Reproduce the observed Windows delays and registered stage counts with a
+        // controlled clock. The snapshot gets only the first share of the 3 s budget.
         var clock = new Clock();
         var limits = Limits();
         var run = Running(clock, limits: new(limits.MaxDuration, limits.PreparationTimeout, TimeSpan.FromSeconds(3),
             limits.PlannerTimeout, limits.WaitTimeout, limits.ActionTimeout, limits.MaxActions, limits.MaxDecisions,
             limits.RecoveryDecisions, limits.MaxEvidenceItems));
         var origin = reason == RunReason.ActionsExhausted ? RunOrigin.Budget : RunOrigin.Condition;
-        run.Evaluate(candidates: [new(reason, RunPhase.Execution, origin)]);
+        if (reason == RunReason.GoalSatisfied) run.Evaluate(Unit(), TimeSpan.Zero);
+        else run.Evaluate(candidates: [new(reason, RunPhase.Execution, origin)]);
         var cleanup = new OwnedCleanup();
         var completed = 0;
-        foreach (var stage in new[] { CleanupStage.Diagnostics, CleanupStage.InputRelease, CleanupStage.InputRelease,
-            CleanupStage.ResourceRelease, CleanupStage.OwnershipRelease, CleanupStage.OwnershipRelease, CleanupStage.OwnershipRelease })
+        CleanupStage[] afterPrimary = stageCount == 8
+            ? [CleanupStage.Diagnostics, CleanupStage.InputRelease, CleanupStage.InputRelease, CleanupStage.ResourceRelease,
+                CleanupStage.OwnershipRelease, CleanupStage.OwnershipRelease, CleanupStage.OwnershipRelease]
+            : [CleanupStage.Diagnostics, CleanupStage.InputRelease, CleanupStage.InputRelease, CleanupStage.InputRelease,
+                .. Enumerable.Repeat(CleanupStage.ResourceRelease, stageCount - 7),
+                CleanupStage.OwnershipRelease, CleanupStage.OwnershipRelease];
+        foreach (var stage in afterPrimary)
             cleanup.Register(stage, _ => { completed++; return ValueTask.FromResult(true); });
 
         var directory = Path.Combine(AppContext.BaseDirectory, "primary-share-" + Guid.NewGuid().ToString("N"));
@@ -177,18 +186,41 @@ public sealed partial class RunTests
             var outcome = await cleanup.CompleteAsync(run, clock, confirmPrimary: (snapshot, token) =>
                 ValueTask.FromResult(store.ConfirmPrimary(snapshot, [], [], token).Saved));
             var first = Assert.Single(stages.Snapshot(), e => e.Phase == "cleanup.stage.start" && e.Detail == (int)CleanupStage.PrimarySnapshot);
-            Assert.Equal(first.Remaining!.Value / 8, first.Budget);
-            Assert.InRange(first.Budget!.Value, 1, TimeSpan.FromMilliseconds(375).Ticks);
+            Assert.Equal(first.Remaining!.Value / stageCount, first.Budget);
+            Assert.InRange(first.Budget!.Value, 1, TimeSpan.FromSeconds(3).Ticks / stageCount);
             Assert.Equal(TimeSpan.FromMilliseconds(elapsedMs), clock.Elapsed);
             Assert.Equal(1, Assert.Single(save.Snapshot(), e => e.Phase == "primary.saved").Detail);
             Assert.Equal(new[] { PostProcessingReason.CleanupTimeout, PostProcessingReason.PrimarySnapshotFailed },
                 outcome.PostProcessing.Select(x => x.Reason));
             Assert.False(outcome.PostProcessingComplete);
             Assert.Equal(reason, outcome.Primary.Cause.Reason);
-            Assert.Equal(1, outcome.ExitCode);
-            Assert.Equal(7, completed);
+            Assert.Equal(reason == RunReason.GoalSatisfied ? ResultStatus.Passed : ResultStatus.Failed, outcome.Primary.Status);
+            Assert.Equal(reason == RunReason.GoalSatisfied ? 11 : 1, outcome.ExitCode);
+            Assert.Equal(stageCount - 1, completed);
+            await AssertLatePrimaryCliAsync(store, outcome);
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    private static async Task AssertLatePrimaryCliAsync(RunArtifactStore store, RunOutcome outcome)
+    {
+        // A late primary can exist on disk. Publishing the summary afterward must
+        // preserve both cleanup issues without inventing an artifact failure.
+        var persistence = store.Complete(outcome, [new(ArtifactKind.Trace, ArtifactState.NotExecuted),
+            new(ArtifactKind.Recording, ArtifactState.NotExecuted)], [], DateTimeOffset.UtcNow);
+        Assert.True(persistence.Saved);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.Equal(outcome.ExitCode, await CliApplication.WriteRunResultAsync(outcome, persistence, output, error, true));
+        using var command = JsonDocument.Parse(output.ToString());
+        var details = command.RootElement.GetProperty("details");
+        Assert.Equal(outcome.Primary.Status.ToString(), command.RootElement.GetProperty("status").GetString());
+        Assert.Equal(outcome.Primary.Cause.Reason.ToString(), command.RootElement.GetProperty("code").GetString());
+        Assert.False(details.GetProperty("postProcessingComplete").GetBoolean());
+        Assert.Equal("None", details.GetProperty("persistence").GetString());
+        Assert.Equal(["CleanupTimeout", "PrimarySnapshotFailed"],
+            details.GetProperty("postProcessing").EnumerateArray().Select(x => x.GetString()));
+        Assert.Contains("PostProcessingIncomplete: CleanupTimeout, PrimarySnapshotFailed", error.ToString());
     }
 
     // Controlled delay/clock injection, not the historical natural I/O failure.
@@ -223,26 +255,11 @@ public sealed partial class RunTests
             Assert.Equal(1, injected);
             Assert.Same(run.Primary, outcome.Primary);
             Assert.Equal(ResultStatus.Passed, outcome.Primary.Status);
+            Assert.Equal(RunReason.GoalSatisfied, outcome.Primary.Cause.Reason);
             Assert.Equal(new[] { PostProcessingReason.CleanupTimeout, PostProcessingReason.PrimarySnapshotFailed },
                 outcome.PostProcessing.Select(x => x.Reason));
             Assert.Equal(11, outcome.ExitCode);
-            // A late primary can exist on disk. Publishing the summary afterward must
-            // preserve both cleanup issues without inventing an artifact failure.
-            var persistence = store.Complete(outcome, [new(ArtifactKind.Trace, ArtifactState.OmittedOnSuccess),
-                new(ArtifactKind.Recording, ArtifactState.NotExecuted)], [], DateTimeOffset.UtcNow);
-            Assert.True(persistence.Saved);
-            using var output = new StringWriter();
-            using var error = new StringWriter();
-            Assert.Equal(11, await CliApplication.WriteRunResultAsync(outcome, persistence, output, error, true));
-            using var command = JsonDocument.Parse(output.ToString());
-            var details = command.RootElement.GetProperty("details");
-            Assert.Equal("Passed", command.RootElement.GetProperty("status").GetString());
-            Assert.Equal("GoalSatisfied", command.RootElement.GetProperty("code").GetString());
-            Assert.False(details.GetProperty("postProcessingComplete").GetBoolean());
-            Assert.Equal("None", details.GetProperty("persistence").GetString());
-            Assert.Equal(["CleanupTimeout", "PrimarySnapshotFailed"],
-                details.GetProperty("postProcessing").EnumerateArray().Select(x => x.GetString()));
-            Assert.Contains("PostProcessingIncomplete: CleanupTimeout, PrimarySnapshotFailed", error.ToString());
+            await AssertLatePrimaryCliAsync(store, outcome);
             var saved = Assert.Single(storage.Snapshot(), x => x.Phase == "primary.saved");
             Assert.Equal(1, saved.Detail);
             Assert.True(File.Exists(Path.Combine(store.DirectoryPath, "primary.json")));
