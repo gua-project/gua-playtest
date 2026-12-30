@@ -2,7 +2,8 @@ param([Parameter(Mandatory)][string]$Rid)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
-$stage = Join-Path $root ('artifacts/smoke-' + $Rid + '-' + [guid]::NewGuid().ToString('N'))
+# Leave room for .store/<package>/<version>/.../runtimes/<rid>/native on Windows.
+$stage = Join-Path $root ('artifacts/smoke-' + $Rid + '-' + [IO.Path]::GetRandomFileName())
 New-Item -ItemType Directory -Path $stage | Out-Null
 $project = 'src/Gua.Playtest.Cli/Gua.Playtest.Cli.csproj'
 function Invoke-Dotnet([string[]]$Arguments) {
@@ -520,6 +521,6 @@ Assert-PackagedDashboard $toolExe 'tool'
     guaCommit = 'f2800d9167b0784383bda32759ee6103a55cbec0'
     archiveSha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
     checks = $records
-    scope = 'Actual archive and fresh Tool offline checks. Windows also runs scripted Explore, candidate trial, adoption and Replay through the local Gua bridge. No engine or live Planner.'
+    scope = 'Actual archive and fresh Tool offline checks. Windows also runs scripted Explore, candidate trial, adoption and Replay through the local Gua bridge. Exits 4 and 10 use a consumer of the shipped assemblies. No engine or live Planner.'
 } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $stage 'evidence.json') -Encoding utf8NoBOM
 Write-Output "Package smoke passed: $stage"
