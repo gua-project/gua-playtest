@@ -65,7 +65,7 @@
 
 ## 配布手順と照合する
 
-1. 新しい checkout で CI の順にロック復元、Release ビルド、`scripts/test-projects.ps1`、`scripts/package-smoke.ps1 -Rid <RID>`、`scripts/contract-smoke.ps1` を実行します。`scripts/check-delivery.ps1` 単体は対応表を検査します。CI は新しい TRX を添えて索引を書き出します。
+1. Git LFS と PowerShell 7、.NET 10 SDK を用意します。新しい checkout で CI の順にロック復元、Release ビルド、`scripts/test-projects.ps1`、`scripts/package-smoke.ps1 -Rid <RID>`、`scripts/contract-smoke.ps1` を実行します。`scripts/check-delivery.ps1` 単体は対応表を検査します。CI は新しい TRX を添えて索引を書き出します。
 2. `SHA256SUMS` と配布物を同じ階層構成で取り出し、ZIP と `feed/*.nupkg` を照合します。新たに展開した ZIP と、新しい tool-path に導入した Tool を個別に使います。smoke 内の展開先には意図的な native 欠落試験があります。
 3. 開発用のソース、ゲーム、Codex、Node に頼らず、各配布物内の `guide/README.md` で静的検証を済ませます。実行時だけ指定した Godot とアドオンを用意します。ゲームの印字を、CLI の Goal 判定とは独立に各 1 回照合します。探索、[候補・試行・採用](replay-plan-evidence.md)、別 Run のリプレイが全て終わったら、同じ PowerShell セッションから次の検証用スクリプトに結果を渡します。スクリプトは採用を行いません。
 
@@ -75,6 +75,12 @@
 ```
 
 `check-sample-evidence.ps1` は三つの Run ID、`acceptedRunId`、`acceptedTrialId`、Goal・後処理、実行バージョン、Trace / Recording / Scenario / Plan の対応、試行と再生の実効 Environment、操作と判断数を照合します。ゲーム側ログと入力・出力の SHA-256 を記録し、秘密値や Plan の管理キーは出力しません。検証には自分で生成した私有ディレクトリを使います。Run やゲームログの一括アップロードは避けてください。
+
+### 起動済みゲームの別試験
+
+Windows x64 の `f52fb28` では、通常サンプルのコピーを使い、Godot 4.7 通常版と Gua 1.5.5 で認証を確認しました。`playtest-build.<buildId>` を UI に 1 件加え、`start_network_inspector_bridge` を 127.0.0.1 に限定します。試験専用の端末 UUID と一時キーを使い、[登録と観測](cli.md#開発用-runtime-の-lan-観測) の後に `click-run --network-profile` で Start を押します。`RuntimeBuildObserved`、`Passed / GoalSatisfied`、ゲーム側の操作 1 回、後処理完了、接続元が所有しないゲームの生存を確認します。実行後は起動した側でゲームと試験キーを片付けます。
+
+ZIP の headless と Tool の OpenGL 実行を分け、後者は描画後の 640 × 360 フレームが操作前後で変わることも照合しました。フレーム変化だけで Goal の合否を決めません。物理端末、LAN 越し、TLS 接続はこの試験に含みません。
 
 ### 保存、秘密と容量
 
@@ -86,4 +92,6 @@
 
 [#26 の検証手順](dashboard-verification.md) の `dashboard-sample.ps1` には配布 CLI を指定します。異なる 2 つの EXE で開始成功 2 件と異なる期待値による失敗 1 件を作り、`dashboard-browser.mjs` を ZIP・Tool 別の出力先で実行します。ブラウザ自動化に使う Node や Playwright は CLI の利用要件に含みません。`PLAYTEST_CONSUMER_PATH` を OS と dotnet のみに絞り、一覧・未実行・履歴・レポート・Trace の表示と保存データの非変更を確認します。旧定義と識別不明は応答を差し替え、終了 11 や保存欠損は専用ルートの試験記録で検査します。
 
-実 AI は [#13](https://github.com/gua-project/gua-playtest/issues/13) と [#15](https://github.com/gua-project/gua-playtest/issues/15) の実行経路と許可が前提です。現行 CLI は `--provider codex` を実行前に拒否します。[GPT-Live](live-planner.md) の映像共有はこの Recording 経路に接続されていません。対応する隔離環境、公開範囲、認証と費用への同意がそろった段階で初めて実モデルを使い、提案の文言を固定せず、操作の許可と上限、ゲーム側の事実、Goal、同じ記録を使う AI なしの試行・採用・再生を確認します。実モデルの証拠がなければ `AT-DELIVERY-003` は未完了です。
+追加の QA 進捗の照合は [検証手順に指定された版](dashboard-verification.md) を別途ビルドして行います。配布版 `Gua.Reporting 1.0.1` には検証用の `ValidatePlaytestProgressAsync` がありません。`7c4dd14` での照合成功を公開パッケージの機能や本番への送信に数えません。
+
+実 AI は [#13](https://github.com/gua-project/gua-playtest/issues/13) と [#15](https://github.com/gua-project/gua-playtest/issues/15) の実行経路と許可が前提です。現行 CLI は `explore-run --provider codex` を実行前に拒否します。[GPT-Live](live-planner.md) の映像共有はこの Recording 経路に接続されていません。対応する隔離環境、公開範囲、認証と費用への同意がそろった段階で初めて実モデルを使い、提案の文言を固定せず、操作の許可と上限、ゲーム側の事実、Goal、同じ記録を使う AI なしの試行・採用・再生を確認します。実モデルの証拠がなければ `AT-DELIVERY-003` は未完了です。

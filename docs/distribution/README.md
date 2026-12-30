@@ -149,13 +149,14 @@ if ($LASTEXITCODE) { throw 'Check Replay report' }
 | `report`、`dashboard` | 保存 Run、関連ファイル、HTML 閲覧用のブラウザ。Dashboard には登録一覧と成果物ルートも用意 | 読み取りと表示。失敗 Run も閲覧可能。ゲーム、Codex、ソース、Node、Web ビルドは不要 |
 | `replay` | 対応するゲーム、Gua native、固定した Scenario / Recording / Plan、Environment、実行権限 | 操作の完走と Goal を別に評価。試行と採用後の実行ともに Codex 不要 |
 | `scripted-explore-run` | 上記のゲーム・接続環境と明示した Player UI。Plan は不要 | 1 回の台本クリックと公式 Recording。本書の候補作成に使用 |
-| `explore` | 対応した Planner の設定、公開範囲と操作の許可、有限の予算 | `--planner-script` は台本。`--provider codex` は現 CLI で `CodexRuntimeUnavailable`。自動インストール・認証・他方式への切替はしない |
+| `explore --planner-script` | Windows のゲーム、許可した操作と公開観測、有限の予算、台本 | 複数判断の台本探索。無指定では実ゲーム用の Planner を自動選択しない |
+| `explore-run --provider` | 対応する Windows の Player と明示した提案元。Live には映像共有と課金の同意、標準入力からの認証も必要 | `scripted` は台本。`codex` は現 CLI で `CodexRuntimeUnavailable`。自動インストール・他方式への切替はしない |
 
 ### ゲーム、接続と権限
 
 - **ゲーム作者**は開発用 Gua で必要な UI ID、型、許可する操作とプロファイルを公開します。`Player` はプレイヤーに見せてよい情報に絞り、`Debug` の追加情報は信頼した検証用に限ります。判定用の非公開情報、Setup、内部制御を Planner に渡しません。`Player` の指定でゲーム側の公開上限や remote OFF は変更できません。
 - **実行者**は信頼できる起動物、保存先、操作 ID、読取項目、時間・操作数を指定します。`launch` は自分で起動したプロセスを所有し、終了時に回収します。上の例はローカルの IPv4 ループバックで、EXE のハッシュ、待受プロセスの所有者と接続先を検査します。共有キーによる LAN 認証は使いません。ゲームを実行する OS アカウントやネットワークは隔離されないため、無関係な秘密を含まない環境で実行します。
-- **起動済みゲームへの接続**は対応コマンドで `--network-profile` を使います。開発用 Network モードで端末ごとにキーを発行し、`runtime-network store-key --profile <絶対パス>` の標準入力から登録します。Windows はパイプ入力で資格情報マネージャー、macOS はキーチェーンを使います。`runtime-network observe --profile <絶対パス>` で認証・ビルドを確認し、Environment の `connection.endpoint` と `buildId` を合わせ、`connection.credential` は省略します。`attach` で借りたプロセスを終了・リセットしません。画面の前面化、初期状態の復元、テスト用セーブの分離は端末側の責任です。
+- **起動済みゲームへの接続**は対応コマンドで `--network-profile` を使います。開発用 Network モードでゲームは UI に `playtest-build.<buildId>` を 1 つだけ公開します。端末 UUID `device`、接続先 `endpoint`、隔離した LAN かどうかを示す `trustedIsolatedLan` と実ビルド `build` をローカルプロファイルに設定します。`ws` は信頼した隔離網に限り、通常は `wss` を使います。端末ごとに小文字の 16 進数 64 桁の共有キーを発行し、`runtime-network store-key --profile <絶対パス>` の標準入力から登録します。Windows はパイプ入力で資格情報マネージャー、macOS はキーチェーンを使います。`runtime-network observe --profile <絶対パス>` で認証・ビルドを確認し、Environment の `connection.endpoint` と `buildId` を合わせ、`connection.credential` は省略します。`attach` で借りたプロセスを終了・リセットしません。画面の前面化、初期状態の復元、テスト用セーブの分離は端末側の責任です。
 - **Setup** は開始時に必要な状態を宣言します。利用するコマンドで対応する条件と読み取りを許可します。条件を確かめられない場合はプレイを開始しません。開始前のロードには別途承認した手順が必要です。`current` や接続のリセットはセーブの復元を保証しません。
 
 ### 保存と公開
@@ -187,14 +188,16 @@ Ctrl+C の後は停止、入力解除、保存と所有プロセスの回収を�
 
 ## 動作の確認範囲
 
-この開発版の配布候補は 4 RID です。`CI` は同じコミットと RID の `foundation` ジョブが成功し、`evidence.json` で実行を確認できた範囲に限ります。空欄や他の版の記録から対応を推定しないでください。実ゲームの欄は配布サンプルで確認した経路です。
+この開発版の配布候補は 4 RID です。`CI` は同じコミットと RID の `foundation` ジョブが成功し、`evidence.json` で実行を確認できた範囲に限ります。空欄や他の版の記録から対応を推定しないでください。実ゲームの欄は配布サンプルと、認証用のビルド表示と待受を追加した検証用コピーで確認した経路です。
 
 | RID | ZIP / Tool / NuGet | native・schema・Viewer | ゲーム起動 | 起動済みへの接続 | 描画 / headless | Planner |
 | --- | --- | --- | --- | --- | --- | --- |
-| win-x64 | Windows x64 で実行 | 実行・Chromium で閲覧 | Godot 4.7 | 未確認 | 描画未確認 / 実行 | Player の台本 |
+| win-x64 | Windows x64 で実行 | 実行・Chromium で閲覧 | Godot 4.7 | 認証付きループバックで `click-run` | 接続時に OpenGL 描画 / 起動・接続で headless | Player の台本 |
 | linux-x64 | WSL2 Ubuntu 26.04 で実行 | 同環境で照合・HTML 生成 | 未確認 | 未確認 | 両方未確認 | 隔離プローブのみ |
 | osx-x64 | CI | CI で照合 | 未確認 | 未確認 | 両方未確認 | 未確認 |
 | osx-arm64 | CI | CI で照合 | 未確認 | 未確認 | 両方未確認 | 未確認 |
+
+Windows の起動例は通常版の headless です。起動済みゲームでは ZIP で headless、Tool で OpenGL のフレーム変化と終了後のプロセス生存を確認しました。別の端末、実 LAN や iOS は未確認です。
 
 CLI とライブラリは `0.1.0-dev`、実行時の Gua は `1.5.5`（ABI 1、protocol 2、`f2800d9167b0784383bda32759ee6103a55cbec0`）です。`doctor --native` は 3 つの native ライブラリと manifest、Core / Runtime の版、`GuaDistribution.ViewerMetadata` の参照元を照合します。任意の別版を混ぜず、欠損時は一式を再展開します。`run.json` の `versions` と配布物の SHA-256 を実行記録に添えてください。
 
