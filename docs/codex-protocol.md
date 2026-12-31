@@ -192,14 +192,19 @@ private actions. Runner and the provider check read and action counts against
 `maxObservationNodes`, and the serialized UTF-8 size of each of the observation
 and definition documents against `maxObservationBytes`. The provider checks
 the redacted projection again before writing to stdio. Changing a Run, request
-or observation ID aborts the exchange. The host owns allowed reads, effective
+or observation ID, a feedback code or its related request ID aborts the
+exchange before the turn starts. The host owns allowed reads, effective
 limits and redaction of game and user secrets.
 
 The provider independently rejects a model argument containing the credential
 and checks decoded JSON keys and values before sending the projection. The
-bridge rechecks the current credential before the HTTP request and checks
-the returned decision against both the request and current credentials. The
-host drops the request key reference on permit revocation. Neither the key nor
+bridge rechecks the current credential before the HTTP request. It buffers
+the [Responses event stream](https://developers.openai.com/api/docs/guides/streaming-responses/)
+up to 4 MiB and waits for its end before sending any response body to the
+isolated process. The turn deadline and cancellation still apply. A request or
+current credential reflected in the stream, decoded JSON or joined text deltas
+is rejected. The host checks the final decision independently and drops the
+request key reference on permit revocation. Neither the key nor
 the model's raw response belongs in Trace. The first turn
 includes the setup messages in its message budget. A budget with fewer than
 two remaining messages cannot cover both the turn-start response and completion,

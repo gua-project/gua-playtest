@@ -145,6 +145,7 @@ public sealed class CodexAppServer : ICodexDecisionBackend, IAsyncDisposable
             var reply = await backend.DecideAsync(snapshot, linked.Token).ConfigureAwait(false);
             linked.Token.ThrowIfCancellationRequested();
             if (bridge.Limited) reply = new(CodexReplyStatus.UsageLimit, Usage: reply.Usage);
+            if (bridge.Rejected) reply = new(CodexReplyStatus.OutputInvalid, Usage: reply.Usage);
             if (reply.Status == CodexReplyStatus.Completed && !bridge.Delivered)
                 reply = new(CodexReplyStatus.ConnectionFailure, Usage: reply.Usage);
             if (reply.Status == CodexReplyStatus.Completed &&

@@ -133,10 +133,12 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
             if (requests.Count > 1) messages = 0;
             pendingTurnEvents.Clear(); pendingBytes = 0;
             var projected = JsonNode.Parse(ContractJson.Serialize(input)) ?? throw new ProtocolException();
+            var feedback = projected["feedback"]?.DeepClone();
             RedactInput(projected);
             if (projected["runId"]?.GetValue<string>() != input.RunId ||
                 projected["decisionRequestId"]?.GetValue<string>() != input.DecisionRequestId ||
-                projected["basedOnObservationId"]?.GetValue<string>() != input.BasedOnObservationId)
+                projected["basedOnObservationId"]?.GetValue<string>() != input.BasedOnObservationId ||
+                !JsonNode.DeepEquals(projected["feedback"], feedback))
                 throw new ProtocolException();
             // A redactor may suppress a whole string. Never publish a changed ID or an unusable label.
             if (projected["checkpoints"] is JsonArray labels)

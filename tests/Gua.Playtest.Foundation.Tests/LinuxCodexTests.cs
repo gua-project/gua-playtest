@@ -254,21 +254,30 @@ public sealed partial class LinuxCodexTests
     {
         var scratch = Directory.CreateTempSubdirectory("gua-model-");
         var path = Path.Combine(scratch.FullName, "model.sock");
-        var model = new Responses();
+        var key = "synthetic-key";
+        var model = new Responses
+        {
+            Propose = count =>
+            {
+                if (count is not (2 or 3)) return PlayerUiExplore.ClickDecision("purchase");
+                Volatile.Write(ref key, "replacement-key");
+                return PlayerUiExplore.ClickDecision(count == 2 ? "synthetic-key" : "replacement-key");
+            }
+        };
         var resolved = 0;
         try
         {
             await using var bridge = new CodexModelBridge(path, "gpt-5.4-mini", () =>
             {
                 ++resolved;
-                return "synthetic-key";
+                return Volatile.Read(ref key);
             }, model);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             var token = deadline.Token;
             var text = ContractJson.Serialize(PlannerGateTests.ProjectLabels());
             var schema = CodexAppServer.DecisionSchema();
             var permit = JsonSerializer.SerializeToElement(new { input = new[] { new { text } }, outputSchema = schema });
-            async Task Send(string data, JsonObject format)
+            async Task<string> Send(string data, JsonObject format)
             {
                 var body = JsonSerializer.SerializeToUtf8Bytes(new
                 {
@@ -283,12 +292,14 @@ public sealed partial class LinuxCodexTests
                 using var client = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
                 await client.ConnectAsync(new UnixDomainSocketEndPoint(path), token);
                 using var stream = new NetworkStream(client);
+                using var response = new MemoryStream();
                 try
                 {
                     await stream.WriteAsync(bytes, token);
-                    await stream.CopyToAsync(Stream.Null, token);
+                    await stream.CopyToAsync(response, token);
                 }
                 catch (IOException) { /* Rejected sockets may close before reading the payload. */ }
+                return Encoding.UTF8.GetString(response.ToArray());
             }
             await Send(text, schema);
             bridge.Arm(permit, token);
@@ -300,10 +311,39 @@ public sealed partial class LinuxCodexTests
             Assert.Empty(model.Requests);
             Assert.Equal(0, resolved);
             bridge.Arm(permit, token);
-            await Send(text, schema);
+            Assert.Contains("purchase", await Send(text, schema));
+            Assert.Equal(2, resolved); // Before the request and before the response crosses the socket.
             await Send(text, schema);
             Assert.DoesNotContain("PRIVATE_MARKER", Assert.Single(model.Requests));
-            Assert.Equal(1, resolved);
+            Assert.Equal(2, resolved);
+            for (var index = 2; index <= 3; index++)
+            {
+                bridge.Revoke();
+                Volatile.Write(ref key, "synthetic-key");
+                bridge.Arm(permit, token);
+                var response = await Send(text, schema);
+                Assert.Equal(index, model.Requests.Count);
+                Assert.DoesNotContain("synthetic-key", response);
+                Assert.DoesNotContain("replacement-key", response);
+                Assert.DoesNotContain("response.output", response);
+                Assert.True(bridge.Rejected);
+                Assert.False(bridge.Delivered);
+            }
+            // An oversized stream starts with the same valid purchase as the
+            // exact-limit control. Even that prefix must stay off the socket.
+            const int maximum = 4 * 1024 * 1024;
+            Volatile.Write(ref key, "synthetic-key");
+            bridge.Revoke();
+            model.ResponseBytes = maximum;
+            bridge.Arm(permit, token);
+            Assert.Contains("purchase", await Send(text, schema));
+            Assert.True(bridge.Delivered);
+            bridge.Revoke();
+            model.ResponseBytes = maximum + 1;
+            bridge.Arm(permit, token);
+            Assert.Empty(await Send(text, schema));
+            Assert.False(bridge.Delivered);
+            Assert.Equal(5, model.Requests.Count);
         }
         finally { File.Delete(path); scratch.Delete(); }
     }
@@ -390,6 +430,7 @@ public sealed partial class LinuxCodexTests
         public Func<int, JsonObject>? Propose { get; init; }
         public bool Block { get; init; }
         public bool OmitUsage { get; set; }
+        public int? ResponseBytes { get; set; }
         public TaskCompletionSource? LateReply { get; init; }
         public bool Invalid { get; set; }
         public HttpStatusCode? Error { get; init; }
@@ -434,6 +475,11 @@ public sealed partial class LinuxCodexTests
                 + (OmitUsage
                     ? Event(new { type = "response.completed", response = new { id, status = "completed" } })
                     : Event(new { type = "response.completed", response = new { id, status = "completed", usage } }));
+            if (ResponseBytes is int size)
+            {
+                sse = (sse + ":").PadRight(size - 2) + "\n\n";
+                Assert.Equal(size, Encoding.UTF8.GetByteCount(sse));
+            }
             var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") };
             LateReply?.TrySetResult();
             return response;

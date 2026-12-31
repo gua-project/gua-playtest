@@ -1346,12 +1346,18 @@ public sealed class CodexProtocolTests
     [InlineData("run-1")]
     [InlineData("request-1")]
     [InlineData("observation-1")]
-    public async Task RedactionCannotRebindAnExchange(string identity)
+    [InlineData("request-old", "request-1")]
+    [InlineData("PermissionDenied", "Approved")]
+    public async Task RedactionCannotRebindAnExchange(string identity, string replacement = "different-id")
     {
         var transport = Started();
         transport.Add(Completed(Decision()));
-        var backend = Backend(transport, value => value == identity ? "different-id" : value);
-        var reply = await backend.DecideAsync(Input(), default);
+        var backend = Backend(transport, value => value == identity ? replacement : value);
+        var input = Input() with
+        {
+            Feedback = [new JsonObject { ["code"] = "PermissionDenied", ["relatedDecisionRequestId"] = "request-old" }]
+        };
+        var reply = await backend.DecideAsync(input, default);
         Assert.Equal(CodexReplyStatus.OutputInvalid, reply.Status);
         Assert.Null(reply.CompletedJson);
         Assert.DoesNotContain(transport.Writes, line => line.Contains("turn/start", StringComparison.Ordinal));

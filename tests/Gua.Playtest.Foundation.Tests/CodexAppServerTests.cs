@@ -12,6 +12,32 @@ namespace Gua.Playtest.Foundation.Tests;
 public sealed class CodexAppServerTests
 {
     [Theory]
+    [InlineData("data: {\"text\":\"purchase\"}\n\ndata: [DONE]\n\n", false)]
+    [InlineData("data: {\"delta\":\"synthetic-\"}\n\ndata: {\"delta\":\"other\"}\n\n", false)]
+    [InlineData(": synthetic-key\n\ndata: {}\n\n", true)]
+    [InlineData("data: {\"synthetic\\u002Dkey\":123}\n\n", true)]
+    [InlineData("data: {\"text\":\"{\\\"id\\\":\\\"replacement\\\\u002Dkey\\\"}\"}\n\n", true)]
+    [InlineData("data: {\"delta\":\"synthe\"}\r\n\r\ndata: {\"delta\":\"tic-key\"}\r\n\r\n", true)]
+    [InlineData("data: {\"delta\":\"replacement\\\\u00\"}\n\ndata: {\"delta\":\"2dkey\"}\n\n", true)]
+    public async Task ResponseFilterChecksTheEntireStreamBeforeTransfer(string events, bool expected)
+    {
+        Assert.Equal(expected, await CodexModelBridge.ReflectsCredentialAsync(Encoding.UTF8.GetBytes(events),
+            "synthetic-key", "replacement-key", default));
+    }
+
+    [Fact]
+    public async Task ResponseFilterHonorsCancellationAndRejectsInvalidData()
+    {
+        var token = new CancellationToken(canceled: true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            CodexModelBridge.ReflectsCredentialAsync([], "key", "key", token));
+        await Assert.ThrowsAnyAsync<JsonException>(() =>
+            CodexModelBridge.ReflectsCredentialAsync("data: not-json\n\n"u8.ToArray(), "key", "key", default));
+        await Assert.ThrowsAsync<DecoderFallbackException>(() =>
+            CodexModelBridge.ReflectsCredentialAsync([0xFF], "key", "key", default));
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]

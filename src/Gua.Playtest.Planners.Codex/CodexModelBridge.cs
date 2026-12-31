@@ -1,9 +1,11 @@
 using System.Buffers.Binary;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Net.ServerSentEvents;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Gua.Playtest.Planners.Codex;
 
@@ -21,6 +23,7 @@ internal sealed class CodexModelBridge : IAsyncDisposable
         // even if the environment changes during inference.
         internal volatile string? RequestKey;
         internal volatile bool Limited;
+        internal volatile bool Rejected;
         internal volatile bool Delivered;
     }
     private readonly Socket listener = new(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -39,6 +42,7 @@ internal sealed class CodexModelBridge : IAsyncDisposable
     internal bool HasCredential => ResolveCredential() is not null;
     internal bool IsListening => !loop.IsCompleted;
     internal bool Limited => Volatile.Read(ref permit)?.Limited == true;
+    internal bool Rejected => Volatile.Read(ref permit)?.Rejected == true;
     internal bool Delivered => Volatile.Read(ref permit)?.Delivered == true;
 
     // The provider's own secret must stay out of public data even when the
@@ -51,14 +55,48 @@ internal sealed class CodexModelBridge : IAsyncDisposable
             original is not null && original != key && ContainsCredential(json, original);
     }
 
-    private static bool ContainsCredential(byte[] json, string key)
+    private static bool ContainsCredential(byte[] json, string key) =>
+        ContainsString(json, value => value.Contains(key, StringComparison.Ordinal));
+
+    private static bool ContainsString(byte[] json, Func<string, bool> matches, StringBuilder? deltas = null)
     {
         var reader = new Utf8JsonReader(json);
+        bool delta = false;
         while (reader.Read())
-            if (reader.TokenType is JsonTokenType.String or JsonTokenType.PropertyName &&
-                reader.GetString()!.Contains(key, StringComparison.Ordinal))
-                return true;
+        {
+            if (reader.TokenType is JsonTokenType.String or JsonTokenType.PropertyName)
+            {
+                var value = reader.GetString()!;
+                if (matches(value)) return true;
+                if (delta && reader.TokenType == JsonTokenType.String) deltas?.Append(value);
+            }
+            delta = reader.TokenType == JsonTokenType.PropertyName && reader.ValueTextEquals("delta"u8);
+        }
         return false;
+    }
+
+    // No part of a reflected credential may reach the child before validation.
+    // Check event metadata, decoded JSON and the decision text across SSE deltas.
+    internal static async Task<bool> ReflectsCredentialAsync(byte[] body, string requestKey, string currentKey,
+        CancellationToken token)
+    {
+        bool Matches(string value) => value.Contains(requestKey, StringComparison.Ordinal) ||
+            currentKey != requestKey && value.Contains(currentKey, StringComparison.Ordinal);
+        bool MatchesText(string value) => Matches(value) ||
+            // A JSON decision inside an SSE string can itself contain Unicode escapes.
+            value.Contains("\\u", StringComparison.Ordinal) && Matches(Regex.Replace(value,
+                @"\\u([0-9a-fA-F]{4})", m => ((char)Convert.ToInt32(m.Groups[1].Value, 16)).ToString()));
+
+        token.ThrowIfCancellationRequested();
+        if (MatchesText(new UTF8Encoding(false, true).GetString(body))) return true;
+        var deltas = new StringBuilder();
+        using var stream = new MemoryStream(body, writable: false);
+        await foreach (var item in SseParser.Create(stream).EnumerateAsync(token).ConfigureAwait(false))
+        {
+            if (item.Data == "[DONE]") continue;
+            if (ContainsString(Encoding.UTF8.GetBytes(item.Data), MatchesText, deltas)) return true;
+        }
+        return MatchesText(deltas.ToString());
     }
 
     private const string Instructions = """
@@ -158,18 +196,21 @@ internal sealed class CodexModelBridge : IAsyncDisposable
                     await connection.WriteAsync("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), token).ConfigureAwait(false);
                     continue;
                 }
+                const int maximum = 4 * 1024 * 1024;
+                await response.Content.LoadIntoBufferAsync(maximum, token).ConfigureAwait(false);
+                var body = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+                var latest = ResolveCredential();
+                if (body.Length > maximum || latest is null) continue;
+                if (await ReflectsCredentialAsync(body, key, latest, token).ConfigureAwait(false))
+                {
+                    current.Rejected = true;
+                    await connection.WriteAsync("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), token).ConfigureAwait(false);
+                    continue;
+                }
+                token.ThrowIfCancellationRequested();
                 current.Delivered = true;
                 await connection.WriteAsync("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"u8.ToArray(), token).ConfigureAwait(false);
-                await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-                var buffer = new byte[16384];
-                int remaining = 4 * 1024 * 1024;
-                while (remaining > 0)
-                {
-                    var read = await stream.ReadAsync(buffer.AsMemory(0, Math.Min(remaining, buffer.Length)), token).ConfigureAwait(false);
-                    if (read == 0) break;
-                    await connection.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
-                    remaining -= read;
-                }
+                await connection.WriteAsync(body, token).ConfigureAwait(false);
             }
             catch (Exception) { /* Close the socket. Never echo request, response or credential diagnostics. */ }
         }
