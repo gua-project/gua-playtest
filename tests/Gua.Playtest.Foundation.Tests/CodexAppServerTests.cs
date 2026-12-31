@@ -11,6 +11,58 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed class CodexAppServerTests
 {
+    // A truncated stream can end before the complete item repeats its text.
+    internal const string InterleavedCredential =
+        "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"synthetic-\"}\n\n" +
+        "data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"reason\",\"output_index\":1,\"summary_index\":0,\"delta\":\"x\"}\n\n" +
+        "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"key\"}\n\n";
+
+    [Theory]
+    [InlineData(InterleavedCredential, true)]
+    [InlineData("data: {\"text\":\"purchase\"}\n\ndata: [DONE]\n\n", false)]
+    [InlineData("data: {\"delta\":\"synthetic-\"}\n\ndata: {\"delta\":\"other\"}\n\n", false)]
+    [InlineData(": synthetic-key\n\ndata: {}\n\n", true)]
+    [InlineData("data: {\"synthetic\\u002Dkey\":123}\n\n", true)]
+    [InlineData("data: {\"text\":\"{\\\"id\\\":\\\"replacement\\\\u002Dkey\\\"}\"}\n\n", true)]
+    [InlineData("data: {\"delta\":\"synthe\"}\r\n\r\ndata: {\"delta\":\"tic-key\"}\r\n\r\n", true)]
+    [InlineData("data: {\"delta\":\"replacement\\\\u00\"}\n\ndata: {\"delta\":\"2dkey\"}\n\n", true)]
+    public async Task ResponseFilterChecksTheEntireStreamBeforeTransfer(string events, bool expected)
+    {
+        Assert.Equal(expected, await CodexModelBridge.ReflectsCredentialAsync(Encoding.UTF8.GetBytes(events),
+            "synthetic-key", "replacement-key", default));
+    }
+
+    [Theory]
+    [InlineData("other", 0, 0)]
+    [InlineData("msg", 1, 0)]
+    [InlineData("msg", 0, 1)]
+    public async Task InterleavedOutputPartsCannotHideCredentials(string item, int output, int content)
+    {
+        var events = InterleavedCredential.Replace("response.reasoning_summary_text.delta", "response.output_text.delta")
+            .Replace("reason", item).Replace("\"output_index\":1", "\"output_index\":" + output)
+            .Replace("\"summary_index\":0", "\"content_index\":" + content);
+        Assert.True(await CodexModelBridge.ReflectsCredentialAsync(Encoding.UTF8.GetBytes(events),
+            "synthetic-key", "replacement-key", default));
+        Assert.False(await CodexModelBridge.ReflectsCredentialAsync(Encoding.UTF8.GetBytes(events.Replace("synthetic-", "normal-")),
+            "synthetic-key", "replacement-key", default));
+    }
+
+    [Fact]
+    public async Task ResponseFilterHonorsCancellationAndRejectsInvalidData()
+    {
+        var token = new CancellationToken(canceled: true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            CodexModelBridge.ReflectsCredentialAsync([], "key", "key", token));
+        await Assert.ThrowsAnyAsync<JsonException>(() =>
+            CodexModelBridge.ReflectsCredentialAsync("data: not-json\n\n"u8.ToArray(), "key", "key", default));
+        await Assert.ThrowsAnyAsync<JsonException>(() =>
+            CodexModelBridge.ReflectsCredentialAsync("data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n"u8.ToArray(), "key", "key", default));
+        await Assert.ThrowsAnyAsync<JsonException>(() =>
+            CodexModelBridge.ReflectsCredentialAsync("data: {\"delta\":\"one\",\"delta\":\"two\"}\n\n"u8.ToArray(), "key", "key", default));
+        await Assert.ThrowsAsync<DecoderFallbackException>(() =>
+            CodexModelBridge.ReflectsCredentialAsync([0xFF], "key", "key", default));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -46,13 +98,17 @@ public sealed class CodexAppServerTests
     [InlineData("private")]
     [InlineData("epoch")]
     [InlineData("duplicate")]
+    [InlineData("reads")]
+    [InlineData("actions")]
+    [InlineData("observationBytes")]
+    [InlineData("definitionBytes")]
     public void SchemaValidityAloneNeverAuthorizesPublishingAnObservation(string invalid)
     {
         var input = NonPublicInput(invalid);
         Assert.True(PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(input)), "plannerInput").IsValid);
-        Assert.Null(CodexAppServer.PublicSnapshot(input));
+        Assert.Null(PlannerExchange.PlayerSnapshot(input));
         var player = PlannerGateTests.ProjectLabels();
-        var snapshot = Assert.IsType<PlannerInputDocument>(CodexAppServer.PublicSnapshot(player));
+        var snapshot = Assert.IsType<PlannerInputDocument>(PlannerExchange.PlayerSnapshot(player));
         player.Observation["profile"] = "Debug";
         Assert.Equal("Player", snapshot.Observation["profile"]!.GetValue<string>());
     }
@@ -60,17 +116,74 @@ public sealed class CodexAppServerTests
     internal static PlannerInputDocument NonPublicInput(string invalid)
     {
         var input = PlannerGateTests.ProjectLabels() with { DecisionRequestId = "direct-" + invalid };
+        if (invalid == "reads")
+        {
+            var reads = input.Observation["reads"]!.AsArray();
+            var second = reads[0]!.DeepClone();
+            second["read"]!["field"] = "enabled";
+            reads.Add(second);
+            return input with { Limits = input.Limits with { MaxObservationNodes = 1 } };
+        }
+        if (invalid == "observationBytes")
+            return input with { Limits = input.Limits with { MaxObservationBytes = Size(input.Observation) - 1 } };
         var action = JsonNode.Parse("""
             {"id":"jump","description":"Jump","valueType":"button","active":true,
              "holdable":false,"bindings":[],"risk":"safe","requiresConfirmation":false}
             """)!.AsObject();
         var actions = input.ActionDefinitions["actions"]!.AsArray();
         actions.Add(action);
+        if (invalid == "actions")
+        {
+            var second = action.DeepClone();
+            second["id"] = "run";
+            actions.Add(second);
+            return input with { Limits = input.Limits with { MaxObservationNodes = 1 } };
+        }
+        if (invalid == "definitionBytes")
+        {
+            action["description"] = new string('a', 1024);
+            return input with { Limits = input.Limits with { MaxObservationBytes = Size(input.ActionDefinitions) - 1 } };
+        }
         if (invalid == "private") action["agentExposure"] = "private";
         else if (invalid == "duplicate") actions.Add(action.DeepClone());
         else if (invalid == "epoch") input.ActionDefinitions["sessionEpoch"] = 2;
         else input.Observation["profile"] = invalid;
         return input;
+    }
+
+    private static int Size(JsonObject value) => Encoding.UTF8.GetByteCount(value.ToJsonString());
+
+    [Theory]
+    [InlineData("reads")]
+    [InlineData("actions")]
+    [InlineData("observationBytes")]
+    [InlineData("definitionBytes")]
+    public void PublicSnapshotAcceptsTheExactObservationAndDefinitionCeilings(string bound)
+    {
+        var input = NonPublicInput(bound);
+        var limits = input.Limits with
+        {
+            MaxObservationNodes = Math.Max(input.Observation["reads"]!.AsArray().Count, input.ActionDefinitions["actions"]!.AsArray().Count),
+            MaxObservationBytes = Math.Max(Size(input.Observation), Size(input.ActionDefinitions))
+        };
+        Assert.NotNull(PlannerExchange.PlayerSnapshot(input with { Limits = limits }));
+    }
+
+    [Fact]
+    public void RawDefinitionBytesCountEvenWhenSchemaNormalizationShortensTheInput()
+    {
+        var input = NonPublicInput("definitionBytes");
+        var max = Size(input.ActionDefinitions);
+        input = input with { Limits = input.Limits with { MaxObservationBytes = max } };
+        var canonical = Encoding.UTF8.GetBytes(ContractJson.Serialize(input));
+        Assert.NotNull(PlannerExchange.ReadPlayerSnapshot(canonical));
+        input.ActionDefinitions["revision"] = JsonNode.Parse("1.0000");
+        var expanded = Encoding.UTF8.GetBytes(ContractJson.Serialize(input));
+        Assert.Equal(max + 5, Size(input.ActionDefinitions));
+        Assert.True(PlannerExchange.Validate(expanded, "plannerInput").IsValid);
+        Assert.Null(PlannerExchange.ReadPlayerSnapshot(expanded));
+        Assert.Null(PlannerExchange.PlayerSnapshot(input));
+        Assert.Null(PlannerExchange.ReadPlayerSnapshot([.. Encoding.UTF8.Preamble, .. expanded]));
     }
 
     [Fact]

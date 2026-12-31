@@ -14,8 +14,9 @@ using Xunit;
 namespace Gua.Playtest.Foundation.Tests;
 
 // Explicit opt-in. A real pinned executable and OS isolation, with a synthetic
-// model response only. No external API key or game is used by these tests.
-public sealed class LinuxCodexTests
+// model response only. The integration case also runs a local Gua fixture.
+[Collection("Preparation owner timing")]
+public sealed partial class LinuxCodexTests
 {
     private static string Binary => Environment.GetEnvironmentVariable("GUA_CODEX_TEST_BINARY")!;
     private sealed class LinuxCodexFactAttribute : FactAttribute
@@ -102,7 +103,8 @@ public sealed class LinuxCodexTests
         var model = new Responses();
         await using var server = await Open(model);
         var adapter = new CodexPlannerAdapter(server);
-        foreach (var invalid in new[] { "Debug", "Testing", "private", "epoch", "duplicate" })
+        foreach (var invalid in new[] { "Debug", "Testing", "private", "epoch", "duplicate",
+            "reads", "actions", "observationBytes", "definitionBytes" })
         {
             var direct = CodexAppServerTests.NonPublicInput(invalid);
             var adapted = direct with { DecisionRequestId = "adapter-" + invalid };
@@ -116,6 +118,68 @@ public sealed class LinuxCodexTests
         }
         Assert.Equal(CodexReplyStatus.Completed, (await server.DecideAsync(Input("public"), default)).Status);
         Assert.Single(model.Requests);
+    }
+
+    [LinuxCodexFact]
+    public async Task ReflectedProviderCredentialNeverBecomesModelInput()
+    {
+        var model = new Responses();
+        await using var server = await Open(model);
+        var input = Input("credential") with { Objective = "Do not publish synthetic-key" };
+        var reply = await server.DecideAsync(input, default);
+        Assert.Empty(model.Requests);
+        Assert.Equal(CodexReplyStatus.OutputInvalid, reply.Status);
+        Assert.Null(reply.CompletedJson);
+    }
+
+    [LinuxCodexFact]
+    public async Task CredentialIsNotAllowedInProcessArguments()
+    {
+        var model = new Responses();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var server = await CodexAppServer.StartAsync("run-1", Binary, "model-synthetic-key", Limits,
+                s => s, () => "synthetic-key", model, default);
+        });
+        Assert.Equal("CodexCredentialUnavailable", error.Message);
+        Assert.Empty(model.Requests);
+    }
+
+    [LinuxCodexFact]
+    public async Task ReflectedProviderCredentialNeverBecomesADecision()
+    {
+        foreach (var rotate in new[] { false, true })
+        {
+            var key = "synthetic-key";
+            var model = new Responses
+            {
+                Propose = _ =>
+                {
+                    if (rotate) Volatile.Write(ref key, "next-synthetic-key");
+                    return PlayerUiExplore.ClickDecision("synthetic-key");
+                }
+            };
+            await using var server = await CodexAppServer.StartAsync("run-1", Binary, "gpt-5.4-mini", Limits,
+                s => s, () => Volatile.Read(ref key), model, default);
+            var reply = await server.DecideAsync(Input("credential-output"), default);
+            Assert.Single(model.Requests);
+            Assert.Equal(CodexReplyStatus.OutputInvalid, reply.Status);
+            Assert.Null(reply.CompletedJson);
+            Assert.DoesNotContain("synthetic-key", reply.ToString());
+        }
+    }
+
+    [LinuxCodexFact]
+    public async Task RedactionCannotExceedTheOriginalObservationLimit()
+    {
+        var model = new Responses();
+        await using var server = await CodexAppServer.StartAsync("run-1", Binary, "gpt-5.4-mini", Limits,
+            s => s == "source-1" ? new string('x', 120) : s, () => "synthetic-key", model, default);
+        var input = Input("expanded");
+        input = input with { Limits = input.Limits with { MaxObservationBytes = Encoding.UTF8.GetByteCount(input.Observation.ToJsonString()) } };
+        var reply = await server.DecideAsync(input, default);
+        Assert.Empty(model.Requests);
+        Assert.Equal(CodexReplyStatus.OutputInvalid, reply.Status);
     }
 
     [LinuxCodexFact]
@@ -153,6 +217,20 @@ public sealed class LinuxCodexTests
     }
 
     [LinuxCodexFact]
+    public async Task MissingUsageOnALaterTurnIsNotReportedAsZero()
+    {
+        var model = new Responses();
+        await using var server = await Open(model);
+        var known = await server.DecideAsync(Input("measured"), default);
+        Assert.Equal(new CodexUsage(100, 20, 120), known.Usage);
+        model.OmitUsage = true;
+        var unknown = await server.DecideAsync(Input("unmeasured"), default);
+        Assert.Equal(CodexReplyStatus.Completed, unknown.Status);
+        Assert.Null(unknown.Usage);
+        Assert.Equal(2, model.Requests.Count);
+    }
+
+    [LinuxCodexFact]
     public async Task UpstreamErrorsAreTypedAndDoNotForwardRawDiagnosticsOrRetry()
     {
         foreach (var (status, expected) in new[]
@@ -176,21 +254,30 @@ public sealed class LinuxCodexTests
     {
         var scratch = Directory.CreateTempSubdirectory("gua-model-");
         var path = Path.Combine(scratch.FullName, "model.sock");
-        var model = new Responses();
+        var key = "synthetic-key";
+        var model = new Responses
+        {
+            Propose = count =>
+            {
+                if (count is not (2 or 3)) return PlayerUiExplore.ClickDecision("purchase");
+                Volatile.Write(ref key, "replacement-key");
+                return PlayerUiExplore.ClickDecision(count == 2 ? "synthetic-key" : "replacement-key");
+            }
+        };
         var resolved = 0;
         try
         {
             await using var bridge = new CodexModelBridge(path, "gpt-5.4-mini", () =>
             {
                 ++resolved;
-                return "synthetic-key";
+                return Volatile.Read(ref key);
             }, model);
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             var token = deadline.Token;
             var text = ContractJson.Serialize(PlannerGateTests.ProjectLabels());
             var schema = CodexAppServer.DecisionSchema();
             var permit = JsonSerializer.SerializeToElement(new { input = new[] { new { text } }, outputSchema = schema });
-            async Task Send(string data, JsonObject format)
+            async Task<string> Send(string data, JsonObject format)
             {
                 var body = JsonSerializer.SerializeToUtf8Bytes(new
                 {
@@ -205,12 +292,14 @@ public sealed class LinuxCodexTests
                 using var client = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
                 await client.ConnectAsync(new UnixDomainSocketEndPoint(path), token);
                 using var stream = new NetworkStream(client);
+                using var response = new MemoryStream();
                 try
                 {
                     await stream.WriteAsync(bytes, token);
-                    await stream.CopyToAsync(Stream.Null, token);
+                    await stream.CopyToAsync(response, token);
                 }
                 catch (IOException) { /* Rejected sockets may close before reading the payload. */ }
+                return Encoding.UTF8.GetString(response.ToArray());
             }
             await Send(text, schema);
             bridge.Arm(permit, token);
@@ -222,16 +311,62 @@ public sealed class LinuxCodexTests
             Assert.Empty(model.Requests);
             Assert.Equal(0, resolved);
             bridge.Arm(permit, token);
-            await Send(text, schema);
+            Assert.Contains("purchase", await Send(text, schema));
+            Assert.Equal(2, resolved); // Before the request and before the response crosses the socket.
             await Send(text, schema);
             Assert.DoesNotContain("PRIVATE_MARKER", Assert.Single(model.Requests));
-            Assert.Equal(1, resolved);
+            Assert.Equal(2, resolved);
+            for (var index = 2; index <= 3; index++)
+            {
+                bridge.Revoke();
+                Volatile.Write(ref key, "synthetic-key");
+                bridge.Arm(permit, token);
+                var response = await Send(text, schema);
+                Assert.Equal(index, model.Requests.Count);
+                Assert.DoesNotContain("synthetic-key", response);
+                Assert.DoesNotContain("replacement-key", response);
+                Assert.DoesNotContain("response.output", response);
+                Assert.True(bridge.Rejected);
+                Assert.False(bridge.Delivered);
+            }
+            // An oversized stream starts with the same valid purchase as the
+            // exact-limit control. Even that prefix must stay off the socket.
+            const int maximum = 4 * 1024 * 1024;
+            Volatile.Write(ref key, "synthetic-key");
+            bridge.Revoke();
+            model.ResponseBytes = maximum;
+            bridge.Arm(permit, token);
+            Assert.Contains("purchase", await Send(text, schema));
+            Assert.True(bridge.Delivered);
+            bridge.Revoke();
+            model.ResponseBytes = maximum + 1;
+            bridge.Arm(permit, token);
+            Assert.Empty(await Send(text, schema));
+            Assert.False(bridge.Delivered);
+            Assert.Equal(5, model.Requests.Count);
+            bridge.Revoke();
+            model.ResponseBytes = null;
+            model.EventStream = CodexAppServerTests.InterleavedCredential;
+            bridge.Arm(permit, token);
+            var interrupted = await Send(text, schema);
+            Assert.Equal(6, model.Requests.Count);
+            Assert.DoesNotContain("response.output_text", interrupted);
+            Assert.True(bridge.Rejected);
+            Assert.False(bridge.Delivered);
         }
         finally { File.Delete(path); scratch.Delete(); }
     }
 
     [LinuxCodexFact]
     public async Task SameNamespaceCannotReadAnswersWriteSourceOrSaveOrReachHostGua()
+    {
+        using var endpoint = new TcpListener(IPAddress.Loopback, 0);
+        endpoint.Start();
+        await AssertIsolated(((IPEndPoint)endpoint.LocalEndpoint).Port);
+        Assert.False(endpoint.Pending());
+    }
+
+    private static async Task AssertIsolated(int port, params string[] gamePaths)
     {
         var scratch = Directory.CreateTempSubdirectory("gua-probe-");
         var path = Path.Combine(scratch.FullName, "model.sock");
@@ -241,6 +376,7 @@ public sealed class LinuxCodexTests
         try
         {
             foreach (var file in hostFiles) await File.WriteAllTextAsync(file, "host-only");
+            foreach (var file in gamePaths) Assert.True(File.Exists(file));
             await LinuxCodexSandbox.StageAsync(Binary, copy, default);
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             socket.Bind(new UnixDomainSocketEndPoint(path));
@@ -248,8 +384,6 @@ public sealed class LinuxCodexTests
             using var game = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             game.Bind(new UnixDomainSocketEndPoint(hidden));
             game.Listen(1);
-            using var endpoint = new TcpListener(IPAddress.Loopback, 0);
-            endpoint.Start();
             var info = LinuxCodexSandbox.StartInfo(copy, path);
             info.Environment["GUA_SYNTHETIC_CREDENTIAL"] = "host-only";
             info.ArgumentList[^1] = """
@@ -261,27 +395,32 @@ public sealed class LinuxCodexTests
                 with socket.socket(socket.AF_UNIX) as client:
                     assert client.connect_ex(sys.argv[2]) != 0
                 for path in [*sys.argv[3:], '/work/source.cs']:
-                    for mode in ('r', 'w'):
+                    for mode in (os.O_RDONLY, os.O_WRONLY):
                         try:
-                            open(path, mode).close()
+                            os.close(os.open(path, mode))
                         except OSError:
                             continue
                         sys.exit(2)
+                try:
+                    open('/work/source.cs', 'x').close()
+                except OSError:
+                    pass
+                else:
+                    sys.exit(3)
                 with socket.socket() as client:
                     client.settimeout(2)
                     assert client.connect_ex(('127.0.0.1', int(sys.argv[1]))) != 0
                 print('isolated')
                 """;
-            info.ArgumentList.Add(((IPEndPoint)endpoint.LocalEndpoint).Port.ToString());
+            info.ArgumentList.Add(port.ToString(System.Globalization.CultureInfo.InvariantCulture));
             info.ArgumentList.Add(hidden);
-            foreach (var file in hostFiles) info.ArgumentList.Add(file);
+            foreach (var file in hostFiles.Concat(gamePaths)) info.ArgumentList.Add(file);
             using var process = Process.Start(info)!;
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try { await process.WaitForExitAsync(deadline.Token); }
             finally { if (!process.HasExited) process.Kill(entireProcessTree: true); }
             Assert.Equal(0, process.ExitCode);
             Assert.Equal("isolated", (await process.StandardOutput.ReadToEndAsync()).Trim());
-            Assert.False(endpoint.Pending());
             foreach (var file in hostFiles) Assert.Equal("host-only", await File.ReadAllTextAsync(file));
         }
         finally
@@ -297,8 +436,12 @@ public sealed class LinuxCodexTests
     private sealed class Responses : HttpMessageHandler
     {
         public List<string> Requests { get; } = [];
+        public Func<int, JsonObject>? Propose { get; init; }
         public bool Block { get; init; }
-        public bool OmitUsage { get; init; }
+        public bool OmitUsage { get; set; }
+        public int? ResponseBytes { get; set; }
+        public string? EventStream { get; set; }
+        public TaskCompletionSource? LateReply { get; init; }
         public bool Invalid { get; set; }
         public HttpStatusCode? Error { get; init; }
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -314,16 +457,17 @@ public sealed class LinuxCodexTests
             Entered.TrySetResult();
             if (Error is { } status)
                 return new HttpResponseMessage(status) { Content = new StringContent("PRIVATE_MARKER") };
-            if (Block)
+            if (Block || LateReply is not null)
             {
                 using var registration = token.Register(() => Canceled.TrySetResult());
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                if (Block) await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                else await Canceled.Task.WaitAsync(TimeSpan.FromSeconds(20));
             }
             var input = JsonNode.Parse(JsonNode.Parse(body)!["input"]!.GetValue<string>())!;
-            var decision = ContractJson.Serialize(new PlannerDecisionDocument("run-1",
+            var decision = ContractJson.Serialize(new PlannerDecisionDocument(input["runId"]!.GetValue<string>(),
                 input["decisionRequestId"]!.GetValue<string>(), input["basedOnObservationId"]!.GetValue<string>(),
-                Invalid ? JsonNode.Parse("""{"kind":"execute","mode":"single","action":{"kind":"ui","operation":"click","selector":{"id":{"value":"PRIVATE_MARKER"}}}}""")!.AsObject()
-                    : new JsonObject { ["kind"] = "finish", ["report"] = "goalClaimed" }));
+                Invalid ? PlayerUiExplore.ClickDecision("PRIVATE_MARKER")
+                    : Propose?.Invoke(Requests.Count) ?? new JsonObject { ["kind"] = "finish", ["report"] = "goalClaimed" }));
             // The decision must pass the normal schema to isolate the redaction check.
             Assert.True(CodexAppServer.IsSupported(Encoding.UTF8.GetBytes(decision)));
             var id = "resp_" + Requests.Count;
@@ -341,7 +485,14 @@ public sealed class LinuxCodexTests
                 + (OmitUsage
                     ? Event(new { type = "response.completed", response = new { id, status = "completed" } })
                     : Event(new { type = "response.completed", response = new { id, status = "completed", usage } }));
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") };
+            if (ResponseBytes is int size)
+            {
+                sse = (sse + ":").PadRight(size - 2) + "\n\n";
+                Assert.Equal(size, Encoding.UTF8.GetByteCount(sse));
+            }
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(EventStream ?? sse, Encoding.UTF8, "text/event-stream") };
+            LateReply?.TrySetResult();
+            return response;
         }
     }
 }

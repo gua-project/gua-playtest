@@ -51,13 +51,13 @@ public sealed class PlannerGateTests
         public PlannerGate Gate;
         public Setup(long actions = 5, long decisions = 5, IClock? gateClock = null,
             string publicObjective = "Buy through the exposed control", PlannerCheckpoint[]? publicCheckpoints = null,
-            int maxEvidence = 1024)
+            int maxEvidence = 1024, int maxObservationBytes = 100000)
         {
             var limits = new RunLimits(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1),
                 TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1), actions, decisions, 2, maxEvidence);
             Run = new(limits, Clock, Clock); Run.BeginPreparation(); Run.BeginRunning();
             var projection = new ResourceLimits(5000, actions, decisions, 1000, 1000, 1000, 2000, 1000, 0,
-                1000, 100000, 100, 1024, 12, 4, 2, 100000, 1024, 1024, 100000);
+                1000, maxObservationBytes, 100, 1024, 12, 4, 2, 100000, 1024, 1024, 100000);
             Gate = new(Run, gateClock ?? Clock, Authority, "run-1", publicObjective, projection, publicCheckpoints);
         }
         public PlannerRequest Begin() => Gate.Begin(State())!;
@@ -89,6 +89,22 @@ public sealed class PlannerGateTests
 
     internal static PlannerInputDocument ProjectLabels(params PlannerCheckpoint[] labels)
         => new Setup(publicCheckpoints: labels).Begin().CopyInput();
+
+    [Fact]
+    public void OriginalObservationBytesAreBoundedBeforeIntegerNormalizationAndBudgetConsumption()
+    {
+        var state = State();
+        var max = Encoding.UTF8.GetByteCount(state.Observation.ToJsonString());
+        var setup = new Setup(maxObservationBytes: max);
+        state.Observation["sources"]![0]!["revision"] = JsonNode.Parse("1.0000");
+        Assert.Equal(max + 5, Encoding.UTF8.GetByteCount(state.Observation.ToJsonString()));
+        var error = Assert.Throws<ArgumentException>(() => setup.Gate.Begin(state));
+        Assert.Equal("ProjectedPlannerInputInvalid", error.Message);
+        Assert.Equal(0, setup.Run.Budget.Snapshot.Decisions);
+        var accepted = setup.Gate.Begin(State())!;
+        Assert.Equal(max, Encoding.UTF8.GetByteCount(accepted.CopyInput().Observation.ToJsonString()));
+        Assert.Equal(1, setup.Run.Budget.Snapshot.Decisions);
+    }
 
     [Fact]
     public void ScenarioCheckpointMalformedLabelIsNotReplacedDuringProjection()

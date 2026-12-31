@@ -28,14 +28,7 @@ internal sealed class LivePlannerAdapter(LivePlanner planner, string[] targets, 
         if (observation?["profile"]?.GetValue<string>() != "Player" ||
             observation["complete"]?.GetValue<bool>() != true ||
             observation["reads"] is not JsonArray items) return false;
-        foreach (var read in PlayerUiExplore.PublicReads(target))
-        {
-            var matches = items.Where(item => JsonNode.DeepEquals(item?["read"], read)).ToArray();
-            if (matches is not [JsonObject match] || match["status"]?.GetValue<string>() != "available" ||
-                match["value"]?["type"]?.GetValue<string>() != "bool" ||
-                match["value"]?["value"]?.GetValue<bool>() != true) return false;
-        }
-        return true;
+        return PlayerUiExplore.VisibleAndEnabled(items, target);
     }
 
     internal PlayerFrame Capture(JsonObject observation, CancellationToken token)

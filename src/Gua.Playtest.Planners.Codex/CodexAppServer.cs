@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Gua.Playtest.Core.Contracts;
@@ -29,7 +30,7 @@ public sealed class CodexAppServer : ICodexDecisionBackend, IAsyncDisposable
         close = new(StopAsync);
         discard = server.StandardError.BaseStream.CopyToAsync(Stream.Null, closing.Token);
         var transport = new CodexStdioTransport(server.StandardInput.BaseStream, server.StandardOutput.BaseStream,
-            bridge.Arm, bridge.Revoke);
+            ArmTurn, bridge.Revoke);
         backend = new(run, transport, DecisionSchema(), limits, redact);
     }
 
@@ -71,6 +72,10 @@ public sealed class CodexAppServer : ICodexDecisionBackend, IAsyncDisposable
             handler ??= CreateHandler();
             bridge = new(path, model, resolve, handler);
             token.ThrowIfCancellationRequested();
+            // Model is a child process argument. Reject secret-bearing values
+            // before launch, then check readiness again after the handshake.
+            missingCredential = !bridge.HasCredential;
+            if (missingCredential || redact(model) != model) throw new InvalidOperationException();
             process = Process.Start(LinuxCodexSandbox.Launch(copy, path, model))
                 ?? throw new InvalidOperationException();
             owner = new CodexAppServer(runId, directory, process, bridge, limits, redact);
@@ -101,7 +106,7 @@ public sealed class CodexAppServer : ICodexDecisionBackend, IAsyncDisposable
             catch { /* Preserve the startup failure without exposing diagnostics. */ }
             try { Cleanup(directory); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             token.ThrowIfCancellationRequested();
-            throw new InvalidOperationException("CodexIsolationUnavailable");
+            throw new InvalidOperationException(missingCredential ? "CodexCredentialUnavailable" : "CodexIsolationUnavailable");
         }
     }
 
@@ -115,21 +120,15 @@ public sealed class CodexAppServer : ICodexDecisionBackend, IAsyncDisposable
         }
     }
 
-    // Public callers can invoke the provider without PlannerGate. A well-formed
-    // Debug capture or private definition is not permission to publish it.
-    internal static PlannerInputDocument? PublicSnapshot(PlannerInputDocument input)
+    // A host redactor can expand values or invalidate an otherwise valid
+    // projection. Check the actual message before either stdio or model access.
+    private void ArmTurn(JsonElement turn, CancellationToken token)
     {
-        var checkedInput = PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(input)), "plannerInput");
-        if (checkedInput.Document is not PlannerInputDocument snapshot) return null;
-        var observation = snapshot.Observation;
-        var definitions = snapshot.ActionDefinitions;
-        var actions = definitions["actions"]!.AsArray();
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        if (observation["profile"]!.GetValue<string>() != "Player" ||
-            observation["sources"]!.AsArray().Any(source => !JsonNode.DeepEquals(source!["sessionEpoch"], definitions["sessionEpoch"])) ||
-            actions.Any(action => action!["agentExposure"]?.GetValue<string>() == "private" || !ids.Add(action["id"]!.GetValue<string>())))
-            return null;
-        return snapshot;
+        var bytes = Encoding.UTF8.GetBytes(turn.GetProperty("input")[0].GetProperty("text").GetString()!);
+        if (PlannerExchange.ReadPlayerSnapshot(bytes) is null || bridge.ContainsCredential(bytes))
+            throw new InvalidOperationException("CodexPrivateInput");
+        token.ThrowIfCancellationRequested();
+        bridge.Arm(turn, token);
     }
 
     public async ValueTask<CodexReply> DecideAsync(PlannerInputDocument input, CancellationToken cancellationToken)
@@ -141,14 +140,16 @@ public sealed class CodexAppServer : ICodexDecisionBackend, IAsyncDisposable
         {
             if (closing.IsCancellationRequested || close.IsValueCreated) return new(CodexReplyStatus.ConnectionFailure);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, closing.Token);
-            var snapshot = PublicSnapshot(input);
+            var snapshot = PlannerExchange.PlayerSnapshot(input);
             if (snapshot is null) return new(CodexReplyStatus.OutputInvalid);
             var reply = await backend.DecideAsync(snapshot, linked.Token).ConfigureAwait(false);
             linked.Token.ThrowIfCancellationRequested();
             if (bridge.Limited) reply = new(CodexReplyStatus.UsageLimit, Usage: reply.Usage);
+            if (bridge.Rejected) reply = new(CodexReplyStatus.OutputInvalid, Usage: reply.Usage);
             if (reply.Status == CodexReplyStatus.Completed && !bridge.Delivered)
                 reply = new(CodexReplyStatus.ConnectionFailure, Usage: reply.Usage);
-            if (reply.Status == CodexReplyStatus.Completed && !IsSupported(reply.CompletedJson!))
+            if (reply.Status == CodexReplyStatus.Completed &&
+                (!IsSupported(reply.CompletedJson!) || bridge.ContainsCredential(reply.CompletedJson!)))
                 reply = new(CodexReplyStatus.OutputInvalid, Usage: reply.Usage);
             if (reply.Status != CodexReplyStatus.Completed) await CloseAfterFailureAsync().ConfigureAwait(false);
             else linked.Token.ThrowIfCancellationRequested();
