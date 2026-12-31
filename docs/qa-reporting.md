@@ -1,6 +1,6 @@
 # QA 共通レポートと未送信分の移行
 
-[Playtest #92](https://github.com/gua-project/gua-playtest/issues/92) では、CLI から公開 NuGet の [Gua.Reporting 1.0.1](https://www.nuget.org/packages/Gua.Reporting/1.0.1) と [Gua.Reporting.Cloud 1.0.1](https://www.nuget.org/packages/Gua.Reporting.Cloud/1.0.1) を使います。ローカルでの保存・録画・閲覧・Replay に QA のアカウント、API キー、Cloud への接続は不要です。
+[Playtest #92](https://github.com/gua-project/gua-playtest/issues/92) では、CLI から公開 NuGet の [Gua.Reporting 1.1.0](https://www.nuget.org/packages/Gua.Reporting/1.1.0) と [Gua.Reporting.Cloud 1.1.0](https://www.nuget.org/packages/Gua.Reporting.Cloud/1.1.0) を使います。ローカルでの保存・録画・閲覧・Replay に QA のアカウント、API キー、Cloud への接続は不要です。
 
 ## Run を確認する
 
@@ -35,7 +35,7 @@ $detail.video | Select-Object state, sharing, transfer
 - **#15・#26**　転送に伴い更新されるのは QA の `transfer.json` です。送信を選んだ Run には `sharing.json` で対象の索引とプロジェクトを対応付けます。組織 ID 指定時だけ HTTPS origin と組織 ID も記録します。資格情報、ポリシーの絶対パス、任意のリンクは保存しません。共通レポートが容量制限や I/O エラーで作れなければ実行応答の `details.qaReport.state` は `SaveFailed`、4 文書が揃わなければ `Unavailable` です。ゲームの結果や保存済みの試行は変わりません。送信を要求した場合の終了コードは [パイプライン](cli.md#cloud-への結果送信と再送windows) に従います。
 - **#99**　Gua の操作 Recording が Replay の入力です。動画、時刻索引、操作・公開状態の履歴は任意のローカル資料です。通常のサマリーにはこれらも 4 文書本体も含めません。[確認・承認手順](run-video.md#qa-へ渡す資料を選ぶ) で 1 Run ずつ別の場所に書き出します。書き出し時にも 4 文書と映像の対応を再確認し、選択した進捗だけを `playtest-progress.json` に加えます。映像や基本文書自体の内容は加工されません。
 
-[QA #57](https://github.com/gua-project/gua-qa/issues/57) の公開版 1.0.1 が扱うのは基本 4 文書とサマリーです。[QA #16](https://github.com/gua-project/gua-qa/issues/16) の録画読込・承認済み転送には対応版の QA が必要です。承認済みの出力は同じ Run ID を使い、状態は `PreparedForQA`、`NotSent` です。Playtest は録画のアップロードを行いません。[QA #65](https://github.com/gua-project/gua-qa/issues/65) の収録後の解析、比較、解析結果の任意転送も QA 側で実行します。プレイ中の Planner の許可、ローカル録画、コピー作成、外部 AI 送信は独立です。解析を行わない場合や解析が失敗した場合も元の Run と Replay の入力はそのまま残ります。
+[QA #57](https://github.com/gua-project/gua-qa/issues/57) の基本 4 文書とサマリーに加え、選択した進捗を [公開版で照合](dashboard-verification.md)できます。[QA #16](https://github.com/gua-project/gua-qa/issues/16) の録画読込・承認済み転送は QA 側の操作です。承認済みの出力は同じ Run ID を使い、状態は `PreparedForQA`、`NotSent` です。Playtest は録画のアップロードを行いません。[QA #65](https://github.com/gua-project/gua-qa/issues/65) の収録後の解析、比較、解析結果の任意転送も QA 側で実行します。プレイ中の Planner の許可、ローカル録画、コピー作成、外部 AI 送信は独立です。解析を行わない場合や解析が失敗した場合も元の Run と Replay の入力はそのまま残ります。
 
 ## Cloud に登録する前に選ぶ
 
@@ -54,7 +54,7 @@ QA 側で登録した場合、Cloud の該当プロジェクトの Playtest タ�
 4. QA の永続化を確認してから旧ファイルを削除します。中断後に両方が残った場合は、QA の送信または受付確認に成功するまで旧データを保持します。破損や不一致を検出したら、元の保存場所とバックアップを確認します。旧キューには Run の場所がないため、転送状態はキュー側の `runs/<Run ID>` に保存します。旧 Run を探索して書き換えることはありません。
 5. QA の `SendSummaryAsync` が登録、固定した本文、受付状態を確認します。新規 Run は送信の都度 4 文書と送信先も照合するため、送信が済むまで移動しないでください。受理後も QA の記録を保持し、転送状態の書き込みだけが中断された場合は POST を繰り返さずに復旧します。Headless Job は元の登録・Attempt・リースの下でのみ再開し、単独の `cloud-flush` から送信できません。
 
-QA 1.0.1 は受理済みの復旧時に送信許可のコールバックを呼びません。このため Playtest はキューの `Body` と `PolicyKey` を読み取り、本文のハッシュと送信範囲が手元の依頼に一致するかを確認します。キューの書き込みと受理判定は QA が行います。QA を更新する際はこの照合も確認してください。
+受理済みの復旧時にも送信許可のコールバックだけに頼らず、 Playtest はキューの `Body` と `PolicyKey` を読み取り、本文のハッシュと送信範囲が手元の依頼に一致するかを確認します。キューの書き込みと受理判定は QA が行います。QA を更新する際はこの照合も確認してください。
 
 **同意の撤回**　同じポリシーの `enabled` を false にし、変更が保存されたことを確認します。Windows ではトークン交換と POST の間、設定を読み取り専用で保持します。書き込みが拒否された場合は実行中の送信の終了後に変更を保存します。次の要求は設定が一致しない限り開始しません。受理済みデータの削除は行いません。
 

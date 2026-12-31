@@ -43,7 +43,7 @@ dotnet test --no-build --no-restore -c Release
 
 ### Gua QA への移行
 
-実行基盤は Gua QA 1.0.0、レポートと Cloud クライアントは [公開版 1.0.1](https://github.com/gua-project/gua-qa/releases/tag/gua-qa-v1.0.1) を使う。ローカルのビルド・プレイテスト・録画・閲覧には QA CLI のインストールも Cloud 登録も不要だ。
+実行基盤は Gua QA 1.0.0、レポートと Cloud クライアントは [公開版 1.1.0](https://github.com/gua-project/gua-qa/releases/tag/gua-qa-v1.1.0) を使う。ローカルのビルド・プレイテスト・録画・閲覧には QA CLI のインストールも Cloud 登録も不要だ。
 
 実行後は `gua-playtest report --run <Run ディレクトリ> --allow-root <親> --json` で保存先、録画状態、共有範囲、サマリー転送を確認できる。[共通レポートへの移行](docs/qa-reporting.md) に旧 Run の読み方、未送信分の引き継ぎ、録画と解析の承認手順をまとめた。
 

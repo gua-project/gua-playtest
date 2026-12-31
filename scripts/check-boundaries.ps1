@@ -30,7 +30,7 @@ foreach ($name in $expected.Keys) {
         'Cli' { 'Gua.Cloud.Client', 'Gua.Reporting', 'Gua.Reporting.Cloud', 'Gua.Execution', 'Gua.Execution.Cloud', 'Gua.Execution.Custom', 'Gua.Execution.Godot' }
     }
     $actualQa = @($packages | Where-Object {
-        $pin = if ($_.Include -in 'Gua.Cloud.Client', 'Gua.Reporting', 'Gua.Reporting.Cloud') { '[1.0.1]' } else { '[1.0.0]' }
+        $pin = if ($_.Include -in 'Gua.Cloud.Client', 'Gua.Reporting', 'Gua.Reporting.Cloud') { '[1.1.0]' } else { '[1.0.0]' }
         $_.Include -in $qa -and $_.Version -eq $pin
     })
     if ($qa -and (Compare-Object @($qa) @($actualQa | ForEach-Object Include))) { throw "QA package pin mismatch: $name" }

@@ -244,7 +244,7 @@ Playtest は MIT です。本文は `LICENSE`、同梱物の表示は `notices/`
 | --- | --- |
 | Gua.Core、Gua.Runtime、Gua.Testing、Gua.Testing.Recording 1.5.5 と同梱スキーマ・Viewer | `Gua.LICENSE`、`Gua.THIRD-PARTY-NOTICES.txt`、`Viewer.LICENSES.txt` |
 | Gua.Execution、Gua.Execution.Cloud、Gua.Execution.Custom、Gua.Execution.Godot 1.0.0 | `GuaQA.LICENSE` |
-| Gua.Cloud.Client、Gua.Reporting、Gua.Reporting.Cloud 1.0.1 | `GuaQA.LICENSE` |
+| Gua.Cloud.Client、Gua.Reporting、Gua.Reporting.Cloud 1.1.0 | `GuaQA.LICENSE` |
 | Humanizer.Core 2.14.1 | `Humanizer.LICENSE` |
 | Json.More.Net 2.1.1、JsonPointer.Net 5.3.1、JsonSchema.Net 7.3.4 | `JsonEverything.LICENSE` |
 | YamlDotNet 18.1.2 | `YamlDotNet.LICENSE` |

@@ -1,4 +1,4 @@
-# Optional interop with a locally built Gua.Reporting that includes PlaytestProgressV1.
+# Optional interop with Gua.Reporting 1.1.0 from the extracted CLI archive.
 # Only use the synthetic dashboard-sample game. No send client or Cloud credentials.
 param(
     [Parameter(Mandatory)][string]$Cli,

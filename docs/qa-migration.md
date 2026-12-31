@@ -20,7 +20,7 @@
 
 ## 削除・置換した処理と残す責務
 
-[QA 側の移植表](https://github.com/gua-project/gua-qa/blob/gua-qa-v1.0.0/docs/playtest-migration.md) に対応する。製品は実行基盤の公開 NuGet 1.0.0 と、レポート・Cloud クライアントの 1.0.1 に固定する。別のソースツリーは不要。
+[QA 側の移植表](https://github.com/gua-project/gua-qa/blob/gua-qa-v1.0.0/docs/playtest-migration.md) に対応する。製品は実行基盤の公開 NuGet 1.0.0 と、レポート・Cloud クライアントの 1.1.0 に固定する。別のソースツリーは不要。
 
 | 旧処理 | QA に移した部分 | Playtest に残す部分 |
 | --- | --- | --- |

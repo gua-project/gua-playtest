@@ -10,7 +10,7 @@ using QaReport = Gua.Reporting.LocalReport;
 namespace Gua.Playtest.Cli;
 
 // The Run owner, not a new scan of the output directory, supplies the four identities.
-// Reporting 1.0.1 checks their roles, paths, sizes and hashes before publishing the envelope.
+// Reporting 1.1.0 checks their roles, paths, sizes and hashes before publishing the envelope.
 internal sealed record QaRunReport(string State, string? ManifestSha256 = null)
 {
     private static readonly string[] Roles = ["run", "primary", "completion", "result"];

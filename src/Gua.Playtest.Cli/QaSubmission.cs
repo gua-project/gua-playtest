@@ -44,7 +44,7 @@ internal sealed class QaSubmission(CloudDeliveryPolicy policy, string policyPath
     private QaDestination Destination(QaRunSource run) => new(1, id, run.ManifestSha256,
         policy.OrganizationId == null ? null : policy.Origin, policy.OrganizationId, policy.Project);
 
-    // QA 1.0.1 reads queue files into memory. The v1 payload is at most 16 KiB.
+    // QA 1.1.0 reads queue files into memory. The v1 payload is at most 16 KiB.
     private const int EntryLimit = 64 * 1024;
     internal static IEnumerable<string> Pending(string directory, string registration, CancellationToken token)
     {
@@ -116,7 +116,7 @@ internal sealed class QaSubmission(CloudDeliveryPolicy policy, string policyPath
         var runs = Runs(token);
         var queue = new RunOutbox(state, runs);
         if (source != null) Destination(source).Check(source.Directory);
-        // QA 1.0.1 skips the authorization callback when recovering an acknowledgement.
+        // QA 1.1.0 skips the authorization callback when recovering an acknowledgement.
         // Check the caller's binding even then, before QA can mark this Run Submitted.
         // The queue remains read-only here. QA verifies its own hash and registration.
         using var entry = JsonDocument.Parse(QaRunReport.Read(Path.Combine(state, "summary-outbox"), id + ".json", EntryLimit),
