@@ -397,7 +397,49 @@ function Assert-PackagedAuthoring([string]$Command, [string]$Label) {
     Assert-Cli $Command $export 2 'SchemaOutputConflict'
     if ((Get-Content -LiteralPath $edited -Raw) -cne 'local edit') { throw 'Regeneration overwrote a local edit' }
 }
+# No model requests. A non-Codex image and a FIFO must fail during the
+# shared preparation budget, before the game starts, with durable evidence.
+function Assert-CodexPreparation([string]$Command, [string]$Label) {
+    if (!$IsLinux -or $Rid -ne 'linux-x64') { return }
+    $dir = (New-Item -ItemType Directory "$stage/codex-$Label").FullName
+    $sample = "$root/docs/distribution/sample"
+    $scenario = Get-Content "$sample/scenario.json" -Raw | ConvertFrom-Json -AsHashtable
+    $scenario.checkpoints = @(@{id='loading'; name='Loading'; condition=$scenario.goal.success; useForStagnation=$true})
+    $scenario | ConvertTo-Json -Depth 32 | Set-Content "$dir/scenario.json"
+    $environment = Get-Content "$sample/environment.json" -Raw | ConvertFrom-Json -AsHashtable
+    $game = '/usr/bin/true'
+    $hash = (Get-FileHash $game).Hash.ToLowerInvariant()
+    $environment.buildId = "sha256-$hash"
+    $environment | ConvertTo-Json -Depth 32 | Set-Content "$dir/environment.json"
+    $pipe = "$dir/not-a-binary"
+    & mkfifo $pipe
+    if ($LASTEXITCODE) { throw 'Cannot create test FIFO' }
+    $prior = $env:CODEX_API_KEY
+    try {
+        $env:CODEX_API_KEY = 'sk-synthetic-codex-preflight-only'
+        foreach ($binary in $game, $pipe) {
+            $result = Assert-Cli $Command @('explore-run','--provider','codex','--codex-executable',$binary,
+                '--allow-external-api','yes','--accept-charges','yes','--codex-model','unused','--target-id','start',
+                '--allow-root',$dir,'--allow-root','/usr/bin','--working-directory',$dir,'--output-root',$dir,
+                '--executable',$game,'--executable-sha256',$hash,'--environment',"$dir/environment.json",
+                '--scenario',"$dir/scenario.json") 1 'ExecutionError' -PassThru
+            $saved = Get-Content "$($result.artifactDirectory)/completion.json" -Raw | ConvertFrom-Json
+            $manifest = Get-Content "$($result.artifactDirectory)/run.json" -Raw | ConvertFrom-Json -AsHashtable
+            if ($manifest.versions.ContainsKey('codex') -or $result.preparation.PSObject.Properties['codexVersion'] -or
+                $result.phase -ne 'Preparation' -or $result.preparation.code -ne 'PlannerUnavailable' -or
+                $result.ownedProcessId -or $result.decisions -ne 0 -or $result.actions -ne 0 -or
+                !$result.postProcessingComplete -or
+                @($saved.artifacts | Where-Object { $_.kind -eq 'Trace' -and $_.state -eq 'Saved' }).Count -ne 1) {
+                throw 'Codex failed outside preparation or lost failure evidence'
+            }
+        }
+    } finally {
+        $env:CODEX_API_KEY = $prior
+        Remove-Item -LiteralPath $pipe
+    }
+}
 function Assert-OfflineCommands([string]$Command, [string]$Label) {
+    Assert-CodexPreparation $Command $Label
     Assert-PackagedAuthoring $Command $Label
     Assert-Cli $Command @('cloud-auth', 'store') 2 'CloudAuthArgumentsInvalid'
     Assert-QaBuild $Command $Label
@@ -410,6 +452,8 @@ function Assert-OfflineCommands([string]$Command, [string]$Label) {
     Assert-Cli $Command @('explore-run', '--provider', 'scripted') 2 $replayMissing
     Assert-Cli $Command @('explore-run', '--provider', 'gpt-live-1.2') 2 'LiveConsentRequired'
     Assert-Cli $Command @('explore-run', '--provider', 'codex') 2 'CodexRuntimeUnavailable'
+    Assert-Cli $Command @('explore-run', '--provider', 'codex', '--codex-executable', '/bin/codex', '--accept-charges', 'yes') 2 'CodexConsentRequired'
+    Assert-Cli $Command @('explore-run', '--provider', 'codex', '--codex-executable', '/bin/codex', '--allow-external-api', 'yes') 2 'CodexConsentRequired'
     Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'scenario.json')) 0 'Valid'
     Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'treasure.yaml')) 0 'Valid'
     $duplicate = Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'duplicate-checkpoint.json')) 2 'DuplicateCheckpointId' -PassThru

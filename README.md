@@ -143,8 +143,8 @@ dotnet run --project src/Gua.Playtest.Cli -- explain InvalidChoice
 
 依存関係は `Core ← Analysis / Runner / GuaIntegration / Planners.Codex / Planners.Live ← Cli`。Analysis は Core だけを参照し、CLI に同梱する。Core に engine/Codex package はない。Runner は `IStaticValidator`、clock/observation/planner/host の抽象窓口を使う。具体 Gua schema/native 連携は GuaIntegration。Codex module は明示的に構成した接続だけを許可し、認証情報や Codex 本体を同梱しない。Live の WebRTC と Delegation は Planners.Live に閉じ込める。Fake は tests にのみ存在する。
 
-Codex の [protocol converter](docs/codex-protocol.md) と CLI adapter は、相関済み完了応答・異常処理・送信前の秘匿処理を扱う。Linux x64 専用の [隔離接続](docs/codex-protocol.md#isolated-app-server) はホストが Run 単位で選ぶ。通常の CLI や Replay は Codex を起動せず、認証も行わない。
-WSL2 上の Ubuntu 26.04 x64 では、Codex 0.150.1、Gua 1.5.5、Godot 4.7 .NET の購入ゲームを組み合わせ、[操作の許可・中断と隔離を検査](docs/codex-protocol.md#reproduce-the-isolated-probe)した。モデル応答にはテスト用のデータを使った。外部モデルでの動作と配布先ごとの対応確認は OPEN-09/11 に残る。
+Codex の [protocol converter](docs/codex-protocol.md) と CLI adapter は、相関済み完了応答・異常処理・送信前の秘匿処理を扱う。Linux x64 専用の [隔離接続](docs/codex-protocol.md#isolated-app-server) はホストが Run 単位で選ぶ。[配布 CLI](docs/distribution/README.md) の `explore-run --provider codex` では外部送信と課金への明示同意を別々に求める。Replay・validate・report は Codex を起動せず、認証も行わない。
+WSL2 上の Ubuntu 26.04 x64 では、Codex 0.150.1、Gua 1.5.5、Godot 4.7 .NET の購入ゲームを組み合わせ、[操作の許可・中断と隔離を検査](docs/codex-protocol.md#reproduce-the-isolated-probe)した。モデル応答にはテスト用のデータを使った。実モデルの確認は Linux x64 の配布サンプルに限り、その他の配布先は OPEN-09/11 に残る。
 
 Trace writer/reader/詳細 Viewer は Gua の `GuaTraceSession` / `GuaTraceReader` / `GuaTraceReport` をそのまま使う。[Run 成果物](docs/artifacts.md) には Preparing からの記録、実効設定、判定の根拠と後処理、Trace・操作 Recording・任意の動画の保存状態が残る。検証範囲は [実行記録](docs/run-evidence.md) を参照する。
 

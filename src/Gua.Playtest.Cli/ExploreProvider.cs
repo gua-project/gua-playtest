@@ -8,10 +8,12 @@ namespace Gua.Playtest.Cli;
 
 internal static class ExploreProvider
 {
-    internal static bool SelectLive(Dictionary<string, List<string>> options)
+    internal static (bool Live, CodexLaunch? Codex) Select(Dictionary<string, List<string>> options)
     {
         if (options.GetValueOrDefault("--provider") is not [var provider])
             throw new InvalidDataException("PlannerProviderRequired");
+        var codex = CodexLaunch.Parse(options);
+        if (codex is not null) return (false, codex);
         if (provider == LivePlanner.Model)
         {
             if (options.GetValueOrDefault("--share-video") is not ["player"] ||
@@ -19,31 +21,30 @@ internal static class ExploreProvider
                 throw new InvalidDataException("LiveConsentRequired");
             if (options.ContainsKey("--network-profile") || options.ContainsKey(ApprovedUiSetup.AttachOption))
                 throw new InvalidDataException("RuntimeArgumentsInvalid");
-            return true;
+            return (true, null);
         }
         if (options.ContainsKey("--share-video") || options.ContainsKey("--live-key-source"))
             throw new InvalidDataException("RuntimeArgumentsInvalid");
-        return provider switch
-        {
-            "scripted" => false,
-            "codex" => throw new InvalidDataException("CodexRuntimeUnavailable"),
-            _ => throw new InvalidDataException("PlannerProviderInvalid")
-        };
+        if (provider != "scripted") throw new InvalidDataException("PlannerProviderInvalid");
+        return (false, null);
     }
 
-    internal static void Validate(ScenarioDocument scenario, EnvironmentDocument environment, List<string> targets)
+    internal static void Validate(ScenarioDocument scenario, EnvironmentDocument environment, List<string> targets, bool codex = false)
     {
         if (targets.Count is < 1 or > 16 || targets.Count != targets.Distinct(StringComparer.Ordinal).Count() ||
             targets.Count * 2 > environment.Limits.MaxObservationNodes ||
             scenario.Goal.Success is null || scenario.Checkpoints?.Any(point => point.UseForStagnation) != true ||
             environment.Profile != "Player")
-            throw new InvalidDataException("LiveScenarioInvalid");
+            throw new InvalidDataException(codex ? "CodexScenarioInvalid" : "LiveScenarioInvalid");
         // Only intentionally public text belongs here. This guard catches
         // common pasted credentials, not arbitrary secrets in user content.
-        if (targets.Append(scenario.Goal.Objective).Any(text => Regex.IsMatch(text,
+        var publicText = targets.Append(scenario.Goal.Objective);
+        if (codex && scenario.GetPlannerCheckpoints() is { } checkpoints)
+            publicText = publicText.Concat(checkpoints.SelectMany(c => new[] { c.Id, c.Name }));
+        if (publicText.Any(text => Regex.IsMatch(text,
             @"sk-[a-z0-9_-]{16,}|bearer\s+\S+|(?:api[_-]?key|authorization|password)\s*[:=]",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)))
-            throw new InvalidDataException("LivePrivateInput");
+            throw new InvalidDataException(codex ? "CodexPrivateInput" : "LivePrivateInput");
     }
 
     internal static async Task<string> ReadKeyAsync(Stream input, CancellationToken token)

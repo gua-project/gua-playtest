@@ -6,7 +6,7 @@
 | --- | --- |
 | `--provider scripted` | [従来の台本](scripted-explore-runtime.md)と同じく、指定した 1 個の UI を最大 1 回クリックします。外部送信はありません。 |
 | `--provider gpt-live-1.2 --share-video player --live-key-source stdin` | その Run だけ、Player の映像と公開情報を共有します。判断ごとに 1 個の UI を選びます。 |
-| `--provider codex` | この CLI では `CodexRuntimeUnavailable` で終了します。[隔離した App Server](codex-protocol.md#isolated-app-server) は Linux x64 の信頼済みホストから明示的に接続する経路です。 |
+| `--provider codex` | Linux x64 のみ。[配布手順](distribution/README.md) に従って固定版とモデルを指定し、公開データの送信と課金に個別に同意します。 |
 
 プロバイダーを省略できません。自動切替はありません。台本を指定しない `explore` はオフラインで入力を検証します。複数手の台本を外部モデルなしで実行するには [`explore --planner-script`](planner-exploration.md) を使います。`validate`、`replay`、`replay-run`、`report`、保存済み Run の閲覧には API キー、ブラウザ、Live 接続は不要です。Cloud Runner、pipeline、保存済みプロファイルや LAN 接続から Live を有効にする経路はありません。
 

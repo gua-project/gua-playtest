@@ -98,4 +98,4 @@ ZIP の headless と Tool の OpenGL 実行を分け、後者は描画後の 640
 
 [QA 進捗の照合](dashboard-verification.md) には ZIP に同梱する公開版 `Gua.Reporting 1.1.0` の `ValidatePlaytestProgressAsync` を使います。`CheckpointReportTests` では実行ファイルのハッシュ欠損、共有承認の取消、Scenario ハッシュや達成状態の改変を拒否することも確認します。Cloud 本番への送信は別途検証が必要です。
 
-実 AI は [#13](https://github.com/gua-project/gua-playtest/issues/13) と [#15](https://github.com/gua-project/gua-playtest/issues/15) の実行経路と許可が前提です。現行 CLI は `explore-run --provider codex` を実行前に拒否します。[GPT-Live](live-planner.md) の映像共有はこの Recording 経路に接続されていません。対応する隔離環境、公開範囲、認証と費用への同意がそろった段階で初めて実モデルを使い、提案の文言を固定せず、操作の許可と上限、ゲーム側の事実、Goal、同じ記録を使う AI なしの試行・採用・再生を確認します。実モデルの証拠がなければ `AT-DELIVERY-003` は未完了です。
+実 AI は [#13](https://github.com/gua-project/gua-playtest/issues/13) と [#15](https://github.com/gua-project/gua-playtest/issues/15) の実行経路と許可が前提です。Linux x64 では [配布サンプル](distribution/README.md) の `explore-run --provider codex` を明示的に選択できます。[GPT-Live](live-planner.md) の映像共有はこの Recording 経路に接続されていません。対応する隔離環境、公開範囲、認証と費用への同意がそろった段階で初めて実モデルを使い、提案の文言を固定せず、操作の許可と上限、ゲーム側の事実、Goal、同じ記録を使う AI なしの試行・採用・再生を確認します。実モデルの証拠がなければ `AT-DELIVERY-003` は未完了です。

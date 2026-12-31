@@ -298,7 +298,11 @@ Measured on Ubuntu 26.04 x64 under WSL2 with bubblewrap 0.11.1, Python 3.14.4,
 Gua 1.5.5 and Godot 4.7 .NET headless. This checks the Linux host integration
 with local model responses. OPEN-09/11 remain open for external inference,
 further engines, native release builds and other platforms. Windows and
-macOS reject this provider. The default CLI does not start Codex.
+macOS reject this provider. The [distribution guide](distribution/README.md)
+documents the Linux x64 CLI opt-in. Only `explore-run --provider codex` with an
+explicit executable, model and both consents starts the server. The host verifies
+the launched Player image and its loopback listener using procfs. This is not a
+sandbox for the game. Replay and offline commands never start the server.
 
 ## Contract evidence
 

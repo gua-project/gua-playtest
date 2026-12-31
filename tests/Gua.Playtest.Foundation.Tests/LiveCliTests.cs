@@ -18,6 +18,13 @@ public sealed class LiveCliTests
     [InlineData("", "PlannerProviderRequired")]
     [InlineData("--provider other", "PlannerProviderInvalid")]
     [InlineData("--provider codex", "CodexRuntimeUnavailable")]
+    [InlineData("--provider codex --codex-executable /bin/codex", "CodexConsentRequired")]
+    [InlineData("--provider codex --codex-executable /bin/codex --allow-external-api yes", "CodexConsentRequired")]
+    [InlineData("--provider codex --codex-executable /bin/codex --accept-charges yes", "CodexConsentRequired")]
+    [InlineData("--provider codex --codex-executable /bin/codex --allow-external-api yes --accept-charges no", "CodexConsentRequired")]
+    [InlineData("--provider codex --network-profile local", "RuntimeArgumentsInvalid")]
+    [InlineData("--provider scripted --accept-charges yes", "RuntimeArgumentsInvalid")]
+    [InlineData("--provider gpt-live-1.2 --codex-model other", "RuntimeArgumentsInvalid")]
     [InlineData("--provider scripted --share-video player", "RuntimeArgumentsInvalid")]
     [InlineData("--provider scripted --live-key-source stdin", "RuntimeArgumentsInvalid")]
     [InlineData("--provider scripted --provider gpt-live-1.2", "RuntimeArgumentsInvalid")]
@@ -94,7 +101,7 @@ public sealed class LiveCliTests
         var (scenario, environment) = await Inputs();
         var options = ObservationRunCommand.Parse(["explore-run", "--provider", LivePlanner.Model, "--share-video", "player",
             "--live-key-source", "stdin", "--target-id", "left", "--target-id", "right"], true, false, selectProvider: true);
-        Assert.True(ExploreProvider.SelectLive(options));
+        Assert.True(ExploreProvider.Select(options).Live);
         void Validate(ScenarioDocument s, EnvironmentDocument e) =>
             ObservationRunCommand.ValidateRunInputs(s, e, options, true, true, false, true);
         Validate(scenario, environment);

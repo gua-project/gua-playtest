@@ -301,7 +301,21 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
         get
         {
             lock (gate) return preparation is { } item
-                ? new { stage = item.Stage.ToString(), code = item.Code.ToString() } : null;
+                ? verifiedCodexVersion is null
+                    ? new { stage = item.Stage.ToString(), code = item.Code.ToString() }
+                    : new { stage = item.Stage.ToString(), code = item.Code.ToString(), codexVersion = verifiedCodexVersion }
+                : null;
+        }
+    }
+
+    private string? verifiedCodexVersion;
+
+    internal void RecordCodexReady(string version)
+    {
+        lock (gate)
+        {
+            verifiedCodexVersion = version;
+            Record(new(PreparationStage.Planner, PreparationCode.Completed));
         }
     }
 
@@ -322,8 +336,12 @@ public sealed class GuaRunArtifacts : IPreparationTrace, IAsyncDisposable
                 preparation.Code is PreparationCode.Started or PreparationCode.Completed)
                 preparation = evidence;
             var step = Trace.BeginStep(GuaTraceStepKind.Lifecycle, "Preparing");
-            if (string.IsNullOrEmpty(step) || !Trace.RecordStructural(step, "runner.preparation",
-                JsonSerializer.SerializeToElement(new { stage = evidence.Stage.ToString(), code = evidence.Code.ToString() })))
+            var stage = evidence.Stage.ToString();
+            var code = evidence.Code.ToString();
+            var details = verifiedCodexVersion is not null && evidence.Stage == PreparationStage.Planner
+                ? JsonSerializer.SerializeToElement(new { stage, code, codexVersion = verifiedCodexVersion })
+                : JsonSerializer.SerializeToElement(new { stage, code });
+            if (string.IsNullOrEmpty(step) || !Trace.RecordStructural(step, "runner.preparation", details))
                 captureFailed = true;
             Trace.EndStep(step, evidence.Code is PreparationCode.Started or PreparationCode.Completed
                 ? GuaTraceOutcome.Passed : GuaTraceOutcome.Failed);

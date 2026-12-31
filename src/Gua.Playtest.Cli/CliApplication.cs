@@ -126,6 +126,7 @@ public static class CliApplication
             help += "\nOptional local Player capture on Windows launch: --record-video <absolute-ffmpeg.exe> --allow-root <ffmpeg-directory> (requires adjacent ffprobe.exe; no upload)";
             help += "\ngua-playtest explore --planner-script <json> [--explore-policy <json>] [--target-id <id>] [--allow-button <id>] [--allow-key <key>] (explicit Windows launch options, see docs/planner-exploration.md)";
             help += "\ngua-playtest explore-run --provider scripted|gpt-live-1.2 (explicit Windows launch options) --target-id <ui-id> (Live requires --share-video player --live-key-source stdin; see docs/live-planner.md)";
+            help += "\ngua-playtest explore-run --provider codex (Linux x64 Player launch) --target-id <ui-id> --codex-executable <absolute-path> --codex-model <model> --allow-external-api yes --accept-charges yes (see docs/codex-protocol.md)";
             help += "\ngua-playtest plan create --managed-root <private-root> --allow-root <root> --scenario <file> (--from-run <directory> | --recording <file>) --timing <conditionSynchronized|recorded>";
             help += "\ngua-playtest plan review --managed-root <private-root> --plan <managed-plan.json> [--trial <id>] (read-only)";
             help += "\ngua-playtest plan accept --managed-root <private-root> --plan <managed-plan.json> --trial <id> --approve --approve-expectations";

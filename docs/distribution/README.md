@@ -174,7 +174,7 @@ if ($LASTEXITCODE) { throw 'Invalid registry' }
 | `replay` | 対応するゲーム、Gua native、固定した Scenario / Recording / Plan、Environment、実行権限 | 操作の完走と Goal を別に評価。試行と採用後の実行ともに Codex 不要 |
 | `scripted-explore-run` | 上記のゲーム・接続環境と明示した Player UI。Plan は不要 | 1 回の台本クリックと公式 Recording。本書の候補作成に使用 |
 | `explore --planner-script` | Windows のゲーム、許可した操作と公開観測、有限の予算、台本 | 複数判断の台本探索。無指定では実ゲーム用の Planner を自動選択しない |
-| `explore-run --provider` | 対応する Windows の Player と明示した提案元。Live には映像共有と課金の同意、標準入力からの認証も必要 | `scripted` は台本。`codex` は現 CLI で `CodexRuntimeUnavailable`。自動インストール・他方式への切替はしない |
+| `explore-run --provider` | Player と明示した提案元。台本・Live は Windows。Live には映像共有と課金の同意、標準入力からの認証も必要 | `scripted` は台本。`codex` は Linux x64 のみ。下記の明示同意が必要。自動インストール・他方式への切替はしない |
 
 ### ゲーム、接続と権限
 
@@ -217,7 +217,7 @@ Ctrl+C の後は停止、入力解除、保存と所有プロセスの回収を�
 | RID | ZIP / Tool / NuGet | native・schema・Viewer | ゲーム起動 | 起動済みへの接続 | 描画 / headless | Planner |
 | --- | --- | --- | --- | --- | --- | --- |
 | win-x64 | Windows x64 で実行 | 実行・Chromium で閲覧 | Godot 4.7 | 認証付きループバックで `click-run` | 接続時に OpenGL 描画 / 起動・接続で headless | Player の台本 |
-| linux-x64 | WSL2 Ubuntu 26.04 で実行 | 同環境で照合・HTML 生成 | 未対応 | 未対応 | 両方未確認 | 隔離プローブのみ |
+| linux-x64 | WSL2 Ubuntu 26.04 で実行 | 同環境で照合・HTML 生成 | Codex 探索で Godot 4.7 | 未対応 | headless のみ | Codex 0.150.1 |
 | osx-x64 | CI | CI で照合 | ローカル起動は未対応 | 未確認 | 両方未確認 | 未確認 |
 | osx-arm64 | CI | CI で照合 | ローカル起動は未対応 | 未確認 | 両方未確認 | 未確認 |
 
@@ -227,7 +227,41 @@ Windows の起動例は通常版の headless です。起動済みゲームで�
 
 CLI とライブラリは `0.1.0-dev`、実行時の Gua は `1.5.5`（ABI 1、protocol 2、`f2800d9167b0784383bda32759ee6103a55cbec0`）です。`doctor --native` は 3 つの native ライブラリと manifest、Core / Runtime の版、`GuaDistribution.ViewerMetadata` の参照元を照合します。任意の別版を混ぜず、欠損時は一式を再展開します。`run.json` の `versions` と配布物の SHA-256 を実行記録に添えてください。
 
-`AT-PACK-003/004` は導入と非対応時の拒否、`AT-PACK-005` は上表の各経路、`AT-PACK-006` はこの手順に対応します。[#17](https://github.com/gua-project/gua-playtest/issues/17) は資料 ID P-17、[#18](https://github.com/gua-project/gua-playtest/issues/18) は P-16 です。OPEN-12 の名称はこの版の CLI、フィールド名、理由コードに限定します。OPEN-09/11 の実 Codex 連携・対応環境の確定と公開判定は残っています。Codex 0.150.1 の隔離プローブは Linux x64 の実プロセスと模擬応答の試験です。実モデルからゲームに接続して Recording を得る経路は未確認です。
+`AT-PACK-003/004` は導入と非対応時の拒否、`AT-PACK-005` は上表の各経路、`AT-PACK-006` はこの手順に対応します。[#17](https://github.com/gua-project/gua-playtest/issues/17) は資料 ID P-17、[#18](https://github.com/gua-project/gua-playtest/issues/18) は P-16 です。OPEN-12 の名称はこの版の CLI、フィールド名、理由コードに限定します。OPEN-09/11 の実 Codex 連携・対応環境の確定と公開判定は残っています。Linux x64 での実モデル確認は下記のサンプルに限ります。
+
+## Linux x64 で Codex を明示して探索する
+
+この手順は任意です。OpenAI API へ Player の公開観測、操作定義、目標、公開 Checkpoint、判断履歴などを送信し、料金が発生します。送信を許可できるゲームだけで実行してください。画像は共有しません。外部送信と課金の両方に同意する場合だけ、次のコマンドを実行します。回数制限は料金上限を保証しません。
+
+WSL2 Ubuntu 26.04 x64 で、Godot 4.7 通常版、Gua 1.5.5、Codex 0.150.1 を使います。ホストに `/usr/bin/bwrap` と利用可能なユーザー名前空間、読み取り可能な procfs が必要です。Codex は `@openai/codex@0.150.1-linux-x64` の `vendor/x86_64-unknown-linux-musl/bin/codex` を別に用意します。SHA-256 は `abf1bb1643a79f73aa78ee627e111e02d4f8c98f25813a0cf6ce277709664386` です。起動時に私有コピーを検証します。別の版や非隔離実行には切り替えません。ゲーム自体は隔離されないため、信頼する実行ファイルとプロジェクトを使います。
+
+1. Linux の私有ディレクトリに同梱の `sample` をコピーし、そのコピーをカレントディレクトリにします。Gua 1.5.5 の `gua-godot-addon-v1.5.5.zip` の `addons` を `game` に置きます。`game/.godot/extension_list.cfg` に `res://addons/gua/gua.gdextension` を 1 行だけ書きます。
+2. `scenario.json` のトップレベルに次の `checkpoints` を追加します。公開してよい名前と ID を使います。Goal と停滞判定に使う Checkpoint が必要です。クリック対象は 1～16 個で、各 ID の `visible` と `enabled` の読取許可が必要です。
+
+```json
+{"checkpoints":[{"id":"loading","name":"Loading screen","condition":{"kind":"assertion","read":{"target":{"source":"ui","selector":{"id":{"value":"loading"}}},"region":"standard","field":"visible","valueType":{"type":"bool"}},"quantifier":"one","operator":"equals","expected":{"type":"bool","value":true}},"exposeToPlanner":true,"useForStagnation":true}]}
+```
+
+3. `environment.json` の `buildId` を `sha256-` と Linux 版 Godot の SHA-256 小文字の連結にします。接続先は空いている `ws://127.0.0.1:ポート`、Player、実時間のみです。`limits` の `maxActions`、`maxDecisions`、`recoveryDecisionLimit` を各 1、`plannerTimeoutMilliseconds` を 20000、`maxObservationBytes` を 32768 にします。
+4. `CLI`、`GODOT`、`CODEX` にそれぞれ CLI、Godot、Codex の絶対パスを設定します。秘密管理機能からホストにだけ `CODEX_API_KEY` を渡します。キーをコマンド引数や設定ファイルに書かないでください。
+
+```bash
+mkdir -p runs
+"$CLI" explore-run --json --provider codex --target-id start \
+  --codex-executable "$CODEX" --codex-model gpt-5.4-mini \
+  --allow-external-api yes --accept-charges yes \
+  --allow-root "$PWD" --allow-root "$(dirname "$GODOT")" \
+  --scenario "$PWD/scenario.json" --environment "$PWD/environment.json" \
+  --executable "$GODOT" --executable-sha256 "$(sha256sum "$GODOT" | cut -d' ' -f1)" \
+  --working-directory "$PWD/game" --output-root "$PWD/runs" \
+  --argument --headless --argument --log-file --argument "$PWD/godot.log"
+```
+
+`CodexRuntimeUnavailable` は対象外の OS・構成や実行ファイル指定の不足、`CodexConsentRequired` は同意不足、`CodexCredentialUnavailable` は鍵の不足や形式不正、準備段階の `PlannerUnavailable` は固定版や隔離起動などの確認失敗を示します。いずれも他の提案元へ切り替えません。接続先が起動したプロセスのループバック待受であることも検査します。
+
+`run.json` の実効設定の `requiredCodexVersion` は要求版です。接続確認後の実使用版は Trace の `runner.preparation` と CLI の `details.preparation.codexVersion` で確認します。
+
+有効な最大操作数が 1 のときだけ、選ばれたクリックを公式 Recording に記録します。複数操作の一部を全体の記録として扱いません。上記の試行と正式再生を行う場合は、変更後の Scenario と保存した Run 一式をバイト単位で保ったまま Windows に渡し、Windows 用 Environment と同じゲームを準備します。Replay に Codex や認証は不要です。
 
 ### OS と依存物
 
