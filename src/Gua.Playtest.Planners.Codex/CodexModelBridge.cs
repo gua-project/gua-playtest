@@ -75,6 +75,23 @@ internal sealed class CodexModelBridge : IAsyncDisposable
         return false;
     }
 
+    private readonly record struct TextPart(string? Type, string? ItemId, int? OutputIndex, int? PartIndex)
+    {
+        internal static TextPart Read(JsonElement item)
+        {
+            string? Text(string name) => item.TryGetProperty(name, out var p) ? p.GetString() : null;
+            int? Index(string name) => item.TryGetProperty(name, out var p) ? p.GetInt32() : null;
+            var type = Text("type");
+            var id = Text("item_id");
+            var output = Index("output_index");
+            var part = Index(type == "response.reasoning_summary_text.delta" ? "summary_index" : "content_index");
+            if (type is "response.output_text.delta" or "response.reasoning_summary_text.delta" or "response.reasoning_text.delta" &&
+                (string.IsNullOrEmpty(id) || output is null or < 0 || part is null or < 0))
+                throw new JsonException();
+            return new(type, id, output, part);
+        }
+    }
+
     // No part of a reflected credential may reach the child before validation.
     // Check event metadata, decoded JSON and the decision text across SSE deltas.
     internal static async Task<bool> ReflectsCredentialAsync(byte[] body, string requestKey, string currentKey,
@@ -90,13 +107,23 @@ internal sealed class CodexModelBridge : IAsyncDisposable
         token.ThrowIfCancellationRequested();
         if (MatchesText(new UTF8Encoding(false, true).GetString(body))) return true;
         var deltas = new StringBuilder();
+        var parts = new Dictionary<TextPart, StringBuilder>();
         using var stream = new MemoryStream(body, writable: false);
         await foreach (var item in SseParser.Create(stream).EnumerateAsync(token).ConfigureAwait(false))
         {
             if (item.Data == "[DONE]") continue;
-            if (ContainsString(Encoding.UTF8.GetBytes(item.Data), MatchesText, deltas)) return true;
+            var data = Encoding.UTF8.GetBytes(item.Data);
+            if (ContainsString(data, MatchesText, deltas)) return true;
+            // Another output or reasoning item can interrupt the same message.
+            // Even a truncated response may expose the complete key in that part.
+            using var document = JsonDocument.Parse(data, new JsonDocumentOptions { AllowDuplicateProperties = false });
+            var root = document.RootElement;
+            if (!root.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.String) continue;
+            var part = TextPart.Read(root);
+            if (!parts.TryGetValue(part, out var text)) parts[part] = text = new StringBuilder();
+            text.Append(delta.GetString());
         }
-        return MatchesText(deltas.ToString());
+        return MatchesText(deltas.ToString()) || parts.Values.Any(part => MatchesText(part.ToString()));
     }
 
     private const string Instructions = """

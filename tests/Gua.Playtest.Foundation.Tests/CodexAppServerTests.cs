@@ -11,7 +11,14 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed class CodexAppServerTests
 {
+    // A truncated stream can end before the complete item repeats its text.
+    internal const string InterleavedCredential =
+        "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"synthetic-\"}\n\n" +
+        "data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"reason\",\"output_index\":1,\"summary_index\":0,\"delta\":\"x\"}\n\n" +
+        "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0,\"delta\":\"key\"}\n\n";
+
     [Theory]
+    [InlineData(InterleavedCredential, true)]
     [InlineData("data: {\"text\":\"purchase\"}\n\ndata: [DONE]\n\n", false)]
     [InlineData("data: {\"delta\":\"synthetic-\"}\n\ndata: {\"delta\":\"other\"}\n\n", false)]
     [InlineData(": synthetic-key\n\ndata: {}\n\n", true)]
@@ -25,6 +32,21 @@ public sealed class CodexAppServerTests
             "synthetic-key", "replacement-key", default));
     }
 
+    [Theory]
+    [InlineData("other", 0, 0)]
+    [InlineData("msg", 1, 0)]
+    [InlineData("msg", 0, 1)]
+    public async Task InterleavedOutputPartsCannotHideCredentials(string item, int output, int content)
+    {
+        var events = InterleavedCredential.Replace("response.reasoning_summary_text.delta", "response.output_text.delta")
+            .Replace("reason", item).Replace("\"output_index\":1", "\"output_index\":" + output)
+            .Replace("\"summary_index\":0", "\"content_index\":" + content);
+        Assert.True(await CodexModelBridge.ReflectsCredentialAsync(Encoding.UTF8.GetBytes(events),
+            "synthetic-key", "replacement-key", default));
+        Assert.False(await CodexModelBridge.ReflectsCredentialAsync(Encoding.UTF8.GetBytes(events.Replace("synthetic-", "normal-")),
+            "synthetic-key", "replacement-key", default));
+    }
+
     [Fact]
     public async Task ResponseFilterHonorsCancellationAndRejectsInvalidData()
     {
@@ -33,6 +55,10 @@ public sealed class CodexAppServerTests
             CodexModelBridge.ReflectsCredentialAsync([], "key", "key", token));
         await Assert.ThrowsAnyAsync<JsonException>(() =>
             CodexModelBridge.ReflectsCredentialAsync("data: not-json\n\n"u8.ToArray(), "key", "key", default));
+        await Assert.ThrowsAnyAsync<JsonException>(() =>
+            CodexModelBridge.ReflectsCredentialAsync("data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n"u8.ToArray(), "key", "key", default));
+        await Assert.ThrowsAnyAsync<JsonException>(() =>
+            CodexModelBridge.ReflectsCredentialAsync("data: {\"delta\":\"one\",\"delta\":\"two\"}\n\n"u8.ToArray(), "key", "key", default));
         await Assert.ThrowsAsync<DecoderFallbackException>(() =>
             CodexModelBridge.ReflectsCredentialAsync([0xFF], "key", "key", default));
     }

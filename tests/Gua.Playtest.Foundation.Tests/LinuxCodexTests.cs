@@ -344,6 +344,15 @@ public sealed partial class LinuxCodexTests
             Assert.Empty(await Send(text, schema));
             Assert.False(bridge.Delivered);
             Assert.Equal(5, model.Requests.Count);
+            bridge.Revoke();
+            model.ResponseBytes = null;
+            model.EventStream = CodexAppServerTests.InterleavedCredential;
+            bridge.Arm(permit, token);
+            var interrupted = await Send(text, schema);
+            Assert.Equal(6, model.Requests.Count);
+            Assert.DoesNotContain("response.output_text", interrupted);
+            Assert.True(bridge.Rejected);
+            Assert.False(bridge.Delivered);
         }
         finally { File.Delete(path); scratch.Delete(); }
     }
@@ -431,6 +440,7 @@ public sealed partial class LinuxCodexTests
         public bool Block { get; init; }
         public bool OmitUsage { get; set; }
         public int? ResponseBytes { get; set; }
+        public string? EventStream { get; set; }
         public TaskCompletionSource? LateReply { get; init; }
         public bool Invalid { get; set; }
         public HttpStatusCode? Error { get; init; }
@@ -480,7 +490,7 @@ public sealed partial class LinuxCodexTests
                 sse = (sse + ":").PadRight(size - 2) + "\n\n";
                 Assert.Equal(size, Encoding.UTF8.GetByteCount(sse));
             }
-            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sse, Encoding.UTF8, "text/event-stream") };
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(EventStream ?? sse, Encoding.UTF8, "text/event-stream") };
             LateReply?.TrySetResult();
             return response;
         }

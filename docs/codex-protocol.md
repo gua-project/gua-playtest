@@ -203,7 +203,10 @@ the [Responses event stream](https://developers.openai.com/api/docs/guides/strea
 up to 4 MiB and waits for its end before sending any response body to the
 isolated process. The turn deadline and cancellation still apply. A request or
 current credential reflected in the stream, decoded JSON or joined text deltas
-is rejected. The host checks the final decision independently and drops the
+is rejected. Interleaved [text deltas](https://developers.openai.com/api/reference/resources/responses/streaming-events)
+are also checked per event type, item ID, output index and content or summary
+index, even if the stream ends before a final message. The host checks the
+final decision independently and drops the
 request key reference on permit revocation. Neither the key nor
 the model's raw response belongs in Trace. The first turn
 includes the setup messages in its message budget. A budget with fewer than
