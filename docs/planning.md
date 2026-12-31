@@ -198,6 +198,10 @@ The [acceptance map](planner-exploration.md#検証対応表) separates controlle
 transport and engine checks. The Windows command only dispatches guarded
 instantaneous actions. Ordered segments use the existing Gua scheduler with
 a separately approved ordered host. An explicit [Linux provider](codex-protocol.md#isolated-app-server) now
-implements the App Server side of #13. Its synthetic model tests exercise the
-real executable. Connecting an external model to an actual game remains gated
+implements the App Server side of #13. The host can bind an already isolated
+server for one Run to the Player click path. It uses the same permission,
+context, target and dispatch checks, with Runner handling duration waits and
+finish reports. The [Linux probes](codex-protocol.md#reproduce-the-isolated-probe)
+exercise the real executable and Gua Player, including Godot, with synthetic
+model responses. Connecting an external model to an actual game remains gated
 by OPEN-09/11 for that OS, host and engine.

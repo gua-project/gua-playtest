@@ -1,4 +1,3 @@
-using System.Text;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Gua.Playtest.Core;
@@ -95,33 +94,13 @@ public sealed class PlannerGate
             remaining, basis.Observation, basis.ActionDefinitions, Feedback.Select(x => new JsonObject
             { ["code"] = x.Code.ToString(), ["relatedDecisionRequestId"] = x.DecisionRequestId }).ToArray())
             { Checkpoints = checkpoints };
-        // Reject malformed UTF-16 before the JSON writer could substitute a replacement character.
-        if (checkpoints?.Any(point => point is null || !ScenarioReview.IsValidLabel(point.Name)) == true ||
-            !PlannerExchange.Validate(Encoding.UTF8.GetBytes(ContractJson.Serialize(input)), "plannerInput").IsValid ||
-            !PublicProjectionValid(basis))
+        if (PlannerExchange.PlayerSnapshot(input) is null)
             throw new ArgumentException("ProjectedPlannerInputInvalid");
         var permit = run.RequestPlanner(recovering);
         if (permit is null) return null;
         shared.RecoveryRetry = recovering;
         shared.Active = new(this, permit, input, basis, recovering);
         return shared.Active;
-    }
-
-    private bool PublicProjectionValid(ProjectedPlannerState state)
-    {
-        // Only the Player connection is admitted here. A schema-valid Debug map or
-        // a catalog from another session is not public authority for this capture.
-        var observation = state.Observation;
-        var definitions = state.ActionDefinitions;
-        var actions = definitions["actions"]!.AsArray();
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        return observation["profile"]!.GetValue<string>() == "Player" &&
-            observation["sources"]!.AsArray().All(source => JsonNode.DeepEquals(source!["sessionEpoch"], definitions["sessionEpoch"])) &&
-            observation["reads"]!.AsArray().Count <= limits.MaxObservationNodes && actions.Count <= limits.MaxObservationNodes &&
-            Encoding.UTF8.GetByteCount(observation.ToJsonString()) <= limits.MaxObservationBytes &&
-            Encoding.UTF8.GetByteCount(definitions.ToJsonString()) <= limits.MaxObservationBytes &&
-            actions.All(action => action!["agentExposure"]?.GetValue<string>() != "private" &&
-                ids.Add(action["id"]!.GetValue<string>()));
     }
 
     public PlannerAdoption Adopt(PlannerRequest request, byte[] completedJson, CancellationToken cancellationToken = default)

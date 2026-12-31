@@ -133,7 +133,13 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
             if (requests.Count > 1) messages = 0;
             pendingTurnEvents.Clear(); pendingBytes = 0;
             var projected = JsonNode.Parse(ContractJson.Serialize(input)) ?? throw new ProtocolException();
+            var feedback = projected["feedback"]?.DeepClone();
             RedactInput(projected);
+            if (projected["runId"]?.GetValue<string>() != input.RunId ||
+                projected["decisionRequestId"]?.GetValue<string>() != input.DecisionRequestId ||
+                projected["basedOnObservationId"]?.GetValue<string>() != input.BasedOnObservationId ||
+                !JsonNode.DeepEquals(projected["feedback"], feedback))
+                throw new ProtocolException();
             // A redactor may suppress a whole string. Never publish a changed ID or an unusable label.
             if (projected["checkpoints"] is JsonArray labels)
             {
@@ -216,9 +222,12 @@ public sealed class CodexProtocolBackend : ICodexDecisionBackend
                     usageHighWater = new(Math.Max(usageHighWater.InputTokens, Nonnegative(total, "inputTokens")),
                         Math.Max(usageHighWater.OutputTokens, Nonnegative(total, "outputTokens")),
                         Math.Max(usageHighWater.TotalTokens, Nonnegative(total, "totalTokens")));
-                    usage = usageBaselineKnown ? new(usageHighWater.InputTokens - usageBaseline.InputTokens,
-                        usageHighWater.OutputTokens - usageBaseline.OutputTokens,
-                        usageHighWater.TotalTokens - usageBaseline.TotalTokens) : null;
+                    // 0.150.1 can repeat the previous thread total when the
+                    // response omitted usage. Wait for a measured increase.
+                    usage = usageBaselineKnown && usageHighWater.TotalTokens > usageBaseline.TotalTokens
+                        ? new(usageHighWater.InputTokens - usageBaseline.InputTokens,
+                            usageHighWater.OutputTokens - usageBaseline.OutputTokens,
+                            usageHighWater.TotalTokens - usageBaseline.TotalTokens) : null;
                 }
                 else if (CodexItemSchema.IsTelemetry(method)) ValidateTelemetry(message, threadId, turnId);
                 else if (method == "model/rerouted") ValidateModelRerouted(message, threadId, turnId);
