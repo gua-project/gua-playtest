@@ -276,8 +276,11 @@ private configuration or game journal for reading or writing. It also checks
 synthetic save and answer files, environment and a host Unix socket.
 
 The isolated Codex process uses the real App Server stdio protocol. Only the
-host supplies a server to the internal Player UI adapter. A disallowed click
-produces `PermissionDenied` feedback. A subsequent approved click produces one
+host supplies a server to the internal Player UI adapter. A disallowed click produces
+`PermissionDenied` feedback. An allowed button absent from the current scene
+produces `TargetInvalid`. The other button remains eligible when the host
+uniquely confirms its visibility and enabled state on both the proposed and
+current trees. A stale capture or gap blocks the click. Approval produces one
 guarded request, one purchase and 45 remaining coins. Trace correlates the
 decisions and observation with the dispatch. A second Run returns an otherwise
 valid click after cancellation and produces no game request. Both Runs check

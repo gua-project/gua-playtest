@@ -539,6 +539,21 @@ public sealed class ScriptedExploreRuntimeTests
             var earlier = State(8);
             earlier.Observation["reads"]![0]!["value"]!["value"] = false;
             Assert.False(PlayerUiExplore.ContextCurrent(current, earlier, guard));
+            var absent = State(9);
+            absent.Observation["complete"] = false;
+            foreach (var item in absent.Observation["reads"]!.AsArray().Skip(2))
+            {
+                item!["status"] = "unavailable";
+                item.AsObject().Remove("value");
+            }
+            Assert.True(PlayerUiExplore.ContextCurrent(absent, basis, guard));
+            Assert.False(PlayerUiExplore.ContextCurrent(absent, basis, second));
+            Assert.False(LivePlannerAdapter.Available(absent.Observation, "start"));
+            foreach (var status in new[] { "stale", "gap" })
+            {
+                absent.Observation["reads"]![2]!["status"] = status;
+                Assert.False(PlayerUiExplore.ContextCurrent(absent, basis, guard));
+            }
         }
         Assert.False(PlayerUiExplore.ContextCurrent(current, basis, guard with { NodeId = "replacement" }));
         Assert.False(PlayerUiExplore.ContextCurrent(State(7), basis, guard with { Revision = 7 }));

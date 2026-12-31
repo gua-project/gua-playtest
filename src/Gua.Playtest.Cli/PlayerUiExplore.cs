@@ -504,9 +504,34 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         // must remain uniquely visible and enabled at both captures.
         return SelectedTargetAvailable(basis, guard.NodeId) && SelectedTargetAvailable(latest, guard.NodeId);
     }
-    private static bool SelectedTargetAvailable(ProjectedPlannerState? state, string id) =>
-        state is not null && PublicReads(id).All(read => state.PublicReads.Count(allowed => JsonNode.DeepEquals(allowed, read)) == 1) &&
-        LivePlannerAdapter.Available(state.Observation, id);
+    private static bool SelectedTargetAvailable(ProjectedPlannerState? state, string id)
+    {
+        if (state?.Observation["profile"]?.GetValue<string>() != "Player" ||
+            state.Observation["reads"] is not JsonArray items || items.Count != state.PublicReads.Length) return false;
+        // ProjectPublic ties every entry to the same tree. Another allowed button
+        // may be absent. Missing entries, stale captures and gaps still fail closed.
+        var complete = true;
+        for (int i = 0; i < items.Count; i++)
+        {
+            var status = items[i]?["status"]?.GetValue<string>();
+            if (!JsonNode.DeepEquals(items[i]?["read"], state.PublicReads[i]) ||
+                status is not ("available" or "unavailable")) return false;
+            if (status == "unavailable") complete = false;
+        }
+        return state.Observation["complete"]?.GetValue<bool>() == complete && VisibleAndEnabled(items, id);
+    }
+
+    internal static bool VisibleAndEnabled(JsonArray items, string target)
+    {
+        foreach (var read in PublicReads(target))
+        {
+            var matches = items.Where(item => JsonNode.DeepEquals(item?["read"], read)).ToArray();
+            if (matches is not [JsonObject match] || match["status"]?.GetValue<string>() != "available" ||
+                match["value"]?["type"]?.GetValue<string>() != "bool" ||
+                match["value"]?["value"]?.GetValue<bool>() != true) return false;
+        }
+        return true;
+    }
     private static bool TargetAvailable(ProjectedPlannerState? state, JsonObject[] expected)
     {
         if (state?.Observation["complete"]?.GetValue<bool>() != true ||
@@ -519,11 +544,17 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         }
         return true;
     }
-    public bool CheckTargets(JsonObject proposal, ProjectedPlannerState basis) => program is not null
-        ? proposal["action"]?["kind"]?.GetValue<string>() != "ui" || TargetReady(proposal, basis) && TargetReady(proposal, latest!)
-        : WithoutTarget(proposal) ||
-          (!PlannerSelectsTarget ? TargetAvailable(latest, reads) : Target(proposal) is { } id &&
-            SelectedTargetAvailable(basis, id) && SelectedTargetAvailable(latest, id));
+    public bool CheckTargets(JsonObject proposal, ProjectedPlannerState basis)
+    {
+        if (program is not null)
+            return proposal["action"]?["kind"]?.GetValue<string>() != "ui" || TargetReady(proposal, basis) && TargetReady(proposal, latest!);
+        if (WithoutTarget(proposal)) return true;
+        if (!PlannerSelectsTarget) return TargetAvailable(latest, reads);
+        if (Target(proposal) is not { } id) return false;
+        if (Live is not null)
+            return LivePlannerAdapter.Available(basis.Observation, id) && LivePlannerAdapter.Available(latest?.Observation, id);
+        return SelectedTargetAvailable(basis, id) && SelectedTargetAvailable(latest, id);
+    }
 
     public ValueTask<bool> ReleaseAsync(CancellationToken token)
     {

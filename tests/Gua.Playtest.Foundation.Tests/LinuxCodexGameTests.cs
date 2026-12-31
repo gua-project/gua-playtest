@@ -60,7 +60,10 @@ public sealed partial class LinuxCodexTests
         var model = new Responses
         {
             // A syntactically valid proposal is not authority to click.
-            Propose = number => PlayerUiExplore.ClickDecision(!cancel && number == 1 ? "unauthorized" : "purchase"),
+            Propose = number => PlayerUiExplore.ClickDecision(cancel ? "purchase" : number switch
+            {
+                1 => "unauthorized", 2 => "back", _ => "purchase"
+            }),
             LateReply = cancel ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null
         };
         const string objective = "Buy one item. PRIVATE_MARKER";
@@ -98,7 +101,8 @@ public sealed partial class LinuxCodexTests
         var connection = new GuaObservationConnection(new(fixture.Endpoint), fixture.ImageHash, "Player", clock,
             success, null, 100, 65536, timeout, () => { }, (_, _) => { }, false, null, true) { Dispatch = artifacts.Dispatch };
         GuardedUiReceipt? receipt = null;
-        var explore = new PlayerUiExplore(new(fixture.Endpoint), () => connection, clock, ["purchase"], 100, 65536,
+        // The shop offers purchase. A second approved selector is absent from this scene.
+        var explore = new PlayerUiExplore(new(fixture.Endpoint), () => connection, clock, ["purchase", "back"], 100, 65536,
             timeout, () => { }, run.PostException, value => artifacts.RetainClick(value, ref receipt),
             _ => throw new InvalidOperationException("Unexpected fixed click"),
             (id, snapshot) => artifacts.Observe(id, ObservationBoundary.Before, artifacts.Trace.Mark("public"),
@@ -139,7 +143,7 @@ public sealed partial class LinuxCodexTests
         Assert.Equal(cancel ? RunOrigin.User : RunOrigin.Condition, outcome.Primary.Cause.Origin);
         Assert.Equal(cancel ? 4 : 0, result.ExitCode(outcome));
         Assert.Equal(ArtifactState.Saved, result.Receipts[0].State);
-        Assert.Equal(cancel ? 1 : 2, model.Requests.Count);
+        Assert.Equal(cancel ? 1 : 3, model.Requests.Count);
         Assert.Equal(model.Requests.Count, run.Budget.Snapshot.Decisions);
         Assert.Equal(cancel ? 0 : 1, run.Budget.Snapshot.Actions);
         Assert.All(model.Requests, request =>
@@ -177,11 +181,15 @@ public sealed partial class LinuxCodexTests
             Assert.Equal(["spawn", "started"], fixture.Facts().Select(row => row["kind"]!.GetValue<string>()));
             return;
         }
-        var first = JsonNode.Parse(JsonNode.Parse(model.Requests[0])!["input"]!.GetValue<string>())!;
-        var second = JsonNode.Parse(JsonNode.Parse(model.Requests[1])!["input"]!.GetValue<string>())!;
+        var inputs = model.Requests.Select(body => JsonNode.Parse(JsonNode.Parse(body)!["input"]!.GetValue<string>())!).ToArray();
+        var (first, second, third) = (inputs[0], inputs[1], inputs[2]);
         Assert.Equal("PermissionDenied", second["feedback"]![0]!["code"]!.GetValue<string>());
         Assert.Equal(first["decisionRequestId"]!.GetValue<string>(),
             second["feedback"]![0]!["relatedDecisionRequestId"]!.GetValue<string>());
+        Assert.Contains(third["feedback"]!.AsArray(), item =>
+            item!["code"]!.GetValue<string>() == "TargetInvalid" &&
+            item["relatedDecisionRequestId"]!.GetValue<string>() == second["decisionRequestId"]!.GetValue<string>());
+        Assert.False(third["observation"]!["complete"]!.GetValue<bool>());
         var facts = fixture.Facts();
         var request = Assert.Single(facts, fact => fact["kind"]!.GetValue<string>() == "request");
         var response = Assert.Single(facts, fact => fact["kind"]!.GetValue<string>() == "response");
@@ -191,12 +199,14 @@ public sealed partial class LinuxCodexTests
         var transaction = Assert.Single(facts, fact => fact["kind"]!.GetValue<string>() == "transaction")["data"]!;
         Assert.Equal(1, transaction["purchases"]!.GetValue<int>());
         Assert.Equal(45, transaction["coins"]!.GetValue<int>());
-        Assert.Equal(2, references.Length);
+        Assert.Equal(3, references.Length);
         var refused = Assert.Single(references, item => item.Data.GetProperty("code").GetString() == "PermissionDenied");
         Assert.Equal(first["decisionRequestId"]!.GetValue<string>(), refused.Data.GetProperty("decisionId").GetString());
+        var absent = Assert.Single(references, item => item.Data.GetProperty("code").GetString() == "TargetInvalid");
+        Assert.Equal(second["decisionRequestId"]!.GetValue<string>(), absent.Data.GetProperty("decisionId").GetString());
         var approval = Assert.Single(references, item => item.Data.GetProperty("code").GetString() == "Approved");
-        Assert.Equal(second["decisionRequestId"]!.GetValue<string>(), approval.Data.GetProperty("decisionId").GetString());
-        Assert.Equal(artifacts.ObservationId(second["basedOnObservationId"]!.GetValue<string>()),
+        Assert.Equal(third["decisionRequestId"]!.GetValue<string>(), approval.Data.GetProperty("decisionId").GetString());
+        Assert.Equal(artifacts.ObservationId(third["basedOnObservationId"]!.GetValue<string>()),
             approval.Data.GetProperty("observationId").GetString());
         Assert.Equal(approval.Data.GetProperty("decisionId").GetString(), Assert.Single(artifacts.Dispatches).DecisionId);
     }
