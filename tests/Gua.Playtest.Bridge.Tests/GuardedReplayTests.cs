@@ -11,6 +11,7 @@ using Xunit;
 
 namespace Gua.Playtest.Bridge.Tests;
 
+[Collection("UI snapshot native")]
 public sealed class GuardedReplayTests
 {
     private static ReplayBatch Batch() => new(0, 1,

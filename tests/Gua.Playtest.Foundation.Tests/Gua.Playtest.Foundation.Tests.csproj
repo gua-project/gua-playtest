@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><IsPackable>false</IsPackable><IsTestProject>true</IsTestProject></PropertyGroup>
   <ItemGroup>
+    <!-- Keep test-host workers available for timers and loopback I/O during blocking fixtures. -->
+    <RuntimeHostConfigurationOption Include="System.Threading.ThreadPool.MinThreads" Value="16" />
     <Compile Include="../Shared/ReplayTimingJournal.cs" Link="ReplayTimingJournal.cs" />
     <Compile Include="../Shared/FixtureFaults.cs" Link="FixtureFaults.cs" />
     <Compile Include="../Gua.Playtest.Bridge.Tests/BridgeFaultProxy.cs" Link="BridgeFaultProxy.cs" />
