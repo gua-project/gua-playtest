@@ -39,11 +39,20 @@ if ($isCodex) {
     Assert-Refusal { param($s) $s.Remove('CodexGameSha256') } 'Unexpected Explore provider for this sample'
     Assert-Refusal { param($s) $s.CodexGameSha256 = '0' * 64 } 'Wrong runtime or game build at explore'
     Assert-Refusal { param($s) $s.Explore.preparation.codexVersion = '0.0.0' } 'Unverified Codex version'
+    Assert-Refusal { param($s) $s.Explore.preparation.codexVersion = $true } 'Unverified Codex version'
 } else {
     Assert-Refusal { param($s) $s.CodexGameSha256 = '0' * 64 } 'Unexpected Explore provider for this sample'
 }
 Assert-Refusal { param($s) $s.Explore.plannerDecision.decisionRequestId = 'other' } 'Unbound Explore decision'
+Assert-Refusal { param($s) $s.Explore.plannerDecision.basedOnObservationId = 'other' } 'Unbound Explore decision'
+Assert-Refusal { param($s) $s.Explore.decisions = '1' } 'Unbound Explore decision'
+Assert-Refusal { param($s) $s.Explore.click.sessionEpoch++ } 'Unbound click at explore'
 Assert-Refusal { param($s) $s.Trial.trialId = 'other' } 'Wrong accepted trial or Plan'
+Assert-Refusal { param($s) $s.Trial.click.sourceId = 'other' } 'Unbound click at trial'
 Assert-Refusal { param($s) $s.Replay.click.runId = $s.Trial.runId } 'Wrong evidence at replay'
+Assert-Refusal { param($s) $s.Replay.click.runId = $true } 'Wrong evidence at replay'
+Assert-Refusal { param($s) $s.Replay.click.requestId = $null } 'Unbound click at replay'
+Assert-Refusal { param($s) $s.Replay.click.requestId++ } 'Unbound click at replay'
 Assert-Refusal { param($s) $s.Replay.recordingSha256 = '0' * 64 } 'Unexpected Planner decision or different Replay inputs at replay'
+Assert-Refusal { param($s) $s.Replay.recordingSha256 = @() } 'Unexpected Planner decision or different Replay inputs at replay'
 Write-Output "Sample evidence checks passed: $expected"

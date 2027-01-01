@@ -284,18 +284,22 @@ $linux = (Resolve-Path ./linux).Path
 $linuxHash = (Get-Content -LiteralPath "$linux/godot.sha256" -Raw).Trim()
 $explore = Get-Content -LiteralPath "$linux/explore.json" -Raw | ConvertFrom-Json
 $source = $explore.details
-if ($linuxHash -cnotmatch '\A[0-9a-f]{64}\z' -or $source.runId -cnotmatch '\A[0-9a-f]{32}\z' -or
-    $explore.status -cne 'Passed' -or $explore.code -cne 'GoalSatisfied' -or !$source.postProcessingComplete -or
-    $source.driver -cne 'codex-ui-explore' -or $source.preparation.codexVersion -cne '0.150.1' -or
-    $source.recordingState -cne 'Saved' -or $source.recordedActions -ne 1 -or
-    $source.decisions -ne 1 -or $source.actions -ne 1) { throw 'Check Codex Explore' }
+if ($linuxHash -cnotmatch '\A[0-9a-f]{64}\z' -or $source.runId -isnot [string] -or
+    $source.runId -cnotmatch '\A[0-9a-f]{32}\z' -or $source.effectiveEnvironmentSha256 -isnot [string] -or
+    $source.effectiveEnvironmentSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+    ![object]::Equals($explore.status, 'Passed') -or ![object]::Equals($explore.code, 'GoalSatisfied') -or
+    ![object]::Equals($source.postProcessingComplete, $true) -or ![object]::Equals($source.driver, 'codex-ui-explore') -or
+    ![object]::Equals($source.preparation.codexVersion, '0.150.1') -or ![object]::Equals($source.recordingState, 'Saved') -or
+    ![object]::Equals($source.recordedActions, 1L) -or ![object]::Equals($source.decisions, 1L) -or
+    ![object]::Equals($source.actions, 1L)) { throw 'Check Codex Explore' }
 if (Get-ChildItem -LiteralPath $runs -Force) { throw 'Use a fresh flight directory' }
 $run = Join-Path $runs $source.runId
 Copy-Item -LiteralPath "$linux/runs/$($source.runId)" -Destination $run -Recurse -Force
 $header = Get-Content -LiteralPath "$run/run.json" -Raw | ConvertFrom-Json
-if ($header.runId -cne $source.runId -or $header.identity.buildId -cne "sha256-$linuxHash" -or
-    $header.identity.scenarioSha256 -ne (Get-FileHash -LiteralPath "$linux/scenario.json").Hash -or
-    $header.identity.environmentSha256 -cne $source.effectiveEnvironmentSha256) { throw 'Check Linux inputs' }
+$scenarioHash = (Get-FileHash -LiteralPath "$linux/scenario.json").Hash.ToLowerInvariant()
+if (![object]::Equals($header.runId, $source.runId) -or ![object]::Equals($header.identity.buildId, "sha256-$linuxHash") -or
+    ![object]::Equals($header.identity.scenarioSha256, $scenarioHash) -or
+    ![object]::Equals($header.identity.environmentSha256, $source.effectiveEnvironmentSha256)) { throw 'Check Linux inputs' }
 Copy-Item -LiteralPath "$linux/scenario.json" -Destination $scenario
 Copy-Item -LiteralPath "$linux/explore.log" -Destination "$root/play.log"
 Save-FlightLog explore

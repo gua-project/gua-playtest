@@ -83,7 +83,9 @@ $sample = @{Cli=$cli; Root=$root; Explore=$explore.details; Trial=$trial.details
 
 Codex の場合は `run.json` のモデル・同意・上限と、接続後に Trace の `runner.preparation` に残る Planner 完了時の版を CLI 応答と照合します。結果の `cliSha256` は検証に用いた Windows コマンドの値です。Linux の配布物を識別するには、探索時のコミットと ZIP または nupkg の SHA-256 も別途記録します。過去の Run の読戻しや合成応答から新しい版で実モデルが動いたとは判定できません。
 
-[負例の検査](../scripts/test-sample-evidence.ps1) は成功した結果を読み、引数や CLI 応答のコピーだけを変えます。台本と Codex の取り違え、別の判断 ID・試行 ID・クリック元 Run・Recording、Linux の誤ったハッシュや Codex の版をそれぞれ所定の理由で拒否することを確認します。追加のゲーム起動、モデル呼び出し、Plan 採用は行いません。
+各段階で Trace の `runner.explore-ui-click` または `runner.ui-replay` の `HostCompleted` が 1 件であることを確認します。要求 ID、送信元、セッション、実行 ID と完了結果を CLI 応答と照合します。探索では判断が参照した公開観測 ID、試行と再生では Plan と Recording のハッシュも確認します。
+
+[負例の検査](../scripts/test-sample-evidence.ps1) は成功した結果を読み、引数や CLI 応答のコピーだけを変えます。台本と Codex の取り違え、別の判断・観測・試行・クリック・Recording、ID や件数の型違い、Linux の誤ったハッシュや Codex の版をそれぞれ所定の理由で拒否することを確認します。追加のゲーム起動、モデル呼び出し、Plan 採用は行いません。
 
 `check-sample-evidence.ps1` は三つの Run ID、`acceptedRunId`、`acceptedTrialId`、Goal・後処理、実行バージョン、Trace / Recording / Scenario / Plan の対応、試行と再生の実効 Environment、操作と判断数を照合します。各 Run に `report --json --run` を使い、主結果と最終結果の一致、Trace の添付を含む `Saved`、QA の 4 文書と未共有・ローカル保存を再確認します。負例には使い捨ての試験結果を用い、Replay の `events.jsonl`、`manifest.json` の各 1 バイト変更、`primary.json` の理由だけの変更、`run.json` 末尾の空白追加を個別に拒否することも確認します。ゲーム側ログと入力・出力の SHA-256 を記録し、秘密値や Plan の管理キーは出力しません。検証には自分で生成した私有ディレクトリを使います。Run やゲームログの一括アップロードは避けてください。
 
