@@ -1,6 +1,6 @@
 # Gua Playtest 0.1.0-dev の使い方
 
-この開発版では、ゲームが公開した UI を操作し、期待した状態になったかをゲーム外の Runner が判定します。この例の期待値は「Start を 1 回押すと Loading flight... が表示される」です。探索の提案には台本を使います。モデルの契約や API キーは不要です。
+この開発版では、ゲームが公開した UI を操作し、期待した状態になったかをゲーム外の Runner が判定します。この例の期待値は「Start を 1 回押すと Loading flight... が表示される」です。Windows だけで試す場合は台本を使います。モデルの契約や API キーは不要です。[Linux で Codex に探索させる場合](#linux-x64-で-codex-を明示して探索する)も、候補の試行・採用と正式再生は Windows で行います。
 
 ## 導入
 
@@ -227,7 +227,7 @@ Windows の起動例は通常版の headless です。起動済みゲームで�
 
 CLI とライブラリは `0.1.0-dev`、実行時の Gua は `1.5.5`（ABI 1、protocol 2、`f2800d9167b0784383bda32759ee6103a55cbec0`）です。`doctor --native` は 3 つの native ライブラリと manifest、Core / Runtime の版、`GuaDistribution.ViewerMetadata` の参照元を照合します。任意の別版を混ぜず、欠損時は一式を再展開します。`run.json` の `versions` と配布物の SHA-256 を実行記録に添えてください。
 
-`AT-PACK-003/004` は導入と非対応時の拒否、`AT-PACK-005` は上表の各経路、`AT-PACK-006` はこの手順に対応します。[#17](https://github.com/gua-project/gua-playtest/issues/17) は資料 ID P-17、[#18](https://github.com/gua-project/gua-playtest/issues/18) は P-16 です。OPEN-12 の名称はこの版の CLI、フィールド名、理由コードに限定します。OPEN-09/11 の実 Codex 連携・対応環境の確定と公開判定は残っています。Linux x64 での実モデル確認は下記のサンプルに限ります。
+`AT-PACK-003/004` は導入と非対応時の拒否、`AT-PACK-005` は上表の各経路、`AT-PACK-006` はこの手順に対応します。[#17](https://github.com/gua-project/gua-playtest/issues/17) は資料 ID P-17、[#18](https://github.com/gua-project/gua-playtest/issues/18) は P-16 です。OPEN-12 の名称はこの版の CLI、フィールド名、理由コードに限定します。実モデルで確認したのは下記の Linux x64 サンプルです。ほかの構成の隔離と互換性（OPEN-09/11）、公開版の名称とリリース判定は未確定です。
 
 ## Linux x64 で Codex を明示して探索する
 
@@ -246,22 +246,66 @@ WSL2 Ubuntu 26.04 x64 で、Godot 4.7 通常版、Gua 1.5.5、Codex 0.150.1 を�
 4. `CLI`、`GODOT`、`CODEX` にそれぞれ CLI、Godot、Codex の絶対パスを設定します。秘密管理機能からホストにだけ `CODEX_API_KEY` を渡します。キーをコマンド引数や設定ファイルに書かないでください。
 
 ```bash
-mkdir -p runs
+(
+umask 077
+mkdir runs || exit 1
+digest=$(sha256sum < "$GODOT") || exit 1
+printf '%s\n' "${digest%% *}" > godot.sha256 || exit 1
+"$CLI" validate --allow-root "$PWD" --project "$PWD/playtest.json" || exit 1
 "$CLI" explore-run --json --provider codex --target-id start \
   --codex-executable "$CODEX" --codex-model gpt-5.4-mini \
   --allow-external-api yes --accept-charges yes \
   --allow-root "$PWD" --allow-root "$(dirname "$GODOT")" \
   --scenario "$PWD/scenario.json" --environment "$PWD/environment.json" \
-  --executable "$GODOT" --executable-sha256 "$(sha256sum "$GODOT" | cut -d' ' -f1)" \
+  --executable "$GODOT" --executable-sha256 "$(cat godot.sha256)" \
   --working-directory "$PWD/game" --output-root "$PWD/runs" \
-  --argument --headless --argument --log-file --argument "$PWD/godot.log"
+  --argument --headless --argument --log-file --argument "$PWD/explore.log" > explore.json
+status=$?
+cat explore.json
+echo "explore-run exit $status"
+exit "$status"
+)
 ```
 
 `CodexRuntimeUnavailable` は対象外の OS・構成や実行ファイル指定の不足、`CodexConsentRequired` は同意不足、`CodexCredentialUnavailable` は鍵の不足や形式不正、準備段階の `PlannerUnavailable` は固定版や隔離起動などの確認失敗を示します。いずれも他の提案元へ切り替えません。接続先が起動したプロセスのループバック待受であることも検査します。
 
 `run.json` の実効設定の `requiredCodexVersion` は要求版です。接続確認後の実使用版は Trace の `runner.preparation` と CLI の `details.preparation.codexVersion` で確認します。
 
-有効な最大操作数が 1 のときだけ、選ばれたクリックを公式 Recording に記録します。複数操作の一部を全体の記録として扱いません。上記の試行と正式再生を行う場合は、変更後の Scenario と保存した Run 一式をバイト単位で保ったまま Windows に渡し、Windows 用 Environment と同じゲームを準備します。Replay に Codex や認証は不要です。
+有効な最大操作数が 1 のときだけ、選ばれたクリックを公式 Recording に記録します。終了 0 で `Passed / GoalSatisfied`、`recordingState` が `Saved`、判断と操作が各 1 回であることを確認します。モデルの応答は毎回同じとは限りません。失敗や未保存の場合はここで止め、結果を調べてください。再実行には再び料金が発生します。
+
+### Codex の記録を Windows に渡す
+
+Linux 側の `scenario.json`、`godot.sha256`、`explore.json`、`explore.log`、`runs` ディレクトリ全体（隠しファイルを含む）を、Windows の作業場所の `./linux` にバイナリのままコピーします。文字コードや改行を変えないでください。自分で実行した信頼できる記録だけを使い、パスやゲームの情報を含むコピーを非公開に保ちます。API キー、Codex の設定、Linux の実行ファイルは不要です。
+
+Windows では同じ版の配布物を使い、新しい作業場所で「導入」から「Windows でサンプルを準備する」まで進みます。「探索して記録を確認する」の台本実行を次の操作に置き換えます。Linux の Scenario を使い、Environment は Windows 用のままにします。
+
+```powershell
+$linux = (Resolve-Path ./linux).Path
+$linuxHash = (Get-Content -LiteralPath "$linux/godot.sha256" -Raw).Trim()
+$explore = Get-Content -LiteralPath "$linux/explore.json" -Raw | ConvertFrom-Json
+$source = $explore.details
+if ($linuxHash -cnotmatch '\A[0-9a-f]{64}\z' -or $source.runId -cnotmatch '\A[0-9a-f]{32}\z' -or
+    $explore.status -cne 'Passed' -or $explore.code -cne 'GoalSatisfied' -or !$source.postProcessingComplete -or
+    $source.driver -cne 'codex-ui-explore' -or $source.preparation.codexVersion -cne '0.150.1' -or
+    $source.recordingState -cne 'Saved' -or $source.recordedActions -ne 1 -or
+    $source.decisions -ne 1 -or $source.actions -ne 1) { throw 'Check Codex Explore' }
+if (Get-ChildItem -LiteralPath $runs -Force) { throw 'Use a fresh flight directory' }
+$run = Join-Path $runs $source.runId
+Copy-Item -LiteralPath "$linux/runs/$($source.runId)" -Destination $run -Recurse -Force
+$header = Get-Content -LiteralPath "$run/run.json" -Raw | ConvertFrom-Json
+if ($header.runId -cne $source.runId -or $header.identity.buildId -cne "sha256-$linuxHash" -or
+    $header.identity.scenarioSha256 -ne (Get-FileHash -LiteralPath "$linux/scenario.json").Hash -or
+    $header.identity.environmentSha256 -cne $source.effectiveEnvironmentSha256) { throw 'Check Linux inputs' }
+Copy-Item -LiteralPath "$linux/scenario.json" -Destination $scenario
+Copy-Item -LiteralPath "$linux/explore.log" -Destination "$root/play.log"
+Save-FlightLog explore
+& $cli validate --allow-root $root --project "$root/input/playtest.json"
+if ($LASTEXITCODE) { throw 'Invalid transferred input' }
+& $cli report --allow-root $root --run $run --output "$root/explore.html"
+if ($LASTEXITCODE) { throw 'Check transferred Run' }
+```
+
+`explore.html` で Goal、後処理、Trace と Recording の保存を確認します。続きは同じ PowerShell で「[候補を作り、AI なしで試す](#候補を作りai-なしで試す)」から行います。試行と正式再生では Windows のビルド ID と実効 Environment が一致し、探索とは異なります。ダッシュボードで探索を探すときは、Linux 側のビルドと実効 Environment を選択します。
 
 ### OS と依存物
 
