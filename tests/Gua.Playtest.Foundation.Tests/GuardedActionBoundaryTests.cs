@@ -24,10 +24,27 @@ public sealed partial class GuaRunArtifactsTests
         private long ticks;
         public readonly TaskCompletionSource Failure = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TimeSpan Elapsed => TimeSpan.FromTicks(Volatile.Read(ref ticks));
-        public void Reach(TimeSpan time) => Volatile.Write(ref ticks, time.Ticks);
+        private readonly List<(TimeSpan Due, TaskCompletionSource Ready)> timers = [];
+        public bool ManualDelays { get; init; }
+        public void Reach(TimeSpan time)
+        {
+            lock (timers)
+            {
+                Volatile.Write(ref ticks, time.Ticks);
+                foreach (var timer in timers)
+                    if (timer.Due <= time) timer.Ready.TrySetResult();
+                timers.RemoveAll(timer => timer.Ready.Task.IsCompleted);
+            }
+        }
         public bool Frozen { get; init; }
         public ValueTask DelayAsync(TimeSpan duration, CancellationToken token)
-            => new(Task.Delay(Frozen && duration > TimeSpan.Zero ? Timeout.InfiniteTimeSpan : duration, token));
+        {
+            if (!ManualDelays || duration <= TimeSpan.Zero)
+                return new(Task.Delay(Frozen && duration > TimeSpan.Zero ? Timeout.InfiniteTimeSpan : duration, token));
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (timers) timers.Add((Elapsed + duration, ready));
+            return new(ready.Task.WaitAsync(token));
+        }
         public ValueTask<RunObservation> CaptureAsync(CancellationToken token)
             => ValueTask.FromResult(new RunObservation(Elapsed, new([]), RunTests.Unit(Failure.Task.IsCompleted ? "true" : "false", true)));
         public ValueTask WaitForChangeAsync(CancellationToken token) => new(Failure.Task.WaitAsync(token));
@@ -596,7 +613,9 @@ public sealed partial class GuaRunArtifactsTests
                 accepted.TrySetResult();
                 return release.Task;
             }, maxConnections: 24);
-            var clock = new ActionClock();
+            // The proxy blocks until the game consumes the click. Neither the
+            // clock nor its timers may advance with wall time during that wait.
+            var clock = new ActionClock { ManualDelays = true };
             var run = clock.Begin();
             var store = Store();
             await using var capture = new GuaRunArtifacts(store, Metadata, Limits, Options(), Redactor);

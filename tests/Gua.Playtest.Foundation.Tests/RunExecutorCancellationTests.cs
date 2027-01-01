@@ -811,6 +811,7 @@ public sealed partial class RunTests
         var snapshotReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var timing = new ExecutorTimingCapture(run);
+        using var independent = new ControlledExecutorTime();
         Exception? bodyFailure = null;
         string Diagnostic() => $"state={run.State}; entered={entered.Task.Status}; ended={ended.Task.Status}; snapshot={snapshotReady.Task.Status}; finish={finish.Task.Status}; timing={timing.FailureSnapshot()}";
         RunSnapshot? snapshot = null;
@@ -824,28 +825,32 @@ public sealed partial class RunTests
         async ValueTask<bool> Confirm(RunSnapshot captured, CancellationToken token)
         { snapshot = captured; snapshotReady.TrySetResult(); await finish.Task.WaitAsync(token); return true; }
         var executing = stage == "initial"
-            ? RunExecutor.ExecuteAsync(run, real, new OwnedCleanup(), (owner, _, _) =>
+            ? RunExecutor.ExecuteWithTimeAsync(run, real, new OwnedCleanup(), (owner, _, _) =>
             {
                 var capture = owner.ArmRunningBoundary();
                 return ValueTask.FromResult(capture.Certify(capture.RequestId, TimeSpan.Zero,
                     new(TimeSpan.Zero, Unit("false"), Unit("false")), "source/abandoned-hook", true));
-            }, (_, _) => ValueTask.FromResult(true), caller.Token, Confirm, _ =>
+            }, (_, _) => ValueTask.FromResult(true), caller.Token, _ =>
             {
                 condition.Driver.Value = true;
                 condition.OnDriverRead = () => ended.TrySetResult();
                 entered.TrySetResult(); resume.Wait();
                 throw new InvalidDataException("abandoned registration");
-            }).AsTask()
-            : RunExecutor.ExecuteAsync(run, real, new OwnedCleanup(),
+            }, independent, Confirm).AsTask()
+            : RunExecutor.ExecuteWithTimeAsync(run, real, new OwnedCleanup(),
                 (_, _) => stage == "preparation" ? LateWork() : ValueTask.FromResult(true),
-                (_, _) => LateWork(), caller.Token, Confirm).AsTask();
+                (_, _) => LateWork(), caller.Token, independent, Confirm).AsTask();
         Assert.Equal(TimeSpan.FromSeconds(1), run.Limits.CleanupTimeout);
         try
         {
             await AwaitFixturePhaseAsync(entered.Task, "provider-entered", Diagnostic);
             if (deadline) real.At(stage == "preparation" ? Limits().PreparationTimeout : Limits().MaxDuration);
             else caller.Cancel();
+            // Only the evidence wait should spend the cleanup budget. A late
+            // worker wake must not skip the snapshot this test needs to inspect.
+            await AdvanceInterruptedExecutorAsync(independent, timing, executing);
             await AwaitFixturePhaseAsync(snapshotReady.Task, "primary-snapshot-entered", Diagnostic);
+            Assert.True(independent.Elapsed < run.Limits.CleanupTimeout);
             Assert.False(ended.Task.IsCompleted);
             resume.Set(); await AwaitFixturePhaseAsync(ended.Task, "abandoned-provider-ended", Diagnostic); finish.TrySetResult();
             var outcome = await AwaitFixturePhaseAsync(executing, "executor-finalized", Diagnostic);

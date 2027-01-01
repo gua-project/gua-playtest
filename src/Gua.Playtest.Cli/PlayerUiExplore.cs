@@ -45,6 +45,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
     // input release. No observation, scenario or CLI default can select one.
     private readonly CodexAppServer? codex;
     private bool PlannerSelectsTarget => Live is not null || codex is not null;
+    internal Func<GuardedUiClick, string, GuardedClickRecording>? RecordSelected { get; init; }
     internal PersistenceRedactor? PublicSecrets { get; init; }
     internal Action<string, TimeSpan, JsonObject>? PublicObserver { get; init; }
     private GuardedUiClick? click;
@@ -308,7 +309,10 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
                     else if (!Live.BeginDispatch(dispatch.ClickProposal.DecisionRequestId, before))
                         throw new RunFailureException(new(RunReason.PlannerConnectionFailure, RunPhase.Execution, RunOrigin.Planner));
                 }
-                return selected is null ? createRecording(click).Start(Guard, timeout, token) : click.Click(selected, Guard, token);
+                if (selected is null) return createRecording(click).Start(Guard, timeout, token);
+                if (codex is not null && RecordSelected is not null)
+                    return RecordSelected(click, selected).Start(Guard, timeout, token);
+                return click.Click(selected, Guard, token);
             }
             finally { Volatile.Write(ref activeRead, null); }
         }

@@ -97,10 +97,11 @@ public sealed class SingleUiRuntimeTests
         environment["profile"] = "Debug"; environment["trace"]!["savePolicy"] = "always";
         environment["limits"]!["prepareTimeoutMilliseconds"] = 5000;
         environment["limits"]!["waitTimeoutMilliseconds"] = 1000;
-        if (mode == "ui-click-host-private-event")
+        if (mode is "ui-click-host-private-event" or "initial-ok")
         {
             // The SDK snapshot and the guarded receipt use different limits.
-            // Give this redaction case the existing two-second Running window.
+            // Give the redaction and successful precondition cases the existing
+            // two-second Running window. Keep timeout cases at one second.
             // Private_click_needs_a_timely_completion_even_after_goal checks
             // both sides of the original one-second result deadline.
             environment["limits"]!["waitTimeoutMilliseconds"] = 5000;

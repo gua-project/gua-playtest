@@ -7,7 +7,7 @@ using Gua.Playtest.Cli;
 
 namespace Gua.Playtest.Foundation.Tests;
 
-// The 1.0.1 package exposes HTTP injection only to its own tests. Keep the version-specific
+// The 1.1.0 package exposes HTTP injection only to its own tests. Keep the version-specific
 // seam here, so these regressions exercise its real grants, request serialization and receipts.
 internal static class CloudClientFixture
 {

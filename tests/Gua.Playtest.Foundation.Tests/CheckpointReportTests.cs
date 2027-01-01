@@ -130,14 +130,14 @@ public sealed partial class CheckpointReportTests : IDisposable
     private RunArtifactStore Save(CheckpointResult[]? evidence = null, bool collision = false, bool legacy = false,
         bool fail = false, ArtifactLimits? limits = null, string[]? sensitive = null, bool replace = false,
         RunSnapshot? captured = null, Func<RunArtifactStore, RunIdentity, VideoBundle>? recording = null,
-        string? existingSummary = null, GameTimeReport? timing = null)
+        string? existingSummary = null, GameTimeReport? timing = null, bool verifiedBuild = false)
     {
         Register();
         var bytes = Scenario("宝箱回収");
         var store = RunArtifactStore.Create(Runs, limits ?? Limits, new(["private-echo"], sensitive ?? []));
         using var scenario = JsonDocument.Parse(bytes);
         var identity = new RunIdentity("chests", "v1", Hash(bytes), Build, EnvironmentHash);
-        EffectiveSetting[] settings = recording is null ? [] : [new("gameExecutableSha256", Build[7..], "verified")];
+        EffectiveSetting[] settings = recording is null && !verifiedBuild ? [] : [new("gameExecutableSha256", Build[7..], "verified")];
         Assert.True(store.BeginPreparation(new("player", settings, new Dictionary<string, string>(),
             [new("scenario",scenario.RootElement)], identity, DateTimeOffset.UtcNow)).Saved);
         var snapshot = captured ?? new RunSnapshot(Passed, [], []) { Checkpoints = evidence ?? Evidence(), GoalVerified = true };
@@ -766,6 +766,37 @@ public sealed partial class CheckpointReportTests : IDisposable
         Assert.Equal("Unreadable", row.Details[1].State);
         Assert.Equal("Saved", index.ReadReview(row.Key, false, default).CheckpointState);
         Assert.Equal("Saved", (await Review(store)).Run.Details[1].State);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PublishedQaValidatesSelectedProgressAgainstTheSettledRun(bool verifiedBuild)
+    {
+        var store = Save(verifiedBuild: verifiedBuild);
+        Assert.Equal("Saved", (await QaRunReport.PublishAsync(store, 0)).State);
+        var (exit, text) = await Report(true, "--allow-root", root, "--run", store.DirectoryPath,
+            "--approve-sharing", store.RunId, "--reviewed-for-secrets", "--qa-checkpoint", "A");
+        Assert.Equal(0, exit);
+        using var doc = JsonDocument.Parse(text);
+        var progress = doc.RootElement.GetProperty("details").GetProperty("playtestProgress");
+        var qa = new Gua.Reporting.LocalReport(Runs, store.RunId);
+        if (!verifiedBuild)
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => qa.ValidatePlaytestProgressAsync(progress));
+            return;
+        }
+        await qa.ValidatePlaytestProgressAsync(progress);
+
+        foreach (var field in new[] { "approvedForSharing", "scenarioSha256", "status" })
+        {
+            var copy = JsonNode.Parse(progress.GetRawText())!;
+            if (field == "status") copy["checkpoints"]![0]!["status"] = "initial";
+            else if (field == "scenarioSha256") copy[field] = new string('0', 64);
+            else copy[field] = false;
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                qa.ValidatePlaytestProgressAsync(JsonSerializer.SerializeToElement(copy)));
+        }
     }
 
     [Fact]

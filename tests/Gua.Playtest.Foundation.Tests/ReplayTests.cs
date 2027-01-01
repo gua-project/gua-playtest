@@ -541,6 +541,15 @@ public sealed class ReplayTests
         File.WriteAllText(export, evidence.ToJsonString());
         Assert.True((await new StaticContractValidator([directory]).ValidateFileAsync(export)).IsValid);
         Assert.True(await manager.IsAcceptedAsync(path));
+
+        var nested = Path.Combine(directory, "inputs", "scenario.json");
+        var original = File.ReadAllBytes(nested);
+        using var output = new StringWriter();
+        Assert.Equal(2, await CliApplication.ExecuteAsync(
+            ["format", "--write", "--json", "--allow-root", Path.GetDirectoryName(nested)!, nested], output));
+        Assert.Equal("FormatWriteRejected", (string?)JsonNode.Parse(output.ToString())!["code"]);
+        Assert.Equal(original, File.ReadAllBytes(nested));
+        Assert.True(await manager.IsAcceptedAsync(path));
     }
 
     [Fact]

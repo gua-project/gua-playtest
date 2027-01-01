@@ -7,7 +7,7 @@ namespace Gua.Playtest.Cli;
 internal sealed class CloudOutbox(CloudDeliveryPolicy policy, string policyPath, RunnerCloudClient client, TimeProvider clock)
 {
     private sealed record Legacy(byte[] Payload, string Sha256, int Attempts, DateTimeOffset NextAttempt);
-    // Retry timing and the private local receipt location are caller concerns in QA 1.0.1.
+    // Retry timing and the private local receipt location are caller concerns in QA 1.1.0.
     // The only durable copy of a newly enqueued summary lives in RunOutbox.
     private sealed record Retry(string RunId, string Sha256, QaRunSource? Source, int Attempts, DateTimeOffset NextAttempt);
     private sealed record Schedule(Retry Entry, string PolicyKey);

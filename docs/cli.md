@@ -11,6 +11,7 @@
 | [`init`](authoring.md#init) | なし | 購入例、ローカルスキーマと一括検証の設定を生成します。`--agent codex` で [Codex Skill](authoring.md#codex-skill) を追加できます。 |
 | [`inspect`](authoring.md#inspect) | `--network-profile` で明示した起動済みゲームを読み取る。保存済みカタログは接続不要 | `--json` の `details` に Player 向けの公開情報が入ります。 |
 | [`validate`](authoring.md) | なし | 文書やスキーマを検証します。終了 0 は検証の成功です。`--json --diagnostics` で位置と候補を取得できます。 |
+| [`format` と `validate --watch`](authoring.md#編集中の整形と継続検証) | なし | `format --check` は読取専用、`--write` は明示したファイルだけを整形します。監視の継続出力には `--jsonl` を指定します。 |
 | [`validate --catalog` と `lint`](scenario-analysis.md) | なし | 公開定義との照合、矛盾や重複の警告を別々に実行します。`lint --fix` のみ明示した Scenario を修正します。 |
 | [`explain`](authoring.md) | なし | 診断コードの意味と例を表示します。 |
 | [`schema export`](authoring.md) | なし | 補完用のスキーマ・設定・例を指定したローカルディレクトリに書き出します。 |

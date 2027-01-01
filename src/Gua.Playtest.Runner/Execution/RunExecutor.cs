@@ -56,11 +56,11 @@ public static class RunExecutor
     internal static ValueTask<RunOutcome> ExecuteWithTimeAsync(RunSession run, IClock realClock,
         OwnedCleanup cleanup, Func<OwnedCleanup, CancellationToken, ValueTask<bool>> prepare,
         Func<RunSession, CancellationToken, ValueTask<bool>> execute, CancellationToken cancellationToken,
-        IExecutorTime time)
+        IExecutorTime time, Func<RunSnapshot, CancellationToken, ValueTask<bool>>? confirmPrimary = null)
     {
         ArgumentNullException.ThrowIfNull(time);
         return ExecuteCoreAsync(run, realClock, cleanup, token => prepare(cleanup, token),
-            ready => new PreparedRun(ready, null), execute, cancellationToken, null, time: time);
+            ready => new PreparedRun(ready, null), execute, cancellationToken, confirmPrimary, time: time);
     }
 
     internal static ValueTask<RunOutcome> ExecuteWithTimeAsync(RunSession run, IClock realClock,

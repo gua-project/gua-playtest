@@ -7,6 +7,8 @@
 
 [Contact us](https://gua-project.dev/contact/) · [お問い合わせ](https://gua-project.dev/ja/contact/)
 
+開発版の ZIP または .NET Tool を手元で検証する手順は、[配布ガイド](docs/distribution/README.md) にまとめています。付属の小さな Godot ゲームで、台本による探索、記録の確認、候補の試行、明示的な採用、別 Run での再生を試せます。利用できる経路と未確認の環境も同じガイドで確認してください。
+
 変更の検証、累積差分に応じたローカル独立監査の要否、マージ条件は
 [AGENTS.md](AGENTS.md) を参照する。独立調査には
 [$playtest-bug-hunt](.agents/skills/playtest-bug-hunt/SKILL.md) を使う。
@@ -41,7 +43,7 @@ dotnet test --no-build --no-restore -c Release
 
 ### Gua QA への移行
 
-実行基盤は Gua QA 1.0.0、レポートと Cloud クライアントは [公開版 1.0.1](https://github.com/gua-project/gua-qa/releases/tag/gua-qa-v1.0.1) を使う。ローカルのビルド・プレイテスト・録画・閲覧には QA CLI のインストールも Cloud 登録も不要だ。
+実行基盤は Gua QA 1.0.0、レポートと Cloud クライアントは [公開版 1.1.0](https://github.com/gua-project/gua-qa/releases/tag/gua-qa-v1.1.0) を使う。ローカルのビルド・プレイテスト・録画・閲覧には QA CLI のインストールも Cloud 登録も不要だ。
 
 実行後は `gua-playtest report --run <Run ディレクトリ> --allow-root <親> --json` で保存先、録画状態、共有範囲、サマリー転送を確認できる。[共通レポートへの移行](docs/qa-reporting.md) に旧 Run の読み方、未送信分の引き継ぎ、録画と解析の承認手順をまとめた。
 
@@ -103,6 +105,10 @@ gua-playtest validate --allow-root ./playtest ./playtest/scenario.json
 gua-playtest validate --json --allow-root ./playtest --project ./playtest/playtest.json
 ```
 
+[整形と継続検証](docs/authoring.md#編集中の整形と継続検証) には `format --check` と
+`validate --watch` を使う。書き込みには明示的に `format --write` が必要。
+整形後は内容ハッシュが変わるため、固定参照を再検証する。
+
 Codex で Scenario を書く場合は `gua-playtest init --output ./playtest --agent codex` で
 [公式 Skill と武器購入の修正例](docs/authoring.md#codex-skill)を追加できる。導入はローカルで完結し、ゲームや AI は起動しない。
 
@@ -137,14 +143,14 @@ dotnet run --project src/Gua.Playtest.Cli -- explain InvalidChoice
 
 依存関係は `Core ← Analysis / Runner / GuaIntegration / Planners.Codex / Planners.Live ← Cli`。Analysis は Core だけを参照し、CLI に同梱する。Core に engine/Codex package はない。Runner は `IStaticValidator`、clock/observation/planner/host の抽象窓口を使う。具体 Gua schema/native 連携は GuaIntegration。Codex module は明示的に構成した接続だけを許可し、認証情報や Codex 本体を同梱しない。Live の WebRTC と Delegation は Planners.Live に閉じ込める。Fake は tests にのみ存在する。
 
-Codex の [protocol converter](docs/codex-protocol.md) と CLI adapter は、相関済み完了応答・異常処理・送信前の秘匿処理を扱う。Linux x64 専用の [隔離接続](docs/codex-protocol.md#isolated-app-server) はホストが Run 単位で選ぶ。通常の CLI や Replay は Codex を起動せず、認証も行わない。
-WSL2 上の Ubuntu 26.04 x64 では、Codex 0.150.1、Gua 1.5.5、Godot 4.7 .NET の購入ゲームを組み合わせ、[操作の許可・中断と隔離を検査](docs/codex-protocol.md#reproduce-the-isolated-probe)した。モデル応答にはテスト用のデータを使った。外部モデルでの動作と配布先ごとの対応確認は OPEN-09/11 に残る。
+Codex の [protocol converter](docs/codex-protocol.md) と CLI adapter は、相関済み完了応答・異常処理・送信前の秘匿処理を扱う。Linux x64 専用の [隔離接続](docs/codex-protocol.md#isolated-app-server) はホストが Run 単位で選ぶ。[配布 CLI](docs/distribution/README.md) の `explore-run --provider codex` では外部送信と課金への明示同意を別々に求める。Replay・validate・report は Codex を起動せず、認証も行わない。
+WSL2 上の Ubuntu 26.04 x64 では、Codex 0.150.1、Gua 1.5.5、Godot 4.7 .NET の購入ゲームを組み合わせ、[操作の許可・中断と隔離を検査](docs/codex-protocol.md#reproduce-the-isolated-probe)した。モデル応答にはテスト用のデータを使った。実モデルの確認は Linux x64 の配布サンプルに限り、その他の配布先は OPEN-09/11 に残る。
 
 Trace writer/reader/詳細 Viewer は Gua の `GuaTraceSession` / `GuaTraceReader` / `GuaTraceReport` をそのまま使う。[Run 成果物](docs/artifacts.md) には Preparing からの記録、実効設定、判定の根拠と後処理、Trace・操作 Recording・任意の動画の保存状態が残る。検証範囲は [実行記録](docs/run-evidence.md) を参照する。
 
 [Replay composition](docs/replay.md) は保持した Plan/Recording bytes、既存 Run owner、初期・中間条件、全操作完了を接続する。GuaIntegration の公開 `Gua.Testing.Recording` 1.5.5 adapter が Gua の UI/Timed Segment scheduler を消費する。CLI の UI 再生は各操作の受付時にリモート側で対象と状態を一括照合する。従来のローカル UI adapter には host 全体の lifecycle lease が必要。記録時刻を使う再生は必要な時計・順序保証を持つ Timed Segment host に限る。native/transport fixture は実 engine/Planner の受け入れと区別する。
 
-PR/push CI は build、tests、実際に zip 展開した self-contained archive と独立 tool-path への .NET Tool install を実行する。公開/release job はない。現 smoke は早期実行試験であり、最終配布、ライセンス閉包、engine、実 Codex、全 E2E の完了は #18 で確認する。[要件対応と残件](foundation-evidence.md)。
+PR/push CI は build、tests、ZIP 展開、独立した tool-path への .NET Tool 導入、5 つの NuGet ライブラリを参照する新規プロジェクトを検証する。各配布候補には `SHA256SUMS`、依存物の表示と [MIT ライセンス](LICENSE) を添える。公開ジョブはない。[配布の検証と残件](docs/delivery-verification.md) で実ゲーム、ブラウザ、実 Codex の証拠を区別する。[初期の検証記録](foundation-evidence.md) も参照できる。
 
 [Plan adoption](docs/plan-adoption.md) は管理下の候補コピー、driver 発行の完走証明、保存後の照合と明示採用を定義する。
 

@@ -22,7 +22,7 @@
 - [実ゲーム試験](../scripts/dashboard-sample.ps1)には Windows、[Gua Godot サンプル](https://github.com/link1345/gua-sample-godot)、対応する Gua アドオンを置いた `addons` の親、異なる実行ファイルの 2 ビルド（例は Godot 4.7 通常版と .NET 版）を使う。実行ファイルを固定し同一の GDScript ゲームを新しいディレクトリにコピーする。
 - 期待値は開始ボタンを 1 回押すと読み込みラベルが表示され、その ID は別の値にならないことに基づく。A では `sample.start` が Passed、`sample.guard` が全項目に達しても Failed / WaitExpired。B では `sample.start` が Passed かつ Trace 省略、他の 2 件が未実行。各 Run の結果と SHA-256 を比較して `expected.json` を出力する。
 - [ブラウザ試験](../scripts/dashboard-browser.mjs)の実行者だけが Node、Playwright、Chromium、ffmpeg と ffprobe を用意する。CLI は配布物のみを指定する。実 Run には書き込まず、[合成した別の Run](../scripts/dashboard-fixtures.mjs) で最新結果の切替と録画を検証する。フレームを間引いた WebM の表示順 6 は 700 ms で、ダッシュボードと単体 HTML の両方で再生位置、操作名と公開状態を確認する。これは #99 の実ゲーム収録の証拠には含めない。
-- [QA 互換性試験](../scripts/dashboard-qa-smoke.ps1)は上記の試験用 Run に限って実行する。PowerShell 7.6 以降と [PlaytestProgressV1 対応の Gua.Reporting](https://github.com/gua-project/gua-qa/blob/7c4dd14f6a1fd8f63b08a58369445da7e3763b60/src/Gua.Reporting/PlaytestProgress.cs) を使う。別ディレクトリに 4 文書と QA の索引・レポートをそのままコピーし、公開する 2 項目だけを `ValidatePlaytestProgressAsync` で照合する。配布版の対応や本番送信は証明しない。
+- [QA 互換性試験](../scripts/dashboard-qa-smoke.ps1)は上記の試験用 Run に限って実行する。PowerShell 7.6 以降と ZIP に同梱した [Gua.Reporting 1.1.0](https://www.nuget.org/packages/Gua.Reporting/1.1.0) を使う。別ディレクトリに 4 文書と QA の索引・レポートをそのままコピーし、公開する 2 項目だけを `ValidatePlaytestProgressAsync` で照合する。ゲーム実行ファイルの確認済み SHA-256 が必要。Cloud には送信しない。
 
 以下は PowerShell での例。`$archive` には `package-smoke.ps1` の ZIP を新しく展開した CLI を指定する。スモーク試験中の `extracted` はネイティブ DLL の欠落を検査した後の状態なので、ゲーム起動には使えない。出力先には空きのある新規パスを選び、各変数に上記のファイルのパスを設定する。ブラウザ試験は別々の出力先で実行する。
 
@@ -33,6 +33,7 @@
 $env:PLAYTEST_CONSUMER_PATH = "$env:SystemRoot/System32;$env:ProgramFiles/dotnet"
 node scripts/dashboard-browser.mjs $archive ./artifacts/dashboard/game ./artifacts/dashboard/zip
 node scripts/dashboard-browser.mjs $tool ./artifacts/dashboard/game ./artifacts/dashboard/tool
+$reporting = Join-Path (Split-Path -Parent $archive) Gua.Reporting.dll
 ./scripts/dashboard-qa-smoke.ps1 -Cli $tool -SampleDirectory ./artifacts/dashboard/game -ReportingAssembly $reporting -OutputDirectory ./artifacts/dashboard/qa
 ```
 

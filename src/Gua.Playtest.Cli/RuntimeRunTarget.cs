@@ -13,6 +13,7 @@ namespace Gua.Playtest.Cli;
 /// <summary>Keeps local launch evidence and authenticated attach configuration for one Run.</summary>
 internal sealed class RuntimeRunTarget : IDisposable
 {
+    private readonly LinuxBridgeOwner linuxOwner = new();
     private readonly FileStream? imageLock;
     private readonly IosDeviceDeployment? iosDevice;
     private int disposed;
@@ -37,7 +38,8 @@ internal sealed class RuntimeRunTarget : IDisposable
         Endpoint = endpoint;
         imageLock = image;
         Launch = launch;
-        BuildSetting = new("gameExecutableSha256", hash.ToLowerInvariant(), "locked-image-and-OS-listener-owner");
+        BuildSetting = new("gameExecutableSha256", hash.ToLowerInvariant(),
+            OperatingSystem.IsLinux() ? "proc-image-and-listener-owner" : "locked-image-and-OS-listener-owner");
     }
 
     private RuntimeRunTarget(RuntimeNetworkProfile profile, string key, IosDeviceDeployment? iosDevice)
@@ -176,6 +178,7 @@ internal sealed class RuntimeRunTarget : IDisposable
         if (Profile is not null) return;
         if (process is null) throw new InvalidOperationException("OwnedProcessIdentityRequired");
         if (Pair is not null) Pair.Verify(process);
+        else if (OperatingSystem.IsLinux()) linuxOwner.Require(Endpoint.Port, process, BuildSetting.Value);
         else WindowsBridgeOwner.Require(Endpoint, process);
     }
     public void Dispose()

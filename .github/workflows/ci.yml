@@ -39,12 +39,21 @@ jobs:
         if: runner.os == 'macOS'
         run: python3 scripts/test-ios-key-prompt.py dotnet tests/Gua.Playtest.ProcessProbe/bin/Release/net10.0/Gua.Playtest.ProcessProbe.dll ios-key-prompt
       - name: Test every project sequentially
+        id: tests
         shell: pwsh
         run: ./scripts/test-projects.ps1
+      # Keep red test results and collect independent delivery evidence on the
+      # same build. Do not run these checks after a skipped or cancelled test step.
+      - name: Index requirements and test results
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+        shell: pwsh
+        run: ./scripts/check-delivery.ps1 -Rid '${{ matrix.rid }}' -TestDirectory artifacts/tests -OutputPath artifacts/delivery-index.json
       - name: Actual archive and tool smoke
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
         shell: pwsh
         run: ./scripts/package-smoke.ps1 -Rid '${{ matrix.rid }}'
       - name: Published native-free contract validation
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
         shell: pwsh
         run: ./scripts/contract-smoke.ps1
       - uses: actions/upload-artifact@v4
@@ -53,6 +62,7 @@ jobs:
           name: foundation-${{ matrix.rid }}-${{ github.sha }}
           path: |
             artifacts/tests/*.trx
+            artifacts/delivery-index.json
             artifacts/tests/runtime-evidence/**
             artifacts/tests/single-ui/**
             # Keep only Replay diagnostics/summaries. Never publish the private
@@ -80,6 +90,7 @@ jobs:
             artifacts/tests/scripted-explore/**/completion.json
             artifacts/tests/scripted-explore/**/result.json
             artifacts/smoke-*/evidence.json
+            artifacts/smoke-*/SHA256SUMS
             artifacts/smoke-*/*.zip
             artifacts/smoke-*/feed/*.nupkg
             artifacts/contracts-*/evidence.json

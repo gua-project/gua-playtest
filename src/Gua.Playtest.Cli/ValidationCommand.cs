@@ -10,7 +10,7 @@ namespace Gua.Playtest.Cli;
 internal static class ValidationCommand
 {
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics,
-        bool json, CancellationToken cancellationToken)
+        bool json, CancellationToken cancellationToken, ValidationInputs? inputs = null)
     {
         if (args[0] == "explain")
         {
@@ -32,13 +32,13 @@ internal static class ValidationCommand
         }
 
         if (args[0] == "lint" || args.Contains("--catalog", StringComparer.Ordinal))
-            return await AnalysisCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken);
+            return await AnalysisCommand.ExecuteAsync(args, output, diagnostics, json, cancellationToken, inputs);
         if (args is ["validate", "--allow-root", var allowed, "--project", var project])
-            return await ValidateProjectAsync(project, allowed, output, diagnostics, json, detailed, cancellationToken);
+            return await ValidateProjectAsync(project, inputs ?? new(allowed), output, diagnostics, json, detailed, cancellationToken);
         ValidationDiagnostics? details = null;
         ValidationResult result;
         if (args is ["validate", "--allow-root", var root, var contractFile])
-            (result, details) = await ValidateFileAsync(contractFile, root, detailed || !json, cancellationToken);
+            (result, details) = await ValidateFileAsync(contractFile, inputs ?? new(root), detailed || !json, cancellationToken);
         else if (args is ["validate", "--gua-schema", var schema, var file])
         {
             try
@@ -90,14 +90,14 @@ internal static class ValidationCommand
         return exit;
     }
 
-    private static async Task<(ValidationResult, ValidationDiagnostics?)> ValidateFileAsync(string file, string root,
+    private static async Task<(ValidationResult, ValidationDiagnostics?)> ValidateFileAsync(string file, ValidationInputs inputs,
         bool detailed, CancellationToken token)
     {
         try
         {
             token.ThrowIfCancellationRequested();
-            var authorized = StaticPathAuthority.File(file, [root], "InvalidAllowedRoots");
-            var validator = StaticPathAuthority.Validator([root]);
+            var authorized = inputs.File(file, "InvalidAllowedRoots");
+            var validator = inputs.Validator();
             ValidationDiagnostics? details = null;
             var adapter = detailed ? new ContractValidatorAdapter(validator, report => details = report)
                 : new ContractValidatorAdapter(validator);
@@ -110,14 +110,14 @@ internal static class ValidationCommand
         { return (new(ValidationStatus.Invalid, "InvalidAllowedRoots"), null); }
     }
 
-    internal static async Task<int> ValidateProjectAsync(string project, string root, TextWriter output,
+    internal static async Task<int> ValidateProjectAsync(string project, ValidationInputs inputs, TextWriter output,
         TextWriter diagnostics, bool json, bool detailed, CancellationToken token, AnalysisCommand.CatalogCheck? catalog = null)
     {
         Task<int> Invalid(string code) => CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", code, 2);
         try
         {
             token.ThrowIfCancellationRequested();
-            var path = StaticPathAuthority.File(project, [root], "InvalidAllowedRoots");
+            var path = inputs.File(project, "InvalidAllowedRoots");
             var config = await AuthoringFiles.ReadAsync<PlaytestProject>(path, 65536, token);
             if (config.SchemaVersion != 1 || config.Files.Length > 256 ||
                 config.Files.Any(f => string.IsNullOrWhiteSpace(f) || Path.IsPathRooted(f) || f.Contains(':')))
@@ -132,8 +132,8 @@ internal static class ValidationCommand
             {
                 ValidationResult result;
                 object? report;
-                if (catalog is null) (result, report) = await ValidateFileAsync(target, root, detailed || !json, token);
-                else (result, report) = await catalog.ValidateAsync(target, root, token);
+                if (catalog is null) (result, report) = await ValidateFileAsync(target, inputs, detailed || !json, token);
+                else (result, report) = await catalog.ValidateAsync(target, inputs, token);
                 token.ThrowIfCancellationRequested();
                 if (result.Status == ValidationStatus.Interrupted) throw new OperationCanceledException();
                 if (result.Status != ValidationStatus.Valid) failed++;

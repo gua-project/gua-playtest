@@ -6,7 +6,7 @@ namespace Gua.Playtest.Cli;
 
 internal static class AnalysisCommand
 {
-    private sealed record Options(string Root, string Input, string? Environment, string? Catalog, string? Build,
+    internal sealed record Options(string Root, string Input, string? Environment, string? Catalog, string? Build,
         bool Project, bool FailOnWarning, bool Fix, HashSet<string> Suppress)
     {
         internal static Options? Parse(string[] args)
@@ -54,7 +54,7 @@ internal static class AnalysisCommand
     }
 
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics,
-        bool json, CancellationToken token)
+        bool json, CancellationToken token, ValidationInputs? inputs = null)
     {
         Task<int> Invalid(string code) => CommandOutput.WriteAsync(output, diagnostics, json, "Invalid", code, 2);
         async Task<int> Write(ValidationResult result, object report)
@@ -66,6 +66,7 @@ internal static class AnalysisCommand
         }
 
         if (Options.Parse(args) is not { } options) return await Invalid("InvalidAnalysisArguments");
+        inputs ??= new(options.Root);
         try
         {
             token.ThrowIfCancellationRequested();
@@ -73,7 +74,7 @@ internal static class AnalysisCommand
             EnvironmentDocument? target = null;
             if (options.Environment is { } path)
             {
-                var (result, details, admitted) = await LoadAsync(path, options.Root, token);
+                var (result, details, admitted) = await LoadAsync(path, inputs, token);
                 if (admitted is null) return await Write(result, details with
                 {
                     Diagnostics = details.Diagnostics.Select(d => d with { DocumentId = "environment/" + d.DocumentId }).ToArray()
@@ -87,7 +88,7 @@ internal static class AnalysisCommand
                 CatalogAnalyzer analyzer;
                 try
                 {
-                    var file = StaticPathAuthority.File(catalog, [options.Root], "InvalidCatalog");
+                    var file = inputs.File(catalog, "InvalidCatalog");
                     analyzer = await AuthoringFiles.ReadCatalogAsync(file, token) switch
                     {
                         PublicCatalog sample => CatalogAnalyzer.Create(sample),
@@ -98,13 +99,13 @@ internal static class AnalysisCommand
                 catch (Exception) when (!token.IsCancellationRequested) { return await Invalid("InvalidCatalog"); }
                 var check = new CatalogCheck(analyzer, target?.BuildId ?? options.Build, target?.Profile ?? "Player");
                 if (options.Project)
-                    return await ValidationCommand.ValidateProjectAsync(options.Input, options.Root, output, diagnostics,
+                    return await ValidationCommand.ValidateProjectAsync(options.Input, inputs, output, diagnostics,
                         json, true, token, check);
-                var (result, report) = await check.ValidateAsync(options.Input, options.Root, token);
+                var (result, report) = await check.ValidateAsync(options.Input, inputs, token);
                 return await Write(result, report);
             }
 
-            var (validation, issues, snapshot) = await LoadAsync(options.Input, options.Root, token);
+            var (validation, issues, snapshot) = await LoadAsync(options.Input, inputs, token);
             if (snapshot is null) return await Write(validation, issues);
             if (snapshot.Document is not ScenarioDocument) return await Invalid("ScenarioRequired");
             var scenario = snapshot.Files.Values.Single();
@@ -131,13 +132,13 @@ internal static class AnalysisCommand
     }
 
     private static async Task<(ValidationResult Result, ValidationDiagnostics Details, StaticValidationReport? Report)>
-        LoadAsync(string file, string root, CancellationToken token)
+        LoadAsync(string file, ValidationInputs inputs, CancellationToken token)
     {
         try
         {
             token.ThrowIfCancellationRequested();
-            var authorized = StaticPathAuthority.File(file, [root], "InvalidAllowedRoots");
-            var loaded = await StaticPathAuthority.Validator([root]).DiagnoseWithFilesAsync(authorized, token);
+            var authorized = inputs.File(file, "InvalidAllowedRoots");
+            var loaded = await inputs.Validator().DiagnoseWithFilesAsync(authorized, token);
             token.ThrowIfCancellationRequested();
             return loaded;
         }
@@ -150,9 +151,9 @@ internal static class AnalysisCommand
 
     internal sealed record CatalogCheck(CatalogAnalyzer Analyzer, string? Build, string Profile)
     {
-        public async Task<(ValidationResult, object)> ValidateAsync(string file, string root, CancellationToken token)
+        public async Task<(ValidationResult, object)> ValidateAsync(string file, ValidationInputs inputs, CancellationToken token)
         {
-            var (result, details, snapshot) = await LoadAsync(file, root, token);
+            var (result, details, snapshot) = await LoadAsync(file, inputs, token);
             if (snapshot is null) return (result, details);
             var report = Analyzer.Analyze(snapshot, Build, Profile, token);
             token.ThrowIfCancellationRequested();

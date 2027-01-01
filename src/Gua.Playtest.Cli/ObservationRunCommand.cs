@@ -9,6 +9,7 @@ using Gua.Playtest.Core;
 using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Planners.Live;
+using Gua.Playtest.Planners.Codex;
 using Gua.Playtest.Runner.Artifacts;
 using Gua.Playtest.Runner.Conditions;
 using Gua.Playtest.Runner.Execution;
@@ -41,7 +42,7 @@ internal static class ObservationRunCommand
 
             singleClick |= scriptedExplore || sequence;
             var selection = args[0] == "explore-run" ? Parse(args, true, false, selectProvider: true) : null;
-            bool useLive = selection is not null && ExploreProvider.SelectLive(selection);
+            var (useLive, codex) = selection is null ? default : ExploreProvider.Select(selection);
             (IosDeviceSettings Settings, string Key)? named = null;
             if (args is ["observe-run", "--device", ..] or ["observe-run", "--scenario", _, "--device", ..])
             {
@@ -64,7 +65,7 @@ internal static class ObservationRunCommand
             if (options.ContainsKey(PlayerVideoRecorder.Option) &&
                 (admission is not null || attemptRunId is not null || deployment is not null))
                 throw new InvalidDataException("RuntimeArgumentsInvalid");
-            if (named is null) RuntimeRunTarget.RequireSupportedPlatform(options);
+            if (named is null && codex is null) RuntimeRunTarget.RequireSupportedPlatform(options);
             if (options.ContainsKey("--network-profile") && (scriptedExplore || sequence))
                 throw new InvalidDataException("RuntimeArgumentsInvalid");
             token.ThrowIfCancellationRequested();
@@ -80,7 +81,7 @@ internal static class ObservationRunCommand
             if (!scenarioReport.IsValid || !environmentReport.IsValid || scenarioReport.Document is not ScenarioDocument scenario ||
                 environmentReport.Document is not EnvironmentDocument environment) throw new InvalidDataException("RuntimeInputInvalid");
             var timeSettings = GameTimeOptions.ResolveRuntime(environment, options);
-            if ((deployment is not null || named is not null) && timeSettings.Mode != GameTimeSettings.Real)
+            if ((deployment is not null || named is not null || codex is not null) && timeSettings.Mode != GameTimeSettings.Real)
                 throw new InvalidDataException("TimeControlHostRequired");
             var presses = input ? GameInputSequence.Resolve(scenario, environment, options) : null;
             var effective = EffectiveExecution.FromOptions(scenario, environment, options);
@@ -89,10 +90,10 @@ internal static class ObservationRunCommand
             var assertion = new AssertionOptions(checked((int)limits.RegexTimeoutMilliseconds), checked((int)limits.RegexMaxPatternLength));
             var program = scriptedTurns ? await ScriptedExploreOptions.LoadAsync(scenario, environment, options, roots, assertion, token) : null;
             var (targets, targetId, setup) = presses is null && program is null
-                ? ValidateRunInputs(scenario, environment, options, singleClick, scriptedExplore, sequence, useLive)
+                ? ValidateRunInputs(scenario, environment, options, singleClick, scriptedExplore, sequence, useLive, codex is not null)
                 : (new List<string>(), null, ApprovedUiSetup.Resolve(scenario, environment, options));
             PackageCompatibility.CheckNative();
-            var driverName = scriptedTurns ? "scripted-explore" : input ? "game-input" : sequence ? "fixed-ui-clicks" : useLive ? "live-ui-explore" : scriptedExplore ? "scripted-ui-explore" : singleClick ? "single-ui-click" : "observation-only";
+            var driverName = scriptedTurns ? "scripted-explore" : input ? "game-input" : sequence ? "fixed-ui-clicks" : codex is not null ? "codex-ui-explore" : useLive ? "live-ui-explore" : scriptedExplore ? "scripted-ui-explore" : singleClick ? "single-ui-click" : "observation-only";
             var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
             using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, timeSettings, token, deployment, named);
             if (target.Pair is { } pair)
@@ -135,7 +136,9 @@ internal static class ObservationRunCommand
             // Reduce, never raise the Environment's aggregate ceiling.
             int fileBytes = checked((int)Math.Min(16 * 1024 * 1024, (limits.TraceMaxBytes - 65536) / 2));
             var artifactLimits = new ArtifactLimits(fileBytes, limits.TraceMaxBytes, checked((int)Math.Min(100000, limits.TraceMaxEvents)), Math.Min(65536, fileBytes));
-            var redactor = target.CreateRunRedactor(liveKey is null ? [] : [liveKey]);
+            var plannerSecret = codex is null ? liveKey : CodexLaunch.Credential(args,
+                ContractJson.Serialize(scenario), ContractJson.Serialize(environment));
+            var redactor = target.CreateRunRedactor(plannerSecret is null ? [] : [plannerSecret]);
             var localPlayer = OperatingSystem.IsWindows() && target.Mode == HostMode.Launch && environment.Profile == "Player";
             using var video = options.TryGetValue(PlayerVideoRecorder.Option, out var encoder)
                 ? new PlayerVideoRecorder(encoder.Single(), roots, localPlayer, clock, artifactLimits, redactor)
@@ -152,7 +155,16 @@ internal static class ObservationRunCommand
             if (scriptedExplore)
             {
                 var configured = JsonNode.Parse(runtimeConfiguration.GetRawText())!.AsObject();
-                configured["driver"] = driverName; configured["planner"] = useLive ? LivePlanner.Model : scriptedTurns ? "scripted" : "scripted-one-ui-click";
+                configured["driver"] = driverName; configured["planner"] = codex is not null ? "codex" : useLive ? LivePlanner.Model : scriptedTurns ? "scripted" : "scripted-one-ui-click";
+                if (codex is not null)
+                {
+                    configured["backend"] = "codex-app-server";
+                    configured["model"] = codex.Model;
+                    configured["requiredCodexVersion"] = CodexAppServer.Version;
+                    configured["allowExternalApi"] = true;
+                    configured["acceptCharges"] = true;
+                    configured["clickTargetIds"] = JsonSerializer.SerializeToNode(targets);
+                }
                 program?.Describe(configured, redactor);
                 effective.Describe(configured);
                 configured["publicObservationProfile"] = "Player";
@@ -301,9 +313,10 @@ internal static class ObservationRunCommand
             cleanup.Register(CleanupStage.InputRelease, connector.Pending.ReleaseAsync);
             if (time.Controlled || target.Network is null && environment.Profile == "Debug")
                 cleanup.Register(CleanupStage.InputRelease, time.ReleaseAsync);
-            GuardedClickRecording CreateRecording(GuardedUiClick click)
+            GuardedClickRecording CreateRecording(GuardedUiClick click) => RecordSelected(click, targetId!);
+            GuardedClickRecording RecordSelected(GuardedUiClick click, string selected)
             {
-                var acquired = new GuardedClickRecording(click, targetId!,
+                var acquired = new GuardedClickRecording(click, selected,
                     text => text.Length <= artifactLimits.MaxStringChars && redactor.Redact(text) == text,
                     document => redactor.RedactDocument(document, artifactLimits), checked((int)limits.MaxObservationBytes),
                     artifactLimits.MaxItems, artifactLimits.MaxStringChars, token);
@@ -311,10 +324,11 @@ internal static class ObservationRunCommand
                 catch { _ = acquired.ReleaseAsync(CancellationToken.None); throw; }
                 return recording = acquired;
             }
+            if (codex is not null) cleanup.Register(CleanupStage.ResourceRelease, codex.ReleaseAsync);
             var live = liveKey is null ? null : new LivePlanner(liveKey, run.Limits.CleanupTimeout);
             if (live is not null)
                 cleanup.Register(CleanupStage.ResourceRelease, live.ReleaseAsync);
-            if (scriptedExplore)
+            void BindExplore(CodexAppServer? server)
             {
                 explore = new(endpoint, () => connector.Connection!, clock, targets.ToArray(), checked((int)limits.MaxObservationNodes),
                     checked((int)limits.MaxObservationBytes), Ms(limits.WaitTimeoutMilliseconds),
@@ -334,14 +348,17 @@ internal static class ObservationRunCommand
                                 artifacts.Trace.EndStep(step, GuaTraceOutcome.Passed);
                             }, artifacts.MarkCaptureFailure);
                         }
-                    }, live, program, RecordInput, artifacts.RecordTimedResult)
+                    }, live, program, RecordInput, artifacts.RecordTimedResult, server)
                 {
-                    PublicSecrets = target.Pair is null ? null : redactor,
+                    // A single-click recorder must never represent a partial multi-action Run.
+                    RecordSelected = codex is not null && limits.MaxActions == 1 ? RecordSelected : null,
+                    PublicSecrets = target.Pair is null && codex is null ? null : redactor,
                     PublicObserver = video is null ? null :
                         (id, at, projection) => video.PublicState(artifacts.ObservationId(id), at, projection)
                 };
                 cleanup.Register(CleanupStage.ResourceRelease, explore.ReleaseAsync);
             }
+            if (scriptedExplore && codex is null) BindExplore(null);
             var preparation = target.DeploymentProvider(launcher, connector).CreatePreparation(new(target.Mode, PlayMode.Explore, endpoint, environment.BuildId, "2", environment.Profile,
                 "real", input || singleClick && !scriptedExplore ? ["observe_v1", "guarded_dispatch_v1"] : ["observe_v1"], true, true, target.Launch, Ms(limits.PrepareTimeoutMilliseconds),
                 RuntimeRunTarget.ConnectDelay(target.Mode, limits.PrepareTimeoutMilliseconds), RuntimeRunTarget.ConnectAttempts,
@@ -349,8 +366,17 @@ internal static class ObservationRunCommand
                     RequiredFixtureId = setup?.FixtureId }, clock, artifacts);
             PreparedHost? prepared = null;
             var outcome = await RunExecutor.ExecuteAsync(run, clock, cleanup,
-                async (session, owned, cancel) => (prepared = await preparation.PrepareAsync(session, owned, setup?.Bind(artifacts.RecordSetup),
-                    (IPreparationPlannerCheck?)explore ?? new ObserverAvailable(), cancel)).Boundary,
+                async (session, owned, cancel) =>
+                {
+                    if (codex is not null)
+                    {
+                        var server = await codex.PrepareAsync(store.RunId, redactor, Ms(limits.PlannerTimeoutMilliseconds), artifacts, cancel);
+                        cancel.ThrowIfCancellationRequested();
+                        BindExplore(server);
+                    }
+                    return (prepared = await preparation.PrepareAsync(session, owned, setup?.Bind(artifacts.RecordSetup),
+                        (IPreparationPlannerCheck?)explore ?? new ObserverAvailable(), cancel)).Boundary;
+                },
                 async (session, cancel) =>
                 {
                     if (explore is not null)
@@ -406,7 +432,7 @@ internal static class ObservationRunCommand
                     {
                         capturesClosed = true;
                         artifacts.CloseActionWaits(snapshot, ref lastClick, inputReceipts, preparation.AcceptedSetup);
-                        if ((scriptedTurns || useLive) && explore is not null && !capturesDisabled)
+                        if ((scriptedTurns || useLive || codex is not null) && explore is not null && !capturesDisabled)
                             CaptureWithoutPrimaryAuthority(() => artifacts.RecordExploreFeedback(explore.Feedback, explore.OmittedFeedback),
                                 artifacts.MarkCaptureFailure);
                         return artifacts.ConfirmPrimaryAsync(snapshot, cancel);
@@ -505,17 +531,18 @@ internal static class ObservationRunCommand
         "RuntimeStorageUnavailable", "ObservationOnlyCapabilityUnavailable", "RuntimeArgumentsInvalid", "ScriptedExplorePublicUiRequired",
         "PositiveLimitRequired", "InvalidDeniedAction",
         "PlannerProviderRequired", "PlannerProviderInvalid", "CodexRuntimeUnavailable", "LiveConsentRequired",
+        "CodexConsentRequired", "CodexModelInvalid", "CodexScenarioInvalid", "CodexCredentialUnavailable", "CodexPrivateInput",
         "LiveScenarioInvalid", "LiveBrowserRequired", "LiveCredentialRequired", "LivePrivateInput",
         "RunAdmissionRejected", "RunAdmissionFailed", ApprovedUiSetup.Refusal, GameInputSequence.Refusal, ScriptedExploreOptions.Refusal
     };
     internal static (List<string> Targets, string? TargetId, ApprovedUiSetup? Setup) ValidateRunInputs(ScenarioDocument scenario, EnvironmentDocument environment,
-        Dictionary<string, List<string>> options, bool singleClick, bool scriptedExplore, bool sequence, bool useLive = false)
+        Dictionary<string, List<string>> options, bool singleClick, bool scriptedExplore, bool sequence, bool useLive = false, bool useCodex = false)
     {
         ValidateLane(scenario, environment, singleClick, sequence, scriptedExplore);
         var targets = options.GetValueOrDefault("--target-id") ?? [];
         if (sequence && targets.Count is < 1 or > 64) throw new InvalidDataException("RuntimeArgumentsInvalid");
-        if (useLive) ExploreProvider.Validate(scenario, environment, targets);
-        var targetId = singleClick && !sequence && !useLive ? (targets.Count == 1 ? targets[0] : throw new InvalidDataException("RuntimeArgumentsRequired")) : null;
+        if (useLive || useCodex) ExploreProvider.Validate(scenario, environment, targets, useCodex);
+        var targetId = singleClick && !sequence && !useLive && !useCodex ? (targets.Count == 1 ? targets[0] : throw new InvalidDataException("RuntimeArgumentsRequired")) : null;
         if (targets.Any(target => !ApprovedUiSetup.ValidTarget(target)))
             throw new InvalidDataException("RuntimeArgumentsInvalid");
         if (scriptedExplore && targets.SelectMany(PlayerUiExplore.PublicReads).Any(read =>
@@ -551,7 +578,7 @@ internal static class ObservationRunCommand
         if (singleClick) allowed.Add("--target-id");
         allowed.Add(PlayerVideoRecorder.Option);
         allowed.AddRange(GameTimeOptions.Names);
-        if (selectProvider) allowed.AddRange(["--provider", "--share-video", "--live-key-source"]);
+        if (selectProvider) allowed.AddRange(["--provider", "--share-video", "--live-key-source", .. CodexLaunch.Options]);
         if (input) allowed.AddRange([GameInputSequence.Semantic, GameInputSequence.Keyboard, GameInputSequence.Hold]);
         if (scriptedTurns) allowed.AddRange([ScriptedExploreOptions.ScriptOption, ScriptedExploreOptions.PolicyOption,
             ScriptedExploreOptions.ButtonOption, ScriptedExploreOptions.KeyOption, .. EffectiveExecution.Options]);

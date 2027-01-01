@@ -1,0 +1,41 @@
+{
+  "kind": "scenario",
+  "schemaVersion": 1,
+  "scenarioId": "sample.start",
+  "definitionVersion": "v1",
+  "name": "ゲーム開始",
+  "goal": {
+    "objective": "開始ボタンを押し、読み込み画面を表示する。",
+    "success": {
+      "kind": "assertion",
+      "read": {
+        "target": {
+          "source": "ui",
+          "selector": {
+            "id": {
+              "value": "loading"
+            }
+          }
+        },
+        "region": "standard",
+        "field": "visible",
+        "valueType": {
+          "type": "bool"
+        }
+      },
+      "quantifier": "one",
+      "operator": "equals",
+      "expected": {
+        "type": "bool",
+        "value": true
+      }
+    }
+  },
+  "constraints": {
+    "maxDurationMilliseconds": 30000,
+    "maxActions": 1,
+    "allowedActionIds": [
+      "click"
+    ]
+  }
+}

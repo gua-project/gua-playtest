@@ -4,9 +4,9 @@
     "net10.0": {
       "Gua.Cloud.Client": {
         "type": "Direct",
-        "requested": "[1.0.1, 1.0.1]",
-        "resolved": "1.0.1",
-        "contentHash": "WTFGoaF+7uGMeZFoBmNqCBkhNzhM8cMN2M9SNilME1+4n8oEFuyTqwEqKIxWr9fke57JO/YrFpjj9/RSYAshyg=="
+        "requested": "[1.1.0, 1.1.0]",
+        "resolved": "1.1.0",
+        "contentHash": "wn4SEh/SsXHBCD+GtDlkoHbO/AYLDxClqlmcFtyXJ8jBwu/XNzYzj1AkfH/kLPjVZSLAqgH6qjNcrvblXTbFwQ=="
       },
       "Gua.Execution": {
         "type": "Direct",
@@ -44,18 +44,18 @@
       },
       "Gua.Reporting": {
         "type": "Direct",
-        "requested": "[1.0.1, 1.0.1]",
-        "resolved": "1.0.1",
-        "contentHash": "kCDUU31LEOAlR6pRLOAX6yn/9LFTihQxPD4BqGWz3UN25WReeQx9e5s6y99uz/ipfcjBeWxzzEerW5hQikxB7w=="
+        "requested": "[1.1.0, 1.1.0]",
+        "resolved": "1.1.0",
+        "contentHash": "4jZfojA3rbpHtWwGVk0gxslxOyUm286CfiPb7WCO+ClV+Spr/2dymrQcS5bAxVTZuso/kxzKh0EA4aBEZ4Usgg=="
       },
       "Gua.Reporting.Cloud": {
         "type": "Direct",
-        "requested": "[1.0.1, 1.0.1]",
-        "resolved": "1.0.1",
-        "contentHash": "B3DSZDjZWQv8elQ2juILrNnVHK6JrMZ9QLz2j2u79tN82zL6TVRAx/utw6lTdfUeIM7xB8q9Wjb1givxYR3x6w==",
+        "requested": "[1.1.0, 1.1.0]",
+        "resolved": "1.1.0",
+        "contentHash": "H6r94r9DfowJZZjej2xfmzTmYvy4MyqLxy5MFulnXgNffzRPO0ReAtMBpwXwE68cyuCT4JUiVZ35BUjm9rfrfg==",
         "dependencies": {
-          "Gua.Cloud.Client": "1.0.1",
-          "Gua.Reporting": "1.0.1"
+          "Gua.Cloud.Client": "1.1.0",
+          "Gua.Reporting": "1.1.0"
         }
       },
       "Gua.Core": {
