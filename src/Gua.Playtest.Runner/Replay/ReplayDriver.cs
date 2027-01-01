@@ -152,7 +152,7 @@ public sealed class ReplayDriver
                         RegisterPoint(owner, replay.Checkpoints.First(p => p.BeforeStep == end).Timeout);
                     });
                     var result = await RunMonitor.AwaitAsync(owner, realClock, conditionClock, pump,
-                        workToken => PlayAsync(playback, batch, calls, workToken, cancellationToken), receipt => ReceiptEvents(receipt, batch.Count, calls.ConfirmedCount,
+                        workToken => PlayAsync(playback, batch, calls, workToken, cancellationToken), receipt => ReceiptEvents(receipt, batch.Count, calls,
                             batchOperation.Actions!.Deliveries.Count(x => x is DeliveryState.Sent or DeliveryState.Uncertain), batchOperation.DispatchClosedByGoal), token,
                         receipt =>
                         {
@@ -236,9 +236,9 @@ public sealed class ReplayDriver
         { throw new RunFailureException(new(RunReason.ExecutionError, RunPhase.Execution, RunOrigin.Host), exception); }
     }
 
-    internal static IReadOnlyList<RunEvent> ReceiptEvents(ReplayReceipt? receipt, int count, int confirmedCount, int actual, bool goalClosed)
+    internal static IReadOnlyList<RunEvent> ReceiptEvents(ReplayReceipt? receipt, int count, ReplayCalls calls, int actual, bool goalClosed)
     {
-        if (receipt is null || !Enum.IsDefined(receipt.Status) || receipt.CompletedSteps < confirmedCount || receipt.CompletedSteps > count || receipt.CompletedSteps > actual ||
+        if (receipt is null || !Enum.IsDefined(receipt.Status) || receipt.CompletedSteps < calls.ConfirmedCount || receipt.CompletedSteps > count || receipt.CompletedSteps > actual ||
             receipt.Status == ReplayReceiptStatus.Succeeded && (receipt.TimingViolation || receipt.CompletedSteps != (goalClosed ? actual : count)))
             return [new(RunReason.ObservationContractViolation, RunPhase.Execution, RunOrigin.Contract)];
         if (receipt.TimingViolation)
@@ -248,6 +248,9 @@ public sealed class ReplayDriver
                 ? [new(RunReason.ActionUnconfirmed, RunPhase.Execution, RunOrigin.Host), late] : [late];
         }
         if (receipt.Status == ReplayReceiptStatus.Unconfirmed) return [new(RunReason.ActionUnconfirmed, RunPhase.Execution, RunOrigin.Host)];
+        // A neutral, unsent failure can be the scheduler's reply to our own refusal.
+        // Adding a second Host failure in the same evaluation would outrank its actual cause.
+        if (calls.InitialTimingRefused && actual == 0 && receipt.NeutralConfirmed && receipt.Status == ReplayReceiptStatus.Failed) return [];
         if (receipt.Status == ReplayReceiptStatus.Failed || !receipt.NeutralConfirmed) return [new(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Host)];
         return [];
     }

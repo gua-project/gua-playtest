@@ -22,7 +22,7 @@ public static class StepInput
             int Sent() => operation.Actions!.Deliveries.Count(x => x is DeliveryState.Sent or DeliveryState.Uncertain);
             var settled = await RunMonitor.AwaitAsync(run, clock, clock, pump,
                 ct => play(operation.ResultWindow, calls, ct),
-                receipt => ReplayDriver.ReceiptEvents(receipt, 2, calls.ConfirmedCount, Sent(), operation.DispatchClosedByGoal),
+                receipt => ReplayDriver.ReceiptEvents(receipt, 2, calls, Sent(), operation.DispatchClosedByGoal),
                 token, receipt =>
                 {
                     if (receipt?.OriginalException is { } error) run.RecordException(error);

@@ -29,6 +29,7 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
             }
         }, token);
     public int ConfirmedCount { get; private set; }
+    internal bool InitialTimingRefused { get; private set; }
     public ValueTask<(bool Found, T Result, bool Succeeded)> PollAsync<T>(int index,
         Func<(bool Found, T Result, bool Succeeded)> callback, CancellationToken token)
         => InvokeAsync(() =>
@@ -78,6 +79,18 @@ internal sealed class ReplayCalls(RunSession run, RunSession.ApprovedOperation o
         Exception? stopped = null;
         bool began = false, timed = false;
         ReplaySend<T> Submit()
+        {
+            try { return CheckAndSubmit(); }
+            catch (RunFailureException error) when (index == 0 && !began && !ReferenceEquals(error, stopped) &&
+                error.Cause is { Phase: RunPhase.Execution, Reason: RunReason.ActionFailed, Origin: RunOrigin.Budget }
+                    or { Phase: RunPhase.Execution, Reason: RunReason.WaitExpired, Origin: RunOrigin.Host })
+            {
+                // InvokeAsync/GuardedCall posts the typed cause before returning the fault to playback.
+                InitialTimingRefused = true;
+                throw;
+            }
+        }
+        ReplaySend<T> CheckAndSubmit()
         {
             if (operation.DispatchClosedByGoal) throw new ReplayDispatchClosedException();
             if (index != next || index < 0 || index >= operation.Actions!.Deliveries.Count)

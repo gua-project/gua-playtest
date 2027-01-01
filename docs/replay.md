@@ -149,6 +149,11 @@ The same distinction holds at final host admission. If the Run itself
 expires during approval, the owner arbitrates `MaxDuration` and any
 cancellation. Reaching the operation deadline before enqueue gives
 `WaitExpired` without a sent or unconfirmed delivery for that input.
+If the first enqueue is refused for lack of time and the scheduler returns a
+neutral failed receipt in the same evaluation, the owner's posted refusal
+remains authoritative. That receipt adds no separate host failure. An actual
+delivery, missing neutral confirmation, or a timing violation still contributes
+its own evidence.
 Public timed playback starts a new origin per segment. A `recorded` or game-input Plan
 requiring an automatic chunk (more than 1000 steps between synchronization boundaries)
 is rejected as `ReplayAutomaticTimingUnsupported` during resolution, before dispatch.
