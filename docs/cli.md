@@ -348,7 +348,7 @@ WS では共有キーと操作内容を盗聴・改ざんできるため、信�
 
 Xcode と iPhone をペアリングし、Developer Mode を有効にする。端末をロック解除し、開発署名済みのゲームを前面で起動してローカルネットワークを許可する。Mac で `xcrun devicectl list devices` が使えることを確認する。Command Line Tools が選択されている場合は、同じターミナルで `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` を指定できる。
 
-1. Scenario、既存の Environment、結果保存用の既存ディレクトリを含む許可ルートを決める。観測専用 Environment の `connection.endpoint` と `buildId` をゲームに合わせ、`connection.credential` は省略する。入力権限は `permissions.actionIds: []`、`rawInput: false` にする。
+1. Scenario、既存の Environment、結果保存用の既存ディレクトリを含む許可ルートを決める。観測専用 Environment の `connection.endpoint` と `buildId` をゲームに合わせ、`connection.credential` は省略する。入力権限は `permissions.actionIds: []`、`rawInput: false` にする。iOS では通常速度のみ使えるため、`timeControl` は省略するか `{"mode":"real-time"}` にする。
 2. Mac のターミナルで `gua-playtest device add qa-iphone --ios` を実行する。表示された実機から番号を選び、接続 URL、期待ビルド ID、許可ルート、Environment、結果保存先の順に入力する。`ws://` を使う場合は信頼済み隔離 LAN の確認に `yes` と答える。`wss://` は OS の証明書検証を使う。
 3. ゲームに設定した小文字16進64桁の共有キーを非表示プロンプトに入力する。`DeviceRegistered` が出たら、新しいターミナルで次のコマンドを実行する。Scenario の相対パスは起動時の作業ディレクトリを基準に解決する。
 
@@ -368,7 +368,7 @@ IP、共有キー、ビルド、保存先を変更したら、同じ実機を選
 | `RuntimeHandshakeInterrupted` | キー送信からビルド確認までの間に接続が終了したか、フレームが不正だった。誤ったキーで応答せず切断するゲームもあるので、キーと接続の両方を確認する |
 | `RuntimeResponseInvalid` | 認証または UI ツリー応答の形式を確認できなかった。ゲーム側の Gua の版と応答を確認する |
 | `RuntimeBuildMismatch` | ゲームの UI ツリーに期待した `playtest-build.<ID>` が一つだけあるか |
-| `DeviceEnvironmentMismatch` | Environment の URL、ビルド ID、credential の有無 |
+| `DeviceEnvironmentMismatch` | Environment の URL、ビルド ID、credential の有無、観測権限、[時間制御](game-time.md)が通常速度か |
 | `DeviceBusy` | 同じ端末を使う Run や配置が進行中か |
 
 **検証記録（2026-12-02）**

@@ -182,6 +182,25 @@ public sealed class IosDeviceTests
                 Register(true, candidate with { EnvironmentFile = incompatible }))).Message);
             Assert.Equal(first, registry.Load("qa"));
             environment["permissions"]!["actionIds"] = new JsonArray();
+            foreach (var policy in new[]
+            {
+                """{"mode":"step-based","stepTicks":10,"requiredScope":["gameLogic"]}""",
+                """{"mode":"slow-motion","scale":0.5,"requiredScope":["gameLogic"]}"""
+            })
+            {
+                environment["timeControl"] = JsonNode.Parse(policy);
+                await File.WriteAllTextAsync(incompatible, environment.ToJsonString());
+                Assert.True((await StaticPathAuthority.Validator([root]).ValidateFileAsync(incompatible)).IsValid);
+                var controlled = candidate with { EnvironmentFile = incompatible };
+                Assert.Equal("DeviceEnvironmentMismatch", (await Assert.ThrowsAsync<InvalidDataException>(() =>
+                    Register(true, controlled))).Message);
+                Assert.Equal(first, registry.Load("qa"));
+                Assert.Equal(first.Account, Assert.Single(secrets));
+                Assert.Equal(2, probes);
+            }
+            environment["timeControl"] = new JsonObject { ["mode"] = "real-time" };
+            await File.WriteAllTextAsync(incompatible, environment.ToJsonString());
+            await (candidate with { EnvironmentFile = incompatible }).ValidateAsync(default);
             var enumRead = environment["permissions"]!["reads"]![0]!.DeepClone().AsObject();
             enumRead.Remove("field");
             enumRead["region"] = "observe";

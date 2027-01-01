@@ -25,6 +25,7 @@ internal sealed record IosDeviceSettings(Guid Device, string Endpoint, bool Trus
         var report = await StaticPathAuthority.Validator([AllowedRoot]).ValidateFileAsync(path, token);
         token.ThrowIfCancellationRequested();
         if (!report.IsValid || report.Document is not EnvironmentDocument env || !ObservationRunCommand.SupportsEnvironment(env, singleClick: false) ||
+            env.TimeControl is { Mode: not GameTimeSettings.Real } ||
             env.BuildId != profile.Build || new Uri(env.Connection.Endpoint) != profile.Endpoint)
             throw new InvalidDataException("DeviceEnvironmentMismatch");
     }
