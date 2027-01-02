@@ -1581,6 +1581,45 @@ public sealed class ReplayTests
         Assert.True(playback.LastResult.CleanupSucceeded);
         operation.Complete();
         Assert.Equal(0, run.Budget.Snapshot.Actions);
+        // The scheduler can finish before the owner drains the refusal posted by Pump.
+        // Evaluate both in one turn, without relying on thread scheduling.
+        var events = ReplayDriver.ReceiptEvents(receipt, batch.Count, calls, 0, false);
+        Assert.Equal(new RunEvent(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Budget),
+            run.Evaluate(candidates: events)!.Cause);
+    }
+
+    [Theory]
+    [InlineData(ReplayCheck.InsufficientTime, RunReason.ActionFailed, RunOrigin.Budget)]
+    [InlineData(ReplayCheck.Approved, RunReason.WaitExpired, RunOrigin.Host)]
+    [InlineData(ReplayCheck.PermissionDenied, RunReason.ActionFailed, RunOrigin.Host)]
+    public async Task UnsentReceiptCannotReclassifyTheOwnersRefusal(ReplayCheck finalCheck, RunReason reason, RunOrigin origin)
+    {
+        var clock = new CheckpointBoundaryClock();
+        var run = new RunSession(Limits(), clock, clock);
+        run.BeginPreparation(); run.BeginRunning();
+        var operation = run.ApproveReplay(1, TimeSpan.FromSeconds(1), default)!;
+        using var calls = new ReplayCalls(run, operation, () => ReplayCheck.Approved, () => Assert.Fail("Unexpected dispatch"));
+        var send = calls.SendTimedAsync<bool>(0, begin =>
+        {
+            if (finalCheck != ReplayCheck.Approved) throw new ReplayAdmissionException(finalCheck);
+            clock.MoveTo(operation.ResultDeadline);
+            begin(() => Assert.Fail("Unexpected schedule stamp"));
+            return new(true, true);
+        }, default);
+        calls.Pump(default);
+        var error = await Assert.ThrowsAsync<RunFailureException>(() => send.AsTask());
+        var expected = new RunEvent(reason, RunPhase.Execution, origin);
+        Assert.Equal(expected, error.Cause);
+        var receipt = new ReplayReceipt(ReplayReceiptStatus.Failed, 0, true);
+        IReadOnlyList<RunEvent> Events(ReplayReceipt reply, int sent = 0) =>
+            ReplayDriver.ReceiptEvents(reply, 1, calls, sent, false);
+        var hostFailure = new RunEvent(RunReason.ActionFailed, RunPhase.Execution, RunOrigin.Host);
+        Assert.Equal(hostFailure, Assert.Single(Events(receipt with { NeutralConfirmed = false })));
+        Assert.Equal(hostFailure, Assert.Single(Events(receipt, 1)));
+        Assert.Equal(RunReason.ActionUnconfirmed, Assert.Single(Events(receipt with { Status = ReplayReceiptStatus.Unconfirmed })).Reason);
+        Assert.Equal(RunReason.ReplayTimingViolation, Assert.Single(Events(receipt with { TimingViolation = true })).Reason);
+        Assert.Equal(RunReason.ObservationContractViolation, Assert.Single(Events(receipt with { CompletedSteps = 1 })).Reason);
+        Assert.Equal(expected, run.Evaluate(candidates: Events(receipt))!.Cause);
     }
 
     [Theory]

@@ -19,7 +19,7 @@
 | エンジン | [#16 の検証手順](fixture-evidence.md) の `engine.trx` と `oracle.json`。通常の .NET ホストだけで Godot や Unity を実行済みにしない。 |
 | 閲覧 | 下記の実 Runner 3 件、ブラウザの `browser.json` と画面。合成した異常状態は `synthetic` に分ける。 |
 | 隔離 | [Linux 隔離プローブ](codex-protocol.md#reproduce-the-isolated-probe) の専用 TRX。固定した実プロセスと合成 HTTP 応答。 |
-| AI | 実 Codex と同じゲーム・記録での別試験。OPEN-09/11 に残る。 |
+| AI | Linux x64 の実 Codex 探索と、その Scenario・Recording を使った Windows の試行・採用・再生。保存済みの探索を再利用した場合は実行版と再検証版を分ける。 |
 | Gua | 外部の実装・試験は [Gua 1.5.5 のソース](https://github.com/gua-project/gua/tree/f2800d9167b0784383bda32759ee6103a55cbec0) に固定。[C# の CI](https://github.com/gua-project/gua/actions/runs/51528065292) と [配布](https://github.com/gua-project/gua/actions/runs/52274516380) は別。過去の [Remote build variants](https://github.com/gua-project/gua/actions/runs/51528065259) は成功していない。個別試験の実行はログで確認する。 |
 
 `delivery-index.json` は追跡用です。TRX の集計は該当クラス全体の件数で、各 AT の合格数ではありません。複数要件から同じクラスを参照します。個別の欠落や skip を他の成功で埋めず、リリース時は該当する失敗ケース、実ゲームと実モデルの証拠まで開いて確認します。
@@ -50,8 +50,8 @@
 | FIX-001 FIX-002 FIX-003 FIX-004 FIX-005 FIX-006 FIX-007 | [FixtureGame](../tests/Shared/FixtureGame.cs)、[FixtureFaults](../tests/Shared/FixtureFaults.cs) | [FixtureIntegrationTests](../tests/Gua.Playtest.Foundation.Tests/FixtureIntegrationTests.cs)、[fixture-oracle.test.mjs](../tools/fixture-oracle.test.mjs)、[test-fixture-engine.ps1](../scripts/test-fixture-engine.ps1) | 購入回数、入力、時計、所有権をゲーム側の事実と照合。故障操作は検証専用。 | CI エンジン |
 | PACK-003 PACK-004 | [Directory.Build.props](../Directory.Build.props)、[PackageCompatibility](../src/Gua.Playtest.GuaIntegration/PackageCompatibility.cs) | [PackageIdentityTests](../tests/Gua.Playtest.Bridge.Tests/PackageIdentityTests.cs)、[distribution.ps1](../scripts/distribution.ps1)、[package-smoke.ps1](../scripts/package-smoke.ps1) | 版違いと manifest 欠落を拒否。新規利用側で同じパッケージを読む。 | CI 配布 |
 | PACK-005 | [README.md](distribution/README.md)、[ExploreProvider](../src/Gua.Playtest.Cli/ExploreProvider.cs) | [package-smoke.ps1](../scripts/package-smoke.ps1)、[check-sample-evidence.ps1](../scripts/check-sample-evidence.ps1)、[LinuxCodexTests](../tests/Gua.Playtest.Foundation.Tests/LinuxCodexTests.cs) | RID ごとの実行経路を分ける。CLI 起動をゲームやモデルの成功と数えない。 | 配布 ゲーム 隔離 AI |
-| PACK-006 | [README.md](distribution/README.md)、[main.gd](distribution/sample/game/main.gd) | [distribution.ps1](../scripts/distribution.ps1)、[check-sample-evidence.ps1](../scripts/check-sample-evidence.ps1) | 配布物だけで利用手順を再現し、ボタンの実行をゲームのログで確認。 | 配布 ゲーム |
-| BOUND-002 DELIVERY-001 DELIVERY-003 | [01-spec-ledger.md](01-spec-ledger.md)、[ci.yml](../.github/workflows/ci.yml) | [check-delivery.ps1](../scripts/check-delivery.ps1)、[check-sample-evidence.ps1](../scripts/check-sample-evidence.ps1)、[dashboard-browser.mjs](../scripts/dashboard-browser.mjs) | 不足する経路を明示する。証拠の索引だけでは受入にしない。 | 履歴 配布 ゲーム 閲覧 AI |
+| PACK-006 | [README.md](distribution/README.md)、[main.gd](distribution/sample/game/main.gd) | [distribution.ps1](../scripts/distribution.ps1)、[check-sample-evidence.ps1](../scripts/check-sample-evidence.ps1) | 配布物だけで利用手順を再現し、ボタンの実行をゲームのログで確認。 | 配布 ゲーム AI |
+| BOUND-002 DELIVERY-001 DELIVERY-003 | [01-spec-ledger.md](01-spec-ledger.md)、[ci.yml](../.github/workflows/ci.yml) | [check-delivery.ps1](../scripts/check-delivery.ps1)、[check-sample-evidence.ps1](../scripts/check-sample-evidence.ps1)、[test-sample-evidence.ps1](../scripts/test-sample-evidence.ps1)、[dashboard-browser.mjs](../scripts/dashboard-browser.mjs) | 探索元、ビルド、採用した試行、再生入力の混同を拒否する。証拠の索引だけでは受入にしない。 | 履歴 配布 ゲーム 閲覧 AI |
 | DASH-001 DASH-002 DASH-003 DASH-004 | [DashboardIndex](../src/Gua.Playtest.Runner/Dashboard/DashboardIndex.cs)、[DashboardApplication](../src/Gua.Playtest.Cli/DashboardApplication.cs) | [DashboardTests](../tests/Gua.Playtest.Foundation.Tests/DashboardTests.cs)、[DashboardCliTests](../tests/Gua.Playtest.Foundation.Tests/DashboardCliTests.cs)、[dashboard-browser.mjs](../scripts/dashboard-browser.mjs) | 登録母集団と履歴を区別。識別不明・変更前・欠損・終了 11 と読取専用を検査。 | CI 閲覧 |
 | DASH-005 DASH-006 | [RunReview](../src/Gua.Playtest.Runner/Dashboard/RunReview.cs)、[VideoReview](../src/Gua.Playtest.Runner/Dashboard/VideoReview.cs) | [CheckpointReportTests](../tests/Gua.Playtest.Foundation.Tests/CheckpointReportTests.cs)、[CheckpointVideoTests](../tests/Gua.Playtest.Foundation.Tests/CheckpointVideoTests.cs)、[dashboard-browser.mjs](../scripts/dashboard-browser.mjs) | 別 Run、到達時刻、索引欠損、動画の検証と明示共有を分ける。 | CI 閲覧 |
 | VALUE-001 VALUE-002 VALUE-003 VALUE-004 VALUE-005 | [Gua / value.cpp](https://github.com/gua-project/gua/blob/f2800d9167b0784383bda32759ee6103a55cbec0/native/gua-core/src/value.cpp)、[ValueReader](../src/Gua.Playtest.Core/Assertions/ValueReader.cs) | [Gua / ValueTests](https://github.com/gua-project/gua/blob/f2800d9167b0784383bda32759ee6103a55cbec0/bindings/dotnet/tests/Gua.Selector.Tests/ValueTests.cs)、[AssertionTests](../tests/Gua.Playtest.Contracts.Tests/AssertionTests.cs) | 禁止値、enum、並び順と重複を確認。Gua の追加型を Playtest 独自の形式に置換しない。 | Gua CI |
@@ -72,9 +72,20 @@
 3. 開発用のソース、ゲーム、Codex、Node に頼らず、各配布物内の `guide/README.md` で静的検証を済ませます。実行時だけ指定した Godot とアドオンを用意します。ゲームの印字を、CLI の Goal 判定とは独立に各 1 回照合します。探索、[候補・試行・採用](replay-plan-evidence.md)、別 Run のリプレイが全て終わったら、同じ PowerShell セッションから次の検証用スクリプトに結果を渡します。スクリプトは採用を行いません。
 
 ```powershell
-& ./scripts/check-sample-evidence.ps1 -Cli $cli -Root $root -Explore $explore.details -Trial $trial.details -Replay $replay.details |
-    Set-Content ./sample-evidence.json -Encoding utf8NoBOM
+$sample = @{Cli=$cli; Root=$root; Explore=$explore.details; Trial=$trial.details; Replay=$replay.details}
+# Linux からの引き継ぎ時だけ、次の行を有効にする。
+# $sample.CodexGameSha256 = $linuxHash
+& ./scripts/check-sample-evidence.ps1 @sample | Set-Content ./sample-evidence.json -Encoding utf8NoBOM
+& ./scripts/test-sample-evidence.ps1 -Sample $sample
 ```
+
+台本では Windows のビルドを 3 回とも照合します。[Linux の記録を引き継ぐ手順](distribution/README.md#codex-の記録を-windows-に渡す)では、Linux 側で実行ファイルから計算した SHA-256 を `-CodexGameSha256` に指定します。探索時のビルドだけをこの値と照合し、試行と正式再生は Windows のビルドを照合します。どちらの経路でも、指定した探索方法、実効設定、1 回の判断と送信の ID、クリック完了、3 回のゲーム側の印字を確認します。AI なしの試行と正式再生には同じ Plan と Recording、判断 0 件が必要です。
+
+Codex の場合は `run.json` のモデル・同意・上限と、接続後に Trace の `runner.preparation` に残る Planner 完了時の版を CLI 応答と照合します。結果の `cliSha256` は検証に用いた Windows コマンドの値です。Linux の配布物を識別するには、探索時のコミットと ZIP または nupkg の SHA-256 も別途記録します。過去の Run の読戻しや合成応答から新しい版で実モデルが動いたとは判定できません。
+
+各段階で Trace の `runner.explore-ui-click` または `runner.ui-replay` の `HostCompleted` が 1 件であることを確認します。要求 ID、送信元、セッション、実行 ID と完了結果を CLI 応答と照合します。探索では判断が参照した公開観測 ID、試行と再生では Plan と Recording のハッシュも確認します。
+
+[負例の検査](../scripts/test-sample-evidence.ps1) は成功した結果を読み、引数や CLI 応答のコピーだけを変えます。台本と Codex の取り違え、別の判断・観測・試行・クリック・Recording、ID や件数の型違い、Linux の誤ったハッシュや Codex の版をそれぞれ所定の理由で拒否することを確認します。追加のゲーム起動、モデル呼び出し、Plan 採用は行いません。
 
 `check-sample-evidence.ps1` は三つの Run ID、`acceptedRunId`、`acceptedTrialId`、Goal・後処理、実行バージョン、Trace / Recording / Scenario / Plan の対応、試行と再生の実効 Environment、操作と判断数を照合します。各 Run に `report --json --run` を使い、主結果と最終結果の一致、Trace の添付を含む `Saved`、QA の 4 文書と未共有・ローカル保存を再確認します。負例には使い捨ての試験結果を用い、Replay の `events.jsonl`、`manifest.json` の各 1 バイト変更、`primary.json` の理由だけの変更、`run.json` 末尾の空白追加を個別に拒否することも確認します。ゲーム側ログと入力・出力の SHA-256 を記録し、秘密値や Plan の管理キーは出力しません。検証には自分で生成した私有ディレクトリを使います。Run やゲームログの一括アップロードは避けてください。
 
