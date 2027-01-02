@@ -1,0 +1,143 @@
+name: Publish Playtest CLI
+on:
+  push:
+    tags: ['gua-playtest-v[0-9]*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: playtest-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the stable product version on main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          python - <<'PY'
+          import os
+          from xml.etree import ElementTree as ET
+          from scripts.prepare_release import stable_version
+          if stable_version(os.environ["GITHUB_REF_NAME"]) != ET.parse("Directory.Build.props").findtext("PropertyGroup/Version"):
+              raise SystemExit("Tag differs from product version")
+          PY
+
+  verify:
+    needs: tag
+    uses: ./.github/workflows/ci.yml
+
+  prepare:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: foundation-win-x64-${{ github.sha }}
+          path: candidate
+      - run: python scripts/prepare_release.py "$GITHUB_REF_NAME" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-release
+          path: dist/
+          if-no-files-found: error
+
+  nuget:
+    needs: prepare
+    environment: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-release
+          path: dist
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: NuGet/login@v1
+        id: login
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Push only the verified .NET tool
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet nuget push "dist/Gua.Playtest.Cli.${GITHUB_REF_NAME#gua-playtest-v}.nupkg" \
+            --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
+
+  release:
+    needs: nuget
+    environment: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-release
+          path: dist
+      - name: Publish the tested ZIP and its checksum
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          sha256sum -c SHA256SUMS
+          if ! gh release view "$tag" >/dev/null; then
+            gh release create "$tag" --verify-tag --draft --title "$tag" --generate-notes
+          fi
+          gh release view "$tag" --json assets,isDraft,isPrerelease > existing.json
+          jq -e '.isPrerelease == false' existing.json
+          for file in gua-playtest-win-x64.zip SHA256SUMS; do
+            if jq -e --arg n "$file" '.assets[] | select(.name==$n)' existing.json >/dev/null; then
+              hash=$(sha256sum "$file" | cut -d' ' -f1)
+              jq -e --arg n "$file" --arg d "sha256:$hash" '.assets[] | select(.name==$n and .digest==$d)' existing.json
+            else
+              jq -e '.isDraft' existing.json
+              gh release upload "$tag" "$file"
+            fi
+          done
+          if jq -e '.isDraft' existing.json; then
+            gh release edit "$tag" --draft=false
+          fi
+
+  winget:
+    needs: release
+    environment: release
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: foundation-win-x64-${{ github.sha }}
+          path: candidate
+      - name: Validate against the published ZIP
+        shell: pwsh
+        run: |
+          ./scripts/ensure-winget.ps1
+          $stage = @(Get-ChildItem candidate -Directory -Recurse -Filter 'smoke-win-x64-*')
+          if ($stage.Count -ne 1) { throw 'Expected exactly one Windows stage' }
+          ./scripts/winget.ps1 -Stage $stage[0].FullName -ReleaseTag $env:GITHUB_REF_NAME -OutputRoot winget
+      - name: Submit to microsoft/winget-pkgs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_SUBMIT_TOKEN }}
+        run: |
+          if (!$env:GH_TOKEN) { throw 'Configure WINGET_SUBMIT_TOKEN in the release environment' }
+          python scripts/submit_winget.py $env:GITHUB_REF_NAME
