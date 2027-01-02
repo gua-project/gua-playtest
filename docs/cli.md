@@ -47,7 +47,7 @@ gua-playtest config add shop --mode click --target-id buy `
 gua-playtest run shop --json
 ```
 
-名前付きの `run` は登録時の実行方法を使います。`replay <名前>` は `--mode replay` の設定だけを受け付けます。未採用の候補を試すには、実行前の「詳細設定」で今回だけの試行を許可します。
+名前付きの `run` は登録時の実行方法を使います。`replay <名前>` は `--mode replay` の設定だけを受け付けます。`replay --non-interactive --json` は選択中の再生用の登録を使います。未採用の候補を試すには、実行前の「詳細設定」で今回だけの試行を許可します。
 名前を指定せず直接実行する場合、`--mode` は実行オプションの先頭に置きます。`--provider` と `--planner-script` はそれぞれ単独で実行方法を指定できます。
 従来の `*-run` コマンドは廃止しました。Cloud の `profile add`、headless と pipeline の設定ファイルにある実行種別は、対話用の登録から独立しています。
 

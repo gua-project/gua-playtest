@@ -77,7 +77,7 @@ internal static class CliEntry
                 return await new PlaytestMenu(terminal, output, diagnostics, registry ?? GameRegistry.Local, token).StartAsync(args);
             if (args is ["config", ..])
                 return await (registry ?? GameRegistry.Local).CommandAsync(args, output, diagnostics, json, token);
-            if (args is ["run"] || args is ["run" or "replay", var selected, ..] && Positional(selected))
+            if (args is ["run" or "replay"] || args is ["run" or "replay", var selected, ..] && Positional(selected))
             {
                 var games = await (registry ?? GameRegistry.Local).ReadAsync(token);
                 var profile = games.Find(args.ElementAtOrDefault(1));

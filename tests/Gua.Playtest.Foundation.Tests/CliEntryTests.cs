@@ -179,7 +179,9 @@ public sealed class CliEntryTests
         Assert.Equal("CommandArgumentsRequired", error.ToString().Trim());
         Assert.DoesNotContain("goal=true", output.ToString() + error);
         using var plain = new StringWriter();
-        Assert.Equal(2, await CliApplication.ExecuteAsync(["replay"], plain));
+        var emptyRegistry = new GameRegistry(Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N")));
+        Assert.Equal(2, await CliEntry.ExecuteAsync(["replay"], plain, TextWriter.Null, default, registry: emptyRegistry));
+        Assert.Contains("GameNotFound", plain.ToString());
         Assert.StartsWith("Invalid:", plain.ToString());
     }
 

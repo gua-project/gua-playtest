@@ -189,6 +189,9 @@ public sealed class InteractiveCliTests : IDisposable
         Assert.Single((await Registry.ReadAsync(default)).Games);
         var replay = await Execute(["replay", "shop", "--json"]);
         Assert.Contains("ReplayProfileRequired", replay.Output);
+        var selectedReplay = await Execute(["replay", "--non-interactive", "--json"], "1\n");
+        Assert.Equal(2, selectedReplay.Exit);
+        Assert.Contains("ReplayProfileRequired", selectedReplay.Output);
         var changed = At("shop.exe");
         await File.AppendAllTextAsync(changed, "new image");
         var update = await Execute(["config", "update", "shop", .. args, "--json"]);

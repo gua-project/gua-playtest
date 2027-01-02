@@ -158,6 +158,7 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     Assert-Cli $Command ($local + @('config', 'add', 'candidate', '--mode', 'replay') + $inputs +
         $runtime[0..($childStart - 1)]) 0 'GameSettingsUpdated'
     $storedReplay = $local + @('replay','candidate') + $runtime[$childStart..($runtime.Count - 1)]
+    Assert-Cli $Command ($local + @('replay', '--non-interactive')) 2 'ReplayCandidateNotAccepted'
     Assert-Cli $Command ($storedReplay + @('--argument', "$directory/denied")) 2 'ReplayCandidateNotAccepted'
     if (Test-Path -LiteralPath "$directory/denied") { throw 'Candidate refusal launched a game' }
     Assert-Cli $Command ($replay + @('--argument', "$directory/forbidden", '--allow-candidate', '--deny-action', 'click')) 2 'ReplayLaneUnsupported'
