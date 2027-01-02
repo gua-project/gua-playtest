@@ -1,4 +1,5 @@
 # Helpers for package-smoke.ps1. All outputs stay under its new, private staging directory.
+$playtestVersion = ([xml](Get-Content "$root/Directory.Build.props" -Raw)).Project.PropertyGroup.Version
 function Add-ArchiveNotices([string]$Directory, [string]$Cache, [string]$Rid) {
     $deps = Get-Content -LiteralPath "$Directory/Gua.Playtest.Cli.deps.json" -Raw | ConvertFrom-Json -AsHashtable
     foreach ($framework in 'Microsoft.NETCore.App','Microsoft.AspNetCore.App') {
@@ -51,14 +52,14 @@ function Assert-Distribution([string]$Command, [string]$Location, [string]$Label
     }
     $deps = Get-Content -LiteralPath "$dir/Gua.Playtest.Cli.deps.json" -Raw | ConvertFrom-Json -AsHashtable
     $product = @($deps.libraries.Keys | Where-Object { $_ -like 'Gua.Playtest.*' })
-    if ($product.Count -ne 7 -or ($product -notlike '*/0.1.0-dev')) { throw 'Inconsistent Playtest versions' }
+    if ($product.Count -ne 7 -or ($product -notlike "*/$playtestVersion")) { throw 'Inconsistent Playtest versions' }
     $locked = Get-Content -Raw -LiteralPath "$root/src/Gua.Playtest.Cli/packages.lock.json" | ConvertFrom-Json -AsHashtable
     $packages = @($locked.dependencies.'net10.0'.GetEnumerator() | Where-Object { $_.Value.type -in 'Direct','Transitive' } |
         ForEach-Object { "$($_.Key)/$($_.Value.resolved)" })
     $shipped = @($deps.libraries.Keys | Where-Object { $_ -notmatch '^(runtimepack|Gua\.Playtest)\.' })
     if (Compare-Object $packages $shipped) { throw 'Distribution dependencies differ from CLI lock' }
     $versions = & $Command --version --json | ConvertFrom-Json
-    if ($LASTEXITCODE -or $versions.version -cne '0.1.0-dev' -or $versions.guaVersion -cne '1.5.5') { throw 'Wrong CLI or Gua version' }
+    if ($LASTEXITCODE -or $versions.version -cne $playtestVersion -or $versions.guaVersion -cne '1.5.5') { throw 'Wrong CLI or Gua version' }
 
     $sample = Join-Path $dir 'guide/sample'
     $manifest = Join-Path $sample 'playtest.json'
@@ -141,7 +142,7 @@ function Assert-NuGetConsumer([string]$Feed, [string]$Sample, [string]$Cache) {
             $reader = [IO.StreamReader]::new($nuspec[0].Open())
             try { [xml]$metadata = $reader.ReadToEnd() } finally { $reader.Dispose() }
             $product = $metadata.package.metadata
-            if ($product.version -ne '0.1.0-dev' -or $product.license.InnerText -cne 'MIT' -or
+            if ($product.version -ne $playtestVersion -or $product.license.InnerText -cne 'MIT' -or
                 $product.id -notin (@('Gua.Playtest.Cli') + @($libraries | ForEach-Object { "Gua.Playtest.$_" }))) {
                 throw 'Unexpected NuGet product, license or version'
             }
@@ -158,7 +159,7 @@ function Assert-NuGetConsumer([string]$Feed, [string]$Sample, [string]$Cache) {
     }
     Set-Content -LiteralPath "$consumer/Directory.Build.props" -Value '<Project />' -Encoding utf8NoBOM
     $refs = foreach ($name in $libraries) {
-        '<PackageReference Include="Gua.Playtest.{0}" Version="[0.1.0-dev]" />' -f $name
+        '<PackageReference Include="Gua.Playtest.{0}" Version="[{1}]" />' -f $name,$playtestVersion
     }
     @"
 <Project Sdk="Microsoft.NET.Sdk">
@@ -173,9 +174,9 @@ function Assert-NuGetConsumer([string]$Feed, [string]$Sample, [string]$Cache) {
     $projectFile = "$consumer/Consumer.csproj"
     Invoke-Dotnet @('restore',$projectFile,'--packages',"$stage/library-cache",'--source',$Feed,'--source',$prerequisites)
     Invoke-Dotnet @('build',$projectFile,'-c','Release','--no-restore')
-    Invoke-Dotnet @("$consumer/bin/Release/net10.0/Consumer.dll",$Sample,"$consumer/trace")
+    Invoke-Dotnet @("$consumer/bin/Release/net10.0/Consumer.dll",$Sample,"$consumer/trace",$playtestVersion)
     $script:records += [pscustomobject]@{
-        operation='NuGet consumer'; packages=$libraries; version='0.1.0-dev'; validation='scenario + environment'
+        operation='NuGet consumer'; packages=$libraries; version=$playtestVersion; validation='scenario + environment'
         scope='Fresh cache, locked local sources, native identity and embedded Viewer. No Planner connection.'
         renderer='Published package, safe round trip, exact UTF-8 limit, one byte short, redaction, no overwrite'
     }

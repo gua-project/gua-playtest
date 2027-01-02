@@ -136,7 +136,7 @@ $evidence = foreach ($stage in $stages.Keys) {
     if ($header.identity.scenarioId -cne 'sample.start' -or $header.identity.definitionVersion -cne 'v1' -or
         !(Test-Fields $receipt @{effectiveEnvironmentSha256=$header.identity.environmentSha256; postProcessingComplete=$true}) -or
         $header.identity.scenarioSha256 -cne $scenario -or
-        $header.profile -cne 'player' -or $header.versions.'Gua.Playtest.Cli' -cne '0.1.0-dev' -or
+        $header.profile -cne 'player' -or $header.versions.'Gua.Playtest.Cli' -cne ([xml](Get-Content "$PSScriptRoot/../Directory.Build.props" -Raw)).Project.PropertyGroup.Version -or
         $header.versions.'Gua.Testing' -cne '1.5.5' -or $header.versions.'Gua.Testing.Recording' -cne '1.5.5' -or
         $primary.dispatches.Count -ne 1 -or $primary.dispatches[0].actionId -cne 'click' -or
         $primary.dispatches[0].targetId -cne 'start' -or

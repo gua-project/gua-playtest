@@ -1,5 +1,6 @@
 name: foundation
 on:
+  workflow_call:
   pull_request:
   push:
     branches: [main, 'issue-3-*']
@@ -52,6 +53,17 @@ jobs:
         if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
         shell: pwsh
         run: ./scripts/package-smoke.ps1 -Rid '${{ matrix.rid }}'
+      - name: Check CLI release inputs and offline submission
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $stage = @(Get-ChildItem artifacts -Directory -Filter 'smoke-win-x64-*')
+          if ($stage.Count -ne 1) { throw 'Expected exactly one Windows stage' }
+          python -B scripts/test_release.py $stage[0].FullName $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw 'Release checks failed' }
+          ./scripts/ensure-winget.ps1
+          ./scripts/test-winget.ps1
+          ./scripts/winget.ps1 -Stage $stage[0].FullName -Preview -OutputRoot artifacts/preview
       - name: Published native-free contract validation
         if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
         shell: pwsh

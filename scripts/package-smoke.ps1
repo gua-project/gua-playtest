@@ -372,7 +372,7 @@ function Assert-PackagedAuthoring([string]$Command, [string]$Label) {
     $bundle = Join-Path $stage ('authoring-' + $Label)
     $export = @('schema', 'export', '--output', $bundle)
     $manifest = Assert-Cli $Command $export 0 'SchemasExported' -PassThru
-    if ($manifest.cliVersion -ne '0.1.0-dev' -or $manifest.schemaVersion -ne 1 -or
+    if ($manifest.cliVersion -ne $playtestVersion -or $manifest.schemaVersion -ne 1 -or
         $manifest.guaSchemaVersion -ne '1.1.1' -or
         (Get-FileHash -LiteralPath (Join-Path $bundle 'Gua.LICENSE')).Hash -ne
         (Get-FileHash -LiteralPath (Join-Path $root 'docs/schemas/gua-1.1.1/LICENSE')).Hash) { throw 'Schema release or notice mismatch' }
@@ -554,7 +554,7 @@ Set-Content -LiteralPath $config -Value "<configuration><packageSources><clear/>
 $previousCache = $env:NUGET_PACKAGES
 try {
     $env:NUGET_PACKAGES = Join-Path $stage 'tool-cache'
-    Invoke-Dotnet @('tool', 'install', 'Gua.Playtest.Cli', '--version', '0.1.0-dev', '--tool-path', $tool, '--configfile', $config)
+    Invoke-Dotnet @('tool', 'install', 'Gua.Playtest.Cli', '--version', $playtestVersion, '--tool-path', $tool, '--configfile', $config)
 } finally { $env:NUGET_PACKAGES = $previousCache }
 $toolExe = Join-Path $tool $(if ($IsWindows) { 'gua-playtest.exe' } else { 'gua-playtest' })
 Assert-Distribution $toolExe $tool 'tool'
