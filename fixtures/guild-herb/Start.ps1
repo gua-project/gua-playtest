@@ -16,7 +16,7 @@ foreach ($dir in 'runs','appdata','local','save') { New-Item -ItemType Directory
 $targets = @('start','shop','qty_plus','qty_plus','buy','confirm_trade','back','talk','talk_supplies','back','quests','accept_0','deliver_0','deliver_0','deliver_0','claim_0')
 if ($Case -eq 'CancelPurchase') { $targets[5] = 'cancel_trade' }
 if ($Case -eq 'PartialDelivery') { $targets = $targets[0..13] + 'claim_0' }
-$launch = @('fixed-click-run','--json','--allow-root',$fixture,'--allow-root',$game,'--allow-root',$output,
+$launch = @('run','--mode','clicks','--json','--allow-root',$fixture,'--allow-root',$game,'--allow-root',$output,
     '--scenario',"$fixture/scenario.json",'--environment',"$fixture/environment.json",'--executable',"$game/guild.exe",
     '--executable-sha256',$hash,'--working-directory',$game,'--output-root',"$output/runs",
     '--child-env',"APPDATA=$output/appdata",'--argument','--headless','--argument','--log-file','--argument',"$output/game.log",

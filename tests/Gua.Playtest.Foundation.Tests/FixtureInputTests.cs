@@ -283,7 +283,7 @@ public sealed partial class FixtureIntegrationTests
             environment["permissions"]!["rawInput"] = raw;
             game.Write("environment.json", environment);
             game.Write("scenario.json", scenario);
-            var args = Launch(game, "input-run", game.FilePath("scenario.json"));
+            var args = Launch(game, "input", game.FilePath("scenario.json"));
             args.AddRange([raw ? "--press-key" : "--press-action", target]);
             if (repeated) args.AddRange(["--press-action", target]);
             using var output = new StringWriter();

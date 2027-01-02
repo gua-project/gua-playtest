@@ -60,7 +60,8 @@ try {
 $environment | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath "$stage/environment.json" -Encoding utf8NoBOM
 Copy-Item -LiteralPath "$PSScriptRoot/scenario.json" -Destination $stage
 $arguments = @(
-    if ($Driver -eq 'Scripted') { 'explore' } else { 'input-run' }
+    'run', '--mode'
+    if ($Driver -eq 'Scripted') { 'script' } else { 'input' }
     '--scenario', "$stage/scenario.json", '--environment', "$stage/environment.json"
     '--allow-root', (Split-Path $image -Parent), '--allow-root', $stage, '--output-root', $runs
     '--executable', $image, '--executable-sha256', $hash, '--working-directory', $game

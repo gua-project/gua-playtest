@@ -17,9 +17,9 @@ grant authority. This is the existing exchange format, not a second Decision.
 
 ## Public projection
 
-Windows [explore --planner-script](planner-exploration.md) composes this gate
+Windows [run --planner-script](planner-exploration.md) composes this gate
 with ExploreDriver and a bounded stream of proposals against a real Player
-connection. [scripted-explore-run](scripted-explore-runtime.md) retains its
+connection. [run --mode scripted](scripted-explore-runtime.md) retains its
 one-click Recording flow. Both use a separate Player observation source.
 
 [Live Planner](live-planner.md) uses this same gate and the Player click

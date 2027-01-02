@@ -45,7 +45,7 @@ public sealed class ScriptedExploreRuntimeTests
         if (!OperatingSystem.IsWindows())
         {
             using var unsupported = new StringWriter();
-            Assert.Equal(2, await CliApplication.ExecuteAsync(["scripted-explore-run", "--json"], unsupported));
+            Assert.Equal(2, await CliApplication.ExecuteAsync(["run", "--mode", "scripted", "--json"], unsupported));
             Assert.Contains("WindowsRuntimeRequired", unsupported.ToString()); return;
         }
         string root = Path.Combine(Repository, "artifacts/tests/scripted-explore", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
@@ -149,7 +149,7 @@ public sealed class ScriptedExploreRuntimeTests
         // Separate host consumption from the guarded enqueue acknowledgement.
         // This test-only journal never participates in dispatch or extends a budget.
         using var hostTiming = Gua.Playtest.TestSupport.ReplayTimingJournal.Create(pid);
-        string[] args = [mode == "click-cancel-before-start" ? "click-run" : "scripted-explore-run", "--json", "--allow-root", Repository, "--allow-root", Path.GetDirectoryName(executable)!,
+        string[] args = ["run", "--mode", mode == "click-cancel-before-start" ? "click" : "scripted", "--json", "--allow-root", Repository, "--allow-root", Path.GetDirectoryName(executable)!,
             "--scenario", Path.Combine(root,"scenario.json"), "--environment", Path.Combine(root,"environment.json"), "--executable", executable,
             "--executable-sha256", hash, "--working-directory", Repository, "--output-root", root, "--target-id", clickTarget,
             "--argument", probe, "--argument", mode == "metadata-gap" ? "ui-click-host" : "scripted-" +
@@ -406,7 +406,7 @@ public sealed class ScriptedExploreRuntimeTests
         string[] Replay(string phase, bool allowCandidate)
         {
             var output = Path.Combine(root, phase); Directory.CreateDirectory(output);
-            var args = new List<string> { sourceRun is null ? "replay-run" : "replay", "--json", "--allow-root", Repository,
+            var args = new List<string> { "replay", "--json", "--allow-root", Repository,
                 "--allow-root", Path.GetDirectoryName(executable)!, "--managed-root", managed, "--plan", plan,
                 "--environment", Path.Combine(root, "environment.json"), "--executable", executable,
                 "--executable-sha256", executableHash, "--working-directory", Repository, "--output-root", output,

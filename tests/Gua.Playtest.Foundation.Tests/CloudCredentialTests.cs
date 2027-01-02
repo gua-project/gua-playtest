@@ -15,7 +15,7 @@ public sealed class CloudCredentialTests
     public async Task StoreIsAbsentFromHelpAndCannotWrite()
     {
         using var help = new StringWriter();
-        Assert.Equal(0, await CliApplication.ExecuteAsync(["--help", "--json"], help));
+        Assert.Equal(0, await CliApplication.ExecuteAsync(["--help-all", "--json"], help));
         using var result = JsonDocument.Parse(help.ToString());
         var commands = result.RootElement.GetProperty("help").GetString();
         Assert.Contains("gua-playtest cloud-auth forget", commands);

@@ -75,7 +75,7 @@ public sealed class SingleUiRuntimeTests
     {
         if (!OperatingSystem.IsWindows())
         {
-            using var unsupported = new StringWriter(); Assert.Equal(2, await CliApplication.ExecuteAsync(["click-run", "--json"], unsupported));
+            using var unsupported = new StringWriter(); Assert.Equal(2, await CliApplication.ExecuteAsync(["run", "--mode", "click", "--json"], unsupported));
             Assert.Contains("WindowsRuntimeRequired", unsupported.ToString()); return;
         }
         string root = Path.Combine(Repository, "artifacts/tests/single-ui", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
@@ -116,7 +116,7 @@ public sealed class SingleUiRuntimeTests
         string configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
         string probe = Path.Combine(Repository, "tests/Gua.Playtest.ProcessProbe/bin", configuration, "net10.0/Gua.Playtest.ProcessProbe.dll");
         string pidPath = Path.Combine(root, "pid");
-        string[] args = ["click-run", "--json", "--allow-root", Repository, "--allow-root", Path.GetDirectoryName(executable)!,
+        string[] args = ["run", "--mode", "click", "--json", "--allow-root", Repository, "--allow-root", Path.GetDirectoryName(executable)!,
             "--scenario", Path.Combine(root,"scenario.json"), "--environment", Path.Combine(root,"environment.json"), "--executable", executable,
             "--executable-sha256", hash, "--working-directory", Repository, "--output-root", root, "--target-id", "start",
             "--argument", probe, "--argument", mode=="no-goal-one" ? "ui-click-host-no-goal" : mode.StartsWith("ui-click-",StringComparison.Ordinal) ? mode : "ui-click-host", "--argument", pidPath];

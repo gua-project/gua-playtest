@@ -40,7 +40,7 @@ public sealed class LiveCliTests
     {
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
-        Assert.Equal(2, await CliApplication.ExecuteAsync(["explore-run", "--json",
+        Assert.Equal(2, await CliApplication.ExecuteAsync(["run", "--mode", "ai", "--json",
             .. options.Split(' ', StringSplitOptions.RemoveEmptyEntries)], stdout, stderr));
         Assert.Equal(reason, JsonElement.Parse(stdout.ToString()).Text("code"));
         Assert.DoesNotContain(Dummy, stdout.ToString() + stderr);

@@ -130,12 +130,12 @@ public sealed partial class ObservationRuntimeTests
         if (!OperatingSystem.IsWindows())
         {
             using var unsupported = new StringWriter();
-            Assert.Equal(2, await CliApplication.ExecuteAsync(["explore", "--planner-script", "script.json", "--json"], unsupported));
+            Assert.Equal(2, await CliApplication.ExecuteAsync(["run", "--planner-script", "script.json", "--json"], unsupported));
             Assert.Contains("WindowsRuntimeRequired", unsupported.ToString());
             return;
         }
         var args = await Inputs("success", Port());
-        args[0] = "explore";
+        args[2] = "script";
         args[^3] = mode switch
         {
             "lost" => "scripted-ui-click-host-no-result",

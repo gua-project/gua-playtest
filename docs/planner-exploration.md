@@ -11,7 +11,7 @@ Windows の Player を起動し、提案を1件ずつ審査してから実行す
 ゲーム固有の Scenario、Environment、実行ファイルと SHA-256 は実行者が指定する。
 
 ```text
-gua-playtest explore --json
+gua-playtest run --json
   --allow-root <入力と出力のルート> --allow-root <ゲームのルート>
   --scenario <scenario.json> --environment <environment.json>
   --executable <ゲームの絶対パス> --executable-sha256 <64桁のハッシュ>

@@ -91,7 +91,7 @@ for ($i = 0; $i -lt $images.Count; $i++) {
     if ($i -eq 0) { $cases += @{id='sample.guard';status='Failed';reason='WaitExpired';exit=1} }
     foreach ($case in $cases) {
         $scenario = Join-Path $root ($case.id + '.json')
-        $command = @('click-run','--json','--target-id','start','--allow-root',$root,'--allow-root',(Split-Path $image -Parent),
+        $command = @('run','--mode','click','--json','--target-id','start','--allow-root',$root,'--allow-root',(Split-Path $image -Parent),
             '--scenario',$scenario,'--environment',(Join-Path $root "environment-$i.json"),'--output-root',$runs,
             '--working-directory',$game,'--executable',$image,'--executable-sha256',$hash,
             '--child-env',"APPDATA=$save",'--argument','--headless')

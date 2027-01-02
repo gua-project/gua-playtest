@@ -7,6 +7,23 @@
 
 [Contact us](https://gua-project.dev/contact/) · [お問い合わせ](https://gua-project.dev/ja/contact/)
 
+## プレイテストを始める
+
+端末で `gua-playtest` と入力し、番号で「プレイテストを実行」を選ぶ。初回は Gua 対応ゲームを登録する。
+Windows ではテストの目的を文章で入力し、合否を決める UI の ID と表示条件を指定してシナリオを作れる。
+ゲームを操作する前に、実行方法と保存先を確認する。外部 AI は任意だ。
+
+```sh
+gua-playtest                      # 対話メニュー
+gua-playtest run                  # 選択中のゲームを確認して実行
+gua-playtest config               # ゲームの追加・切り替え
+gua-playtest run shop --json      # 登録済みの shop を対話なしで実行
+gua-playtest validate ./playtest/playtest.json
+```
+
+[対話の例と CI での使い方](docs/cli.md#対話で始める) · [コマンド一覧](docs/cli.md#コマンドを選ぶ)。
+ソースからは下記のビルド後に `dotnet run --project src/Gua.Playtest.Cli -c Release --no-build --` でも開ける。
+
 開発版の ZIP または .NET Tool を手元で検証する手順は、[配布ガイド](docs/distribution/README.md) にまとめています。付属の小さな Godot ゲームで、台本による探索、記録の確認、候補の試行、明示的な採用、別 Run での再生を試せます。利用できる経路と未確認の環境も同じガイドで確認してください。
 
 変更の検証、累積差分に応じたローカル独立監査の要否、マージ条件は
@@ -19,18 +36,18 @@ C#/.NET 10 のゲーム外 Playtest 基盤。七つの製品プロジェクト�
 Explore と Replay では、開始時の所持、実行中の取得・再取得、観測の欠損を録画なしで確認できる。実行コマンドに `--json` を付けると、各項目の結果が `details.checkpoints` に残る。
 Windows で起動する Player の演出を後から確認するには、実行時に [自動録画](docs/run-video.md) を指定する。ゲームの公開画面だけを音声なしで保存し、オフラインで操作や到達時刻から映像を探せる。既定は録画なし。録画だけで外部 AI や Cloud への送信は始まらない。
 
-Windowsの明示的な固定1クリックと公式Recording保存は [click-run](docs/single-ui-runtime.md)、読取専用実行は [observe-run](docs/observation-runtime.md) を参照する。
+Windowsの明示的な固定1クリックと公式Recording保存は [run --mode click](docs/single-ui-runtime.md)、読取専用実行は [run --mode observe](docs/observation-runtime.md) を参照する。
 [ゲーム時間の設定](docs/game-time.md) · [Game time in English](docs/game-time.en.md)
 
 [Windows と Godot 4.7 の Player サンプル](fixtures/local-playtest) では、同じ Scenario を通常速度、10 tick、0.5 倍速で実行できる。対応アドオンの準備と起動方法は [日本語](docs/game-time.md#godot-player)・[English](docs/game-time.en.md#godot-player) を参照する。
 
-ゲームが公開したボタンや物理キーの入力には [input-run](docs/gua-bridge.md#input-run) を使う。[開始条件とロードの承認](docs/preparation.md#fixture-load) は起動時と既存ゲームへの接続時で分ける。
-保存済みの UI 操作列を再生し、初期条件・途中の検証点・Goal を確認するには [replay / replay-run](docs/replay-runtime.md) を参照する。
+ゲームが公開したボタンや物理キーの入力には [run --mode input](docs/gua-bridge.md#run---mode-input) を使う。[開始条件とロードの承認](docs/preparation.md#fixture-load) は起動時と既存ゲームへの接続時で分ける。
+保存済みの UI 操作列を再生し、初期条件・途中の検証点・Goal を確認するには [replay](docs/replay-runtime.md) を参照する。
 採用前は [plan review](docs/cli.md#plan-候補の作成と採用) で、候補のハッシュ・検証点と完走した試行の Run ID を照合できる。
 [GPT-Live-1.2 による選択式プレイ](docs/live-planner.md) は、Windows で公開用の Player 画面を共有し、Runner が許可した UI のクリックを提案する。映像の外部送信と API 課金には実行ごとの明示指定が必要。マイクもデスクトップ全体の共有も使わない。通常の Replay・report・検証は Live に接続しない。
 
-Windows の Player で複数の操作を提案し、観測・待機・停滞からの回復を試すには [explore --planner-script](docs/planner-exploration.md) を使う。台本と操作権限・公開範囲は別々に指定する。外部 LLM は呼ばない。
-UI を最大1回クリックして公式 Recording を残す手順は [scripted-explore-run](docs/scripted-explore-runtime.md) を参照する。
+Windows の Player で複数の操作を提案し、観測・待機・停滞からの回復を試すには [run --planner-script](docs/planner-exploration.md) を使う。台本と操作権限・公開範囲は別々に指定する。外部 LLM は呼ばない。
+UI を最大1回クリックして公式 Recording を残す手順は [run --mode scripted](docs/scripted-explore-runtime.md) を参照する。
 同じ公式 Recording を候補・AIなし試験・明示採用・別 Run Replay へ渡す有限経路は [Player round trip](docs/scripted-explore-replay.md) を参照する。
 
 ```powershell
@@ -139,11 +156,11 @@ dotnet run --project src/Gua.Playtest.Cli -- explain InvalidChoice
 
 `doctor --json --native` は package の core/runtime の ABI/protocol/buildId、両 DLL の manifest hash、immutable build-info と embedded Viewer の commit を確認する。公開テスト SDK は Development / remote ON / Debug 上限を明示して配布される。ゲームを起動・接続・操作しない。native のない配置、欠落・不一致 manifest、native override は非ゼロ。[配布用途とゲーム側の準備](docs/gua-bridge.md#distribution-purpose)も参照する。起動成功は engine/bridge の機能証拠ではない。
 
-[Windows観測専用Run](docs/observation-runtime.md) の `observe-run` は、明示した配布EXEのhashとlistener所有権を確認し、既存Scenario判定・Gua Trace・所有cleanupへ接続する。入力やLLMを使わず、Explore／Replayの操作能力や全ゲーム受入を証明しない。
+[Windows観測専用Run](docs/observation-runtime.md) の `run --mode observe` は、明示した配布EXEのhashとlistener所有権を確認し、既存Scenario判定・Gua Trace・所有cleanupへ接続する。入力やLLMを使わず、Explore／Replayの操作能力や全ゲーム受入を証明しない。
 
 依存関係は `Core ← Analysis / Runner / GuaIntegration / Planners.Codex / Planners.Live ← Cli`。Analysis は Core だけを参照し、CLI に同梱する。Core に engine/Codex package はない。Runner は `IStaticValidator`、clock/observation/planner/host の抽象窓口を使う。具体 Gua schema/native 連携は GuaIntegration。Codex module は明示的に構成した接続だけを許可し、認証情報や Codex 本体を同梱しない。Live の WebRTC と Delegation は Planners.Live に閉じ込める。Fake は tests にのみ存在する。
 
-Codex の [protocol converter](docs/codex-protocol.md) と CLI adapter は、相関済み完了応答・異常処理・送信前の秘匿処理を扱う。Linux x64 専用の [隔離接続](docs/codex-protocol.md#isolated-app-server) はホストが Run 単位で選ぶ。[配布 CLI](docs/distribution/README.md) の `explore-run --provider codex` では外部送信と課金への明示同意を別々に求める。Replay・validate・report は Codex を起動せず、認証も行わない。
+Codex の [protocol converter](docs/codex-protocol.md) と CLI adapter は、相関済み完了応答・異常処理・送信前の秘匿処理を扱う。Linux x64 専用の [隔離接続](docs/codex-protocol.md#isolated-app-server) はホストが Run 単位で選ぶ。[配布 CLI](docs/distribution/README.md) の `run --provider codex` では外部送信と課金への明示同意を別々に求める。Replay・validate・report は Codex を起動せず、認証も行わない。
 WSL2 上の Ubuntu 26.04 x64 では、Codex 0.150.1、Gua 1.5.5、Godot 4.7 .NET の購入ゲームを組み合わせ、[操作の許可・中断と隔離を検査](docs/codex-protocol.md#reproduce-the-isolated-probe)した。モデル応答にはテスト用のデータを使った。実モデルの確認は Linux x64 の配布サンプルに限り、その他の配布先は OPEN-09/11 に残る。
 
 Trace writer/reader/詳細 Viewer は Gua の `GuaTraceSession` / `GuaTraceReader` / `GuaTraceReport` をそのまま使う。[Run 成果物](docs/artifacts.md) には Preparing からの記録、実効設定、判定の根拠と後処理、Trace・操作 Recording・任意の動画の保存状態が残る。検証範囲は [実行記録](docs/run-evidence.md) を参照する。

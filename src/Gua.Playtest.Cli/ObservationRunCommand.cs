@@ -35,7 +35,8 @@ internal static class ObservationRunCommand
     private sealed class ObserverAvailable : IPreparationPlannerCheck
     { public ValueTask<bool> CheckAsync(CancellationToken token) { token.ThrowIfCancellationRequested(); return ValueTask.FromResult(true); } }
     internal static async Task<int> ExecuteAsync(string[] args, TextWriter output, TextWriter diagnostics, bool json, CancellationToken token, bool singleClick = false, bool scriptedExplore = false,
-        Func<RunStartIdentity, CancellationToken, bool>? admission = null, bool includeTimingDiagnostics = true, bool sequence = false, PipelineIosTarget? deployment = null, string? attemptRunId = null)
+        Func<RunStartIdentity, CancellationToken, bool>? admission = null, bool includeTimingDiagnostics = true, bool sequence = false, PipelineIosTarget? deployment = null, string? attemptRunId = null,
+        Func<CancellationToken, Task<string>>? readLiveKey = null)
     {
         try
         {
@@ -112,8 +113,12 @@ internal static class ObservationRunCommand
             if (useLive)
             {
                 if (!LivePlanner.Supported) throw new InvalidDataException("LiveBrowserRequired");
-                if (!Console.IsInputRedirected) throw new InvalidDataException("LiveCredentialRequired");
-                liveKey = await ExploreProvider.ReadKeyAsync(Console.OpenStandardInput(), token);
+                if (readLiveKey is not null) liveKey = await readLiveKey(token);
+                else
+                {
+                    if (!Console.IsInputRedirected) throw new InvalidDataException("LiveCredentialRequired");
+                    liveKey = await ExploreProvider.ReadKeyAsync(Console.OpenStandardInput(), token);
+                }
                 if (args.Any(value => value.Contains(liveKey, StringComparison.Ordinal)) ||
                     ContractJson.Serialize(scenario).Contains(liveKey, StringComparison.Ordinal) ||
                     ContractJson.Serialize(environment).Contains(liveKey, StringComparison.Ordinal))
@@ -543,6 +548,13 @@ internal static class ObservationRunCommand
     internal static (List<string> Targets, string? TargetId, ApprovedUiSetup? Setup) ValidateRunInputs(ScenarioDocument scenario, EnvironmentDocument environment,
         Dictionary<string, List<string>> options, bool singleClick, bool scriptedExplore, bool sequence, bool useLive = false, bool useCodex = false)
     {
+        var (targets, targetId) = ValidateTargets(scenario, environment, options, singleClick, scriptedExplore, sequence, useLive, useCodex);
+        return (targets, targetId, ApprovedUiSetup.Resolve(scenario, environment, options));
+    }
+
+    internal static (List<string> Targets, string? TargetId) ValidateTargets(ScenarioDocument scenario, EnvironmentDocument environment,
+        Dictionary<string, List<string>> options, bool singleClick, bool scriptedExplore, bool sequence, bool useLive, bool useCodex)
+    {
         ValidateLane(scenario, environment, singleClick, sequence, scriptedExplore);
         var targets = options.GetValueOrDefault("--target-id") ?? [];
         if (sequence && targets.Count is < 1 or > 64) throw new InvalidDataException("RuntimeArgumentsInvalid");
@@ -553,7 +565,7 @@ internal static class ObservationRunCommand
         if (scriptedExplore && targets.SelectMany(PlayerUiExplore.PublicReads).Any(read =>
             !environment.Permissions.Reads.Any(allowed => JsonNode.DeepEquals(read, allowed))))
             throw new InvalidDataException("ScriptedExplorePublicUiRequired");
-        return (targets, targetId, ApprovedUiSetup.Resolve(scenario, environment, options));
+        return (targets, targetId);
     }
 
     internal static bool SupportsEnvironment(EnvironmentDocument environment, bool singleClick) =>

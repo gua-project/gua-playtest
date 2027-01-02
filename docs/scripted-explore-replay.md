@@ -8,7 +8,7 @@ repair, external script or live Codex execution.
 
 ## Prepare and Explore
 
-Follow [scripted-explore-run](scripted-explore-runtime.md) with the chosen game's
+Follow [run --mode scripted](scripted-explore-runtime.md) with the chosen game's
 actual executable hash, one explicit UI target, an authorized success condition, finite
 limits and private input/output roots. Keep the Player Environment unchanged
 for Replay. Replay uses the published Player child setting and still checks the
@@ -39,7 +39,7 @@ Plan before authorizing a trial. Keep `.plan-authority`, the candidate graph
 and raw Recording private. The authority key authenticates local trial
 provenance. The game and host still check permissions on every run.
 
-Run [replay-run](replay-runtime.md) against the returned managed Plan path and
+Run [replay](replay-runtime.md) against the returned managed Plan path and
 same Player Environment/build with `--allow-candidate`. Use a fresh owned process
 and fresh private game save/appdata for each Run, according to the game's
 existing approved launch options. No reset, save mutation or replay repair is
@@ -67,7 +67,7 @@ plan accept --managed-root <private-plans> --plan <managed-plan.json>
 ```
 
 Neither Explore nor trial automatically supplies these approvals. Then run
-`replay-run` again with the adopted Plan and without `--allow-candidate`, using
+`replay` again with the adopted Plan and without `--allow-candidate`, using
 another fresh process/save/output. Require `acceptedAtStart=true`, a distinct
 Run ID, complete Goal-verified progress, confirmed cleanup and verified saved
 results. Replay has no Planner port and does not capture another source

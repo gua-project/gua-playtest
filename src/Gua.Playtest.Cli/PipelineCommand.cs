@@ -124,7 +124,7 @@ internal static class PipelineCommand
             async Task<int> Play(TextWriter writer, bool asJson)
             {
                 if (ios is null && admit is null && attempt is null)
-                    return await CliApplication.ExecuteAsync(asJson ? [.. argv, "--json"] : argv, writer, diagnostics, token);
+                    return await CliApplication.ExecuteCoreAsync(asJson ? [.. argv, "--json"] : argv, writer, diagnostics, null, token);
                 return argv[0] == "replay-run"
                     ? await ReplayRunCommand.ExecuteAsync(argv, writer, diagnostics, asJson, token, admission: admit,
                         deployment: ios, attemptRunId: attempt?.RunId)

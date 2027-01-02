@@ -8,6 +8,7 @@
 
 | 知りたいこと | 参照先 |
 | --- | --- |
+| ゲームを登録して繰り返し実行したい | [対話メニューとローカル設定](cli.md#対話で始める) |
 | Windows x64 正式版の WinGet 登録を準備・検証したい | [WinGet 登録手順](winget.md) |
 | ZIP や .NET Tool を導入し、付属ゲームで探索から正式な再生まで試したい | [配布ガイド](distribution/README.md) |
 | 各 RID の配布試験、要件と実行証拠、未確認の環境を調べたい | [配布の検証と残件](delivery-verification.md) |
@@ -18,14 +19,14 @@
 | 公開 ID、型、操作の引数、条件の矛盾を調べたい | [カタログ照合と lint](scenario-analysis.md) |
 | 旧 Runner の資格情報・端末名・ビルド設定を移行したい | [Gua QA への移行](qa-migration.md) |
 | 旧 Run を開き、送信待ちの結果や録画の扱いを確認したい | [QA 共通レポートと未送信分の移行](qa-reporting.md) |
-| Windows でゲームを起動して観測したい | [observe-run](observation-runtime.md) |
-| 指定した UI を最大１回クリックしたい | [click-run](single-ui-runtime.md) |
-| 公開されたゲーム操作や物理キーを送信したい | [input-run](gua-bridge.md#input-run) |
+| Windows でゲームを起動して観測したい | [run --mode observe](observation-runtime.md) |
+| 指定した UI を最大１回クリックしたい | [run --mode click](single-ui-runtime.md) |
+| 公開されたゲーム操作や物理キーを送信したい | [run --mode input](gua-bridge.md#run---mode-input) |
 | ゲーム開始前にセーブやチェックポイントをロードしたい | [開始条件とロードの承認](preparation.md#fixture-load) |
-| 操作の再判断・待機・停滞からの回復を台本で試したい | [explore --planner-script](planner-exploration.md) |
-| Player の公開 UI を1回操作して Recording を残したい | [scripted-explore-run](scripted-explore-runtime.md) |
+| 操作の再判断・待機・停滞からの回復を台本で試したい | [run --planner-script](planner-exploration.md) |
+| Player の公開 UI を1回操作して Recording を残したい | [run --mode scripted](scripted-explore-runtime.md) |
 | 公開可能なゲーム画面を GPT-Live-1.2 と共有して選択肢を操作したい | [Live Planner の実行手順と検証結果](live-planner.md) |
-| 初期条件と検証点を含む UI 操作列を再生したい | [replay / replay-run](replay-runtime.md) |
+| 初期条件と検証点を含む UI 操作列を再生したい | [replay](replay-runtime.md) |
 | Player の Recording を候補・試行・明示採用・別 Run での再生に使いたい | [Player Recording からの再生手順](scripted-explore-replay.md) |
 | Replay と Plan 採用で何を検証したか調べたい | [要件別の試験と証拠の範囲](replay-plan-evidence.md) |
 | Scenario、Environment、Plan、結果の形式を確かめたい | [文書契約](contracts.md)、[スキーマ](schemas/) |

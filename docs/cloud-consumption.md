@@ -5,7 +5,7 @@ launch/connection, one click, Goal and saved HTML. This is sufficient to start
 Cloud integration planning; general exploration/Replay/repair and detailed Goal
 review remain separate. This document introduces no Cloud service or transport.
 
-A caller supplies the existing `scripted-explore-run --json` or `replay-run --json`
+A caller supplies the existing `run --mode scripted --json` or `replay --json`
 inputs described in [scripted runtime](scripted-explore-runtime.md) and
 [Replay runtime](replay-runtime.md), including explicit admitted roots, executable
 hash, Environment and output directory. Consume the final stdout JSON and process
@@ -68,7 +68,7 @@ the historical basic-flow proof, and a green rerun does not resolve their causes
 for observe-run, click-run, fixed-click-run, scripted-explore-run and replay-run. This library
 entrypoint takes a synchronous trusted local bookkeeping callback; it introduces
 no command-line option, remote credential, submission schema or service. Existing
-`ExecuteAsync` and executable/Tool behavior remain unchanged. Offline commands
+admission profiles use internal identifiers. The executable and Tool use the [direct CLI](cli.md). Offline commands
 and dashboard serving are refused by the admission entrypoint.
 An in-process owner may explicitly set `includeTimingDiagnostics:false` on this
 new entrypoint. Only the non-authoritative `observationTiming`/`lifecycleTiming`
