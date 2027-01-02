@@ -10,7 +10,8 @@ internal sealed class MenuPrompts(TextReader input, TextWriter display, Cancella
 
     internal void Show(string line) => display.WriteLine(line);
 
-    internal async Task<string> Ask(string label, string? fallback = null, Func<string, bool>? valid = null)
+    internal async Task<string> Ask(string label, string? fallback = null, Func<string, bool>? valid = null,
+        bool preserveWhitespace = false)
     {
         while (true)
         {
@@ -21,7 +22,7 @@ internal sealed class MenuPrompts(TextReader input, TextWriter display, Cancella
             // even when invoking ReadLineAsync. Let Ctrl+C end the CLI promptly.
             var value = await Task.Run(input.ReadLine, token).WaitAsync(token) ?? throw new Quit();
             token.ThrowIfCancellationRequested();
-            value = value.Trim();
+            if (!preserveWhitespace) value = value.Trim();
             if (value == ":q") throw new Quit();
             if (value == ":back") throw new Back();
             if (value.Length == 0 && fallback is not null) value = fallback;

@@ -156,10 +156,17 @@ internal sealed class PlaytestMenu(TextReader input, TextWriter output, TextWrit
         {
             var attach = game.Value("--network-profile") is not null;
             var fixture = environment.Fixture!["fixtureId"]!.GetValue<string>();
-            if (!await prompt.Confirm(attach ? "接続中のゲームでセーブをロードしますか？" : "起動時にセーブをロードしますか？"))
-                throw new MenuPrompts.Back();
-            var id = await prompt.Ask("ロード用の UI ID", valid: ApprovedUiSetup.ValidTarget);
-            extra.AddRange([attach ? ApprovedUiSetup.AttachOption : ApprovedUiSetup.LaunchOption, fixture + "=" + id]);
+            if (!ApprovedUiSetup.ValidTarget(fixture) || ExploreProvider.LooksPrivate(fixture))
+                throw new InvalidDataException("RuntimeInputInvalid");
+            var option = attach ? ApprovedUiSetup.AttachOption : ApprovedUiSetup.LaunchOption;
+            var context = attach ? "接続中のゲームで" : "ゲームの起動時に";
+            prompt.Show($"ロードするセーブ  {fixture}");
+            var id = await prompt.Ask("ロード用の UI ID", valid: value =>
+                ApprovedUiSetup.ValidTarget(value) && !ExploreProvider.LooksPrivate(value));
+            var binding = fixture + "=" + id;
+            prompt.Show($"今回のロード設定  {option} {binding}");
+            if (!await prompt.Confirm($"{context}このセーブをロードしますか？")) throw new MenuPrompts.Back();
+            extra.AddRange([option, binding]);
         }
         if (game.Value("--provider") == "codex")
         {

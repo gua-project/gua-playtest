@@ -31,12 +31,13 @@ internal static class CliEntry
         }
         if (args.Count(x => x == "--json") > 1) return await Invalid("DuplicateJsonOption");
         args = args.Where(x => x != "--json").ToArray();
-        if (args is ["--config-dir", var home, .. var remaining])
+        if (args is ["--config-dir", ..] or ["--non-interactive", "--config-dir", ..])
         {
-            if (!Path.IsPathFullyQualified(home) || remaining is not ([] or ["config" or "run" or "replay" or "report", ..]))
+            var index = args[0] == "--config-dir" ? 0 : 1;
+            if (args.ElementAtOrDefault(index + 1) is not { } home || !Path.IsPathFullyQualified(home))
                 return await Invalid("InvalidConfigArguments");
             registry = new GameRegistry(home);
-            args = remaining;
+            args = [.. args[..index], .. args[(index + 2)..]];
         }
 
         // Global switches are accepted before the verb or just after the

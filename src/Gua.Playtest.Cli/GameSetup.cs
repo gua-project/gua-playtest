@@ -139,7 +139,7 @@ internal sealed class GameSetup(MenuPrompts prompt, GameRegistry registry, Cance
         var objective = await prompt.Ask("テストの目的（AI に公開可能な内容のみ）");
         var kind = await prompt.Choose("成功条件", "指定した UI が表示される", "UI のテキストが一致する");
         var read = await prompt.Ask("判定に使う UI ID", valid: ApprovedUiSetup.ValidTarget);
-        var expected = kind == 2 ? await prompt.Ask("期待するテキスト") : null;
+        var expected = kind == 2 ? await prompt.Ask("期待するテキスト（前後の空白も含めて完全一致）", preserveWhitespace: true) : null;
         var progress = mode == "ai" ? await prompt.Ask("途中目標として表示を確認する UI ID", valid: ApprovedUiSetup.ValidTarget) : null;
         var seconds = await prompt.Number("制限時間（秒）", mode == "ai" ? 300 : 30, 1, 86400);
         var port = await prompt.Number("Gua の接続ポート", 8765, 1, 65535);

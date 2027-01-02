@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Gua.Playtest.Cli;
+using Gua.Playtest.Core.Assertions;
 using Gua.Playtest.Core.Contracts;
 using Gua.Playtest.Planners.Live;
 using Xunit;
@@ -87,7 +88,7 @@ public sealed class InteractiveCliTests : IDisposable
         if (!OperatingSystem.IsWindows()) return;
         var image = At("player game.exe");
         await File.WriteAllTextAsync(image, "non-executable");
-        var answers = new[] { "shop", "1", "4", image, "", "1", At("game"), "薬草を買う", "2", "gold", "10", "", "", "y", "y", "0" };
+        var answers = new[] { "shop", "1", "4", image, "", "1", At("game"), "薬草を買う", "2", "gold", " 10 ", "", "", "y", "y", "0" };
         var result = await Execute(["run"], string.Join('\n', answers));
         Assert.True(result.Exit == 4, result.Errors);
         Assert.Contains("制限時間", result.Errors);
@@ -95,13 +96,78 @@ public sealed class InteractiveCliTests : IDisposable
         var game = (await Registry.ReadAsync(default)).Find(null);
         var (env, scenario) = await game.InspectAsync(default);
         Assert.Equal("薬草を買う", scenario!.Goal.Objective);
-        Assert.Equal("10", scenario.Goal.Success!["expected"]!["value"]!.GetValue<string>());
+        Assert.Equal(" 10 ", scenario.Goal.Success!["expected"]!["value"]!.GetValue<string>());
+        var assertion = PreparedAssertion.Create(scenario.Goal.Success, new(100, 1024));
+        Assert.Equal(EvaluationResult.Known(true), assertion.EvaluateJson("""{"type":"string","value":" 10 "}"""));
+        Assert.Equal(EvaluationResult.Known(false), assertion.EvaluateJson("""{"type":"string","value":"10"}"""));
         Assert.Equal("sha256-" + game.Value("--executable-sha256"), env.BuildId);
         Assert.Empty(env.Permissions.ActionIds);
         Assert.Empty(Directory.EnumerateFileSystemEntries(At("game/runs")));
         Assert.Equal(0, (await Execute(["validate", At("game/playtest.json"), "--json"])).Exit);
         Assert.Equal(0, (await Execute([], "3\n1\n1\n")).Exit);
         Assert.Equal(0, (await Execute(["validate"], "2\n" + At("game/scenario.json") + "\n")).Exit);
+    }
+
+    [Fact]
+    public async Task ConfigDirectoryAndBatchSwitchComposeWithoutUsingTheDefaultRegistry()
+    {
+        var args = await Project();
+        var home = At("isolated");
+        Assert.Equal(0, (await Execute(["--config-dir", home, "config", "add", "flight", .. args])).Exit);
+        var games = await Execute(["--config-dir", home, "--non-interactive", "config", "list", "--json"], "1\n");
+        Assert.Equal(0, games.Exit);
+        Assert.Contains("flight", games.Output);
+        Assert.Equal(0, (await Execute(["--non-interactive", "--config-dir", home, "config", "list"])).Exit);
+        Assert.Equal(0, (await Execute(["--config-dir", home, "init", "--non-interactive", "--output", At("new")], "1\n")).Exit);
+        Assert.True(File.Exists(At("new/playtest.json")));
+        var init = await Execute(["--config-dir", home, "init"], ":q\n");
+        Assert.Contains("シナリオを作成", init.Errors);
+        var validate = await Execute(["--config-dir", home, "validate"], "1\n1\n");
+        Assert.Equal(0, validate.Exit);
+        Assert.Contains("flight", validate.Errors);
+        Assert.False(File.Exists(Document));
+        Assert.Equal(2, (await Execute(["--config-dir", "relative", "validate", At("shop/playtest.json")])).Exit);
+    }
+
+    [Theory]
+    [InlineData(false, "--setup-click")]
+    [InlineData(true, "--attach-setup-click")]
+    public async Task DecliningTheExactFixtureBindingNeverStartsTheRun(bool attach, string option)
+    {
+        var args = await Project(ai: true);
+        var scenario = JsonNode.Parse(await File.ReadAllTextAsync(At("shop/scenario.json")))!;
+        scenario["setup"] = scenario["goal"]!["success"]!.DeepClone();
+        await File.WriteAllTextAsync(At("shop/scenario.json"), scenario.ToJsonString());
+        var environment = JsonNode.Parse(await File.ReadAllTextAsync(At("shop/environment.json")))!;
+        environment["fixture"] = new JsonObject { ["fixtureId"] = "shop-checkpoint" };
+        await File.WriteAllTextAsync(At("shop/environment.json"), environment.ToJsonString());
+        if (attach)
+        {
+            var network = At("network.json");
+            await File.WriteAllTextAsync(network, JsonSerializer.Serialize(new
+            {
+                device = Guid.NewGuid(), endpoint = environment["connection"]!["endpoint"]!.GetValue<string>(),
+                trustedIsolatedLan = true, build = environment["buildId"]!.GetValue<string>()
+            }));
+            args = [.. args[..2], "--network-profile", network, .. args[4..]];
+        }
+        var add = await Execute(["config", "add", "shop", "--mode", "click", "--target-id", "buy", .. args]);
+        Assert.True(add.Exit == 0, add.Output + add.Errors);
+        var original = await File.ReadAllTextAsync(Document);
+        foreach (var (fixture, answer) in new[] { ("shop-checkpoint", "n"), ("other-save", "") })
+        {
+            environment["fixture"]!["fixtureId"] = fixture;
+            await File.WriteAllTextAsync(At("shop/environment.json"), environment.ToJsonString());
+            var result = await Execute(["run", "shop"], $"1\nload\n{answer}\n");
+            Assert.Equal(4, result.Exit);
+            var mapping = option + " " + fixture + "=load";
+            Assert.Contains(mapping, result.Errors);
+            Assert.Contains(attach ? "接続中" : "起動時", result.Errors);
+            Assert.True(result.Errors.IndexOf(mapping, StringComparison.Ordinal) < result.Errors.LastIndexOf("(y/N)", StringComparison.Ordinal));
+            Assert.DoesNotContain("実行中です", result.Errors);
+            Assert.Empty(result.Output);
+            Assert.Equal(original, await File.ReadAllTextAsync(Document));
+        }
     }
 
     [Fact]
@@ -139,7 +205,7 @@ public sealed class InteractiveCliTests : IDisposable
     {
         await Project();
         var config = At("shop/playtest.json");
-        var valid = await Execute(["validate", config, "--json"]);
+        var valid = await Execute(["--config-dir", At("isolated"), "validate", config, "--json"]);
         Assert.Equal(0, valid.Exit);
         var outside = At("other.json");
         File.Copy(At("shop/scenario.json"), outside);
