@@ -18,6 +18,8 @@ internal sealed class RuntimeRunTarget : IDisposable
     private readonly IosDeviceDeployment? iosDevice;
     private int disposed;
     private readonly string? secret;
+    private string? controlSecret;
+    internal NetworkPlaytest? NetworkPair { get; private set; }
     internal Uri Endpoint { get; }
     internal LaunchCommand? Launch { get; }
     internal LocalPlayerTime? Pair { get; private init; }
@@ -69,7 +71,9 @@ internal sealed class RuntimeRunTarget : IDisposable
         var endpoint = new Uri(environment.Connection.Endpoint);
         if (named.HasValue || options.ContainsKey("--network-profile"))
         {
-            if (time.Mode != GameTimeSettings.Real) throw new InvalidDataException("TimeControlHostRequired");
+            if (time.Mode != GameTimeSettings.Real && (named.HasValue || deployment is not null ||
+                environment.Profile != "Player" || time.ControlPort.HasValue || !options.ContainsKey(GameTimeOptions.ControlProfile)))
+                throw new InvalidDataException("TimeControlHostRequired");
             if (new[] { "--executable", "--executable-sha256", "--working-directory", "--child-env", "--argument" }.Any(options.ContainsKey))
                 throw new InvalidDataException("RuntimeArgumentsInvalid");
             var profile = named?.Settings.Profile ?? await RuntimeNetworkCommand.LoadProfileAsync(
@@ -84,10 +88,28 @@ internal sealed class RuntimeRunTarget : IDisposable
                 catch (ArgumentException error) { throw new InvalidDataException("InvalidRuntimeProfile", error); }
             }
             if (named is { } registered) return new(profile, registered.Key, ios);
-            var bytes = OperatingSystem.IsMacOS() ? await RuntimeKeychain.ReadAsync(profile.CredentialTarget, token)
-                : WindowsRuntimeKeys.Read(profile);
-            try { return new(profile, Encoding.ASCII.GetString(bytes), ios); }
-            finally { CryptographicOperations.ZeroMemory(bytes); }
+            async Task<string> ReadKey(RuntimeNetworkProfile owner)
+            {
+                try
+                {
+                    var bytes = OperatingSystem.IsMacOS() ? await RuntimeKeychain.ReadAsync(owner.CredentialTarget, token)
+                        : WindowsRuntimeKeys.Read(owner);
+                    try { return Encoding.ASCII.GetString(bytes); }
+                    finally { CryptographicOperations.ZeroMemory(bytes); }
+                }
+                catch (Exception) when (time.Mode != GameTimeSettings.Real && !token.IsCancellationRequested)
+                { throw new InvalidDataException("RuntimeKeyUnavailable"); }
+            }
+            var target = new RuntimeRunTarget(profile, await ReadKey(profile), ios);
+            if (time.Mode != GameTimeSettings.Real)
+            {
+                var control = await RuntimeNetworkCommand.LoadProfileAsync(
+                    StaticPathAuthority.File(One(GameTimeOptions.ControlProfile), roots, "RuntimeInputOutsideRoots"), token);
+                target.controlSecret = await ReadKey(control);
+                if (target.controlSecret == target.secret) throw new InvalidDataException("RuntimeKeysMustDiffer");
+                target.NetworkPair = profile.BindControl(control, target.controlSecret);
+            }
+            return target;
         }
 
         if (deployment is not null) throw new InvalidDataException("InvalidRuntimeProfile");
@@ -138,6 +160,7 @@ internal sealed class RuntimeRunTarget : IDisposable
     {
         var secrets = additional.ToList();
         if (secret is not null) secrets.Add(secret);
+        if (controlSecret is not null) secrets.Add(controlSecret);
         if (Pair is not null) secrets.Add(Pair.Launch.RedactionValue);
         return new(secrets, ["password", "token", "authorization", "secretValue"]);
     }

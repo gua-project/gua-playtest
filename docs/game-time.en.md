@@ -65,7 +65,7 @@ On failure check stderr and `details.localPlaytest`. Free conflicting ports or o
 
 ## Requirements and behavior
 
-- Use a Windows local launch with a development or QA Debug bridge implementing [Gua game_time_v1](https://github.com/gua-project/gua/blob/f2800d9/protocol/specs/game-time-v1.md). Omit the control port on a paired Player host. To pin the port or use a legacy separate listener, specify `timeControl.controlPort` or `--time-control-port 8766`. Both paths require the same launched PID, `sourceId` and `sessionEpoch`. Player `--hold-action` requires an authenticated pair. A standalone Player listener has no time authority.
+- For local control use a Windows launch with a development or QA Debug bridge implementing [Gua game_time_v1](https://github.com/gua-project/gua/blob/f2800d9/protocol/specs/game-time-v1.md). Omit the control port on a paired Player host. To pin the port or use a legacy separate listener, specify `timeControl.controlPort` or `--time-control-port 8766`. Both paths require the same launched PID, `sourceId` and `sessionEpoch`. Player `--hold-action` requires an authenticated pair. A standalone Player listener has no time authority.
 - Debug observation, UI actions and Replay use [Gua.Testing 1.5.5](https://www.nuget.org/packages/Gua.Testing/1.5.5) and `GuaRemoteGuardedSession.GameTimeAsync` for time control. Controlled Player runs use a dedicated WebSocket even without game input. After checking the peer PID, the Runner authenticates a `local_playtest_v1` host with the launch key for both automatic and explicit ports. A legacy host requires an explicit port and receives no key. Authentication failure stops the run without falling back to the legacy path.
 - Real-time only samples the clock on supported hosts. For controlled UI actions Playtest checks the full receipt and completion envelopes on the original observation endpoint and profile. After a step, UI conditions and subsequent actions require a tree at or beyond the published frame, even when a search finds no nodes.
 - Controlled game input (`input-run` and scripts with approved buttons or keys) uses one protocol connection for time and input from the start. In 1.5.5, `SendGameInput` hides the envelope needed to detect a reply containing both a receipt and an error. Playtest treats such a response as uncertain and neither resends the input nor advances. [Timed Segment cleanup](https://github.com/gua-project/gua/blob/gua-v1.5.5/protocol/specs/timed-segment-v1.md) also requires the same owner to release all inputs, confirm completion and check that no inputs remain held.
@@ -87,3 +87,28 @@ Version 1 in `completion.json` and `details.timeControl` records requested/appli
 Saved Traces attach Gua’s `gua.timed-segment-result.v1` for each returned hold or scripted segment, including a truncated prefix. Compare simulation offsets and scope separately from real milliseconds since segment start for sends and replies. Check each effective lateness tolerance and both execution and cleanup deadlines. Unobserved `hostAppliedMilliseconds` stay null. Per-input evidence stays out of `--time-summary`.
 
 Compare the same Scenario using median and tail response latency, cost per Run, and the accuracy and range of supported observations. For a lightweight model, measure missed details and cumulative cost across frequent decisions. For a reasoning model, compare plan quality under Step-based play against the real budget. For a real-time model, check frame freshness, video sharing permissions and end-to-end action latency. Selecting a mode never selects or switches a model.
+
+## Authenticated LAN time control (requires host support)
+
+Local launch remains the default. **The stock Gua 1.5.5 LAN bridge is insufficient.** The following is a proposed host extension for development and QA games on another PC. No Cloud, standard MCP or iOS deployment is involved.
+
+- Authenticate two listeners for one simulation. Both must advertise exactly one `network_playtest_v1.<deviceUUID>.<gameBuildId>.<instanceUUID>` entry in the capabilities of get_version. Use 32 lower-case hex digits per UUID. Generate a fresh UUID for each game instance, never reuse it after restart and never redirect an established connection to another instance. Both snapshots must match on sourceId and sessionEpoch.
+- The Player listener exposes one playtest-build.qa42 UI marker and no game time capability. The controller supplies a Debug snapshot, game_time_v1 and guarded dispatch. For input, require the appropriate input capabilities and game_input_lease_v1 on both. Restrict even the controller's input map and input permissions to Player. On disconnect or lease expiry release inputs, restore time and publish recovery evidence for that control ID.
+- Copy player.json below to control.json, changing only the port to 8766. For each absolute path run `gua-playtest runtime-network store-key --profile <path>` with a distinct shared key on stdin. Use certificate-validated wss. Only use ws with trustedIsolatedLan set to true on both profiles on a trusted isolated LAN. Set Environment to Player with the observation URL and matching buildId. Omit controlPort. This example assumes an approved right button, a [script](planner-exploration.md) and an existing runs directory.
+
+```json
+{"device":"75eeaee9-9054-45e1-ad91-5283ea29984b","endpoint":"wss://qa.example.test:8765","trustedIsolatedLan":false,"build":"qa42"}
+```
+
+```powershell
+$root = 'C:\qa'
+$run = @('--allow-root', $root, '--output-root', "$root\runs",
+  '--scenario', "$root\scenario.json", '--environment', "$root\environment.json",
+  '--network-profile', "$root\player.json", '--network-control-profile', "$root\control.json", '--json')
+gua-playtest explore @run --planner-script "$root\right.json" --allow-button right --time-mode step-based --step-ticks 10 --time-scope gameLogic
+gua-playtest input-run @run --press-action right --time-mode slow-motion --time-scale 0.5 --time-scope gameLogic
+```
+
+Use observe-run, input-run or scripted explore with game inputs. Controlled UI clicks, Replay, Live and Codex are outside this LAN path. Check both stored keys for RuntimeKeyUnavailable, ports and credentials for authentication_failed or authentication, host support for network_playtest_unsupported and instance/session identity for network_identity_mismatch, source or epoch. A silent handshake failure may surface as a connection failure or timeout.
+
+On separate PCs vary planning delays for one hold at 20,000 µs/tick and verify 10 ticks and 200,000 µs. Confirm continued progress during planning at scale 0.5. Drop a step reply and check for no resend. Pair with another process of the same build and verify rejection before acquisition. Check details.timeControl.inputRelease and restoration separately. Inspect unconfirmed game state before a new Run. Real two-PC game verification is pending.

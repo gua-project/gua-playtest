@@ -54,6 +54,29 @@ public sealed class BridgeObservations : IDisposable
     private readonly object gate = new();
 
     private readonly RuntimeNetworkProfile? networkProfile;
+    private readonly GuaNetworkBridgeEndpoint? network;
+    private readonly CancellationTokenSource? mapLifetime;
+    internal bool PairedNetwork => networkProfile?.Pair is not null;
+
+    internal string NetworkActions(CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, mapLifetime!.Token);
+        deadline.CancelAfter(requestTimeout);
+        deadline.Token.ThrowIfCancellationRequested();
+        return networkProfile!.Pair!.ReadMapAsync(network!, deadline.Token).GetAwaiter().GetResult();
+    }
+
+    public (string SourceId, ulong SessionEpoch, string Json) PlayerActions()
+    {
+        if (profile != GuaObservationProfile.Player) throw new InvalidOperationException("PlayerProfileRequired");
+        if (PairedNetwork)
+        {
+            var identity = Identify();
+            return (identity.SourceId, identity.SessionEpoch, NetworkActions(default));
+        }
+        using var metadata = CreateGuardedUiClick();
+        return (metadata.SourceId, metadata.SessionEpoch, metadata.GetGameInputActionsJson());
+    }
 
     public BridgeObservations(string endpoint, GuaObservationProfile profile, TimeSpan requestTimeout,
         int maxNodes, int maxBytes)
@@ -71,6 +94,8 @@ public sealed class BridgeObservations : IDisposable
             network is not null && (network.Address != networkProfile!.Endpoint || network.Address != new Uri(endpoint)))
             throw new ArgumentException("RuntimeNetworkEndpointMismatch");
         this.networkProfile = networkProfile;
+        this.network = network;
+        if (network is not null) mapLifetime = new();
         context = network is null ? new GuaWebSocketContext(endpoint, requestTimeout) : new GuaWebSocketContext(network, requestTimeout);
     }
 
@@ -230,6 +255,7 @@ public sealed class BridgeObservations : IDisposable
     {
         lock (gate)
         {
+            if (PairedNetwork || time?.NetworkPair is not null) throw new InvalidOperationException("NetworkUiControlUnsupported");
             var identity = Identify();
             if (time is not { Controlled: true }) return new(context, profile, identity, networkProfile, progress);
             if (networkProfile is not null) throw new InvalidOperationException("LocalTimeHostRequired");
@@ -245,6 +271,8 @@ public sealed class BridgeObservations : IDisposable
     {
         lock (gate)
         {
+            if (!ReferenceEquals(networkProfile?.Pair, time?.NetworkPair))
+                throw new InvalidOperationException("NetworkControlRequired");
             var identity = Identify();
             var version = context.GetVersion();
             if (actions.Count > 0) version.EnsureCompatible("2", 1, ["semantic_game_input_v1"]);
@@ -257,7 +285,11 @@ public sealed class BridgeObservations : IDisposable
     /// In-flight receipts become unavailable; this never resets or closes another host/owner.</summary>
     public void Interrupt()
     {
-        if (Interlocked.Exchange(ref interrupted, 1) == 0) context.Dispose();
+        if (Interlocked.Exchange(ref interrupted, 1) == 0)
+        {
+            mapLifetime?.Cancel();
+            context.Dispose();
+        }
     }
 
     /// <summary>Identity on this same profile-bound connection, without acquiring another client or resetting the host.
@@ -278,6 +310,7 @@ public sealed class BridgeObservations : IDisposable
             var status = ObservationCallDiagnostics.Call("context-status", context.GetContextStatus);
             var epoch = snapshot.GetProperty("sessionEpoch").GetUInt64();
             if (epoch != status.SessionEpoch) throw new InvalidOperationException("ObservationEpochChanged");
+            networkProfile?.Pair?.BindPlayer(version, ProfileName, snapshot.GetProperty("sourceId").GetString(), epoch);
             return new(snapshot.GetProperty("sourceId").GetString()!, epoch, ProfileName, !status.IsClean)
             {
                 HasGameTime = version.Capabilities.Contains("game_time_v1"),
@@ -680,6 +713,7 @@ public sealed class BridgeObservations : IDisposable
         new(DateTimeOffset.UtcNow, availability, Array.AsReadOnly(new[] { new BridgeRead(availability, reason) }));
     public void Dispose()
     {
+        mapLifetime?.Cancel();
         lock (gate)
         {
             if (disposed) return; disposed = true;

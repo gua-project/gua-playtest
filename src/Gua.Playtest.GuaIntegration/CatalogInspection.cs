@@ -50,7 +50,7 @@ public static class CatalogInspection
         return result;
     }
 
-    private static async Task<string> QueryAsync(ClientWebSocket socket, int id, string type, CancellationToken token)
+    internal static async Task<string> QueryAsync(ClientWebSocket socket, int id, string type, CancellationToken token)
     {
         await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { id, type }).AsMemory(),
             WebSocketMessageType.Text, true, token);
@@ -71,7 +71,7 @@ public static class CatalogInspection
             using var reply = JsonDocument.Parse(buffer.AsMemory(0, count), new() { AllowDuplicateProperties = false, MaxDepth = 32 });
             var root = reply.RootElement;
             if (!root.TryGetProperty("id", out var correlation) && root.GetProperty("type").ValueEquals("snapshot")) continue;
-            if (correlation.GetInt32() != id || !root.GetProperty("ok").GetBoolean()) throw new InvalidDataException();
+            if (correlation.GetInt32() != id || root.TryGetProperty("error", out _) || !root.GetProperty("ok").GetBoolean()) throw new InvalidDataException();
             return root.GetProperty("result").GetRawText();
         }
         throw new InvalidDataException();

@@ -33,7 +33,7 @@ public sealed class GuardedGameInput : IDisposable
 {
     public const string PhysicalKeyAction = "press_physical_key";
     private readonly BridgeObservations observations;
-    private readonly GuaRemoteGuardedSession owner;
+    private readonly GuaRemoteGuardedSession? owner;
     private readonly GuaDispatchGuard initial;
     private readonly string runId;
     private readonly int maximumAttempts, maxNodes, maxBytes;
@@ -64,7 +64,11 @@ public sealed class GuardedGameInput : IDisposable
         this.maxBytes = maxBytes;
         this.observations = observations;
         initial = new(identity.SessionEpoch, profile, 0, identity.SourceId);
-        owner = context.CreateGuardedDispatchSession(identity.SourceId);
+        if (observations.PairedNetwork)
+        {
+            if (this.time is null) throw new InvalidOperationException("NetworkControlRequired");
+        }
+        else owner = context.CreateGuardedDispatchSession(identity.SourceId);
     }
 
     public string SourceId => initial.SourceId;
@@ -119,7 +123,7 @@ public sealed class GuardedGameInput : IDisposable
                 JsonElement? verifiedMap = null;
                 if (!raw || projectedMap.HasValue)
                 {
-                    if (Resolve(verb, target, projectedMap, out verifiedMap) is not { } guard) return receipt;
+                    if (Resolve(verb, target, projectedMap, token, out verifiedMap) is not { } guard) return receipt;
                     history[executionId] = receipt = receipt with { Guard = guard };
                 }
                 var request = verb switch
@@ -150,7 +154,7 @@ public sealed class GuardedGameInput : IDisposable
                     if (reply.State == GuaRemoteDispatchState.Enqueued) pendingPress = token;
                     return history[executionId] = reply;
                 }
-                var attempt = owner.SendGameInput(receipt.Guard, request, () => Begin(receipt));
+                var attempt = owner!.SendGameInput(receipt.Guard, request, () => Begin(receipt));
                 if (attempt.State == GuaRemoteDispatchState.Enqueued) pending = attempt;
                 return Retain(receipt, attempt);
             }
@@ -170,10 +174,10 @@ public sealed class GuardedGameInput : IDisposable
 
     // Resolve on this owner's current profile-projected Action Map. The host checks
     // the same epoch/profile/revision atomically. A missing future action is legal at startup.
-    private GuaDispatchGuard? Resolve(GameInputVerb verb, string target, JsonElement? projectedMap, out JsonElement? verifiedMap)
+    private GuaDispatchGuard? Resolve(GameInputVerb verb, string target, JsonElement? projectedMap, CancellationToken token, out JsonElement? verifiedMap)
     {
         verifiedMap = null;
-        var json = owner.GetGameInputActionsJson();
+        var json = owner?.GetGameInputActionsJson() ?? observations.NetworkActions(token);
         if (Encoding.UTF8.GetByteCount(json) > maxBytes ||
             !(GuaDistribution.ValidateJson("game-input-actions-v2.schema.json", json) ||
               GuaDistribution.ValidateJson("game-input-actions.schema.json", json))) return null;
@@ -233,7 +237,7 @@ public sealed class GuardedGameInput : IDisposable
                 catch { stopped = true; throw; }
             }
             if (pending is null) return receipt;
-            var attempt = owner.Poll(pending);
+            var attempt = owner!.Poll(pending);
             if (attempt.State == GuaRemoteDispatchState.Enqueued) return receipt;
             pending = null;
             active = null;
@@ -293,7 +297,7 @@ public sealed class GuardedGameInput : IDisposable
             if (disposed) return;
             disposed = true;
             foreach (var id in history.Keys.ToArray()) EndWait(id, true);
-            owner.Dispose();
+            owner?.Dispose();
         }
     }
 }

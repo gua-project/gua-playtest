@@ -8,10 +8,11 @@ using System.Text.Json.Nodes;
 
 namespace Gua.Playtest.GuaIntegration;
 
-// A bounded, non-reconnecting loopback owner for controlled Runs.
+// A bounded, non-reconnecting local or authenticated LAN owner for controlled Runs.
 internal interface IGameTimeChannel : IDisposable
 {
     bool Authenticated => false;
+    NetworkPlaytest? Network => null;
     ValueTask<JsonElement> ExchangeAsync(JsonObject request, CancellationToken token, Action? beforeSend = null);
     IGameTimeChannel? NewObserver() => null;
 }
@@ -35,8 +36,9 @@ internal sealed class GameInputRejectedException(string code) : Exception("GameI
 }
 
 internal sealed class GameTimeChannel(Func<(Uri Endpoint, string? Key)> resolve, TimeSpan timeout, int maxBytes,
-    Action verify, Action<int>? verifyPeer) : IGameTimeChannel
+    Action verify, Action<int>? verifyPeer, NetworkPlaytest? network = null) : IGameTimeChannel
 {
+    public NetworkPlaytest? Network => network;
     internal GameTimeChannel(Uri endpoint, TimeSpan timeout, int maxBytes, Action verify)
         : this(() => (endpoint, null), timeout, maxBytes, verify, null) { }
 
@@ -114,7 +116,15 @@ internal sealed class GameTimeChannel(Func<(Uri Endpoint, string? Key)> resolve,
         {
             ct.ThrowIfCancellationRequested();
             verify();
-            if (sequence == 0)
+            if (sequence == 0 && network is not null)
+            {
+                try { await network.Control.ConnectAsync(socket, ct).ConfigureAwait(false); }
+                catch (Exception e) when (e is InvalidDataException or WebSocketException)
+                { throw new InvalidDataException("TimeAuthenticationFailed"); }
+                Authenticated = true;
+                verify();
+            }
+            else if (sequence == 0)
             {
                 var (endpoint, key) = resolve();
                 RequireLocal(endpoint);
@@ -202,6 +212,6 @@ internal sealed class GameTimeChannel(Func<(Uri Endpoint, string? Key)> resolve,
         return result.Clone();
     }
 
-    public IGameTimeChannel NewObserver() => new GameTimeChannel(resolve, timeout, maxBytes, verify, verifyPeer);
+    public IGameTimeChannel NewObserver() => new GameTimeChannel(resolve, timeout, maxBytes, verify, verifyPeer, network);
     public void Dispose() { socket.Dispose(); transport?.Dispose(); }
 }

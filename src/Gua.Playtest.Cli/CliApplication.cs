@@ -132,6 +132,7 @@ public static class CliApplication
             help += "\ngua-playtest plan accept --managed-root <private-root> --plan <managed-plan.json> --trial <id> --approve --approve-expectations";
             help += "\nFor sensitive set_value, repeat --secret-env <secret-key>=<variable-name> on plan commands and direct Windows Replay launch.";
             help += "\ngua-playtest replay-run --managed-root <private-root> --plan <managed-plan.json> --environment <file> (conditionSynchronized UI, explicit runtime, --allow-candidate before adoption, also replay with runtime options, see docs/replay-runtime.md)";
+            help += "\nControlled LAN observe-run, input-run and explore --planner-script require --network-profile <player.json> --network-control-profile <control.json> on a network_playtest_v1 host. See docs/game-time.en.md.";
             help += "\nDirect explore and replay restrictions: [--max-actions <positive>] [--max-duration-ms <positive>] [--deny-action <id>]...";
             help += "\nobserve-run, click-run, input-run and replay-run accept --network-profile <local-json> for authenticated Windows/macOS LAN attach in place of executable/working-directory options.";
             await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { status = "CommandSucceeded", code = "HelpShown", help }) : help);

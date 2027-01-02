@@ -70,7 +70,8 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         Action<GuardedUiReceipt> record, Func<GuardedUiClick, GuardedClickRecording> createRecording,
         Action<string, UiSnapshotReads> recordPublic, LivePlanner? live = null,
         ScriptedExploreOptions? program = null, Action<GuardedInputReceipt>? recordInput = null,
-        Action<Gua.Testing.Recording.GuaTimedSegmentResult>? recordSegment = null, CodexAppServer? codex = null)
+        Action<Gua.Testing.Recording.GuaTimedSegmentResult>? recordSegment = null, CodexAppServer? codex = null,
+        Gua.Testing.GuaNetworkBridgeEndpoint? network = null, RuntimeNetworkProfile? networkProfile = null)
     {
         if (program is not null && live is not null || codex is not null && (live is not null || program is not null))
             throw new InvalidOperationException("ExploreProviderConflict");
@@ -80,7 +81,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         this.verify = verify; this.record = record; this.createRecording = createRecording;
         this.connectionFailure = connectionFailure;
         this.recordPublic = recordPublic;
-        createPublicSource = () => new(endpoint.AbsoluteUri, GuaObservationProfile.Player, timeout, maxNodes, maxBytes);
+        createPublicSource = () => new(endpoint.AbsoluteUri, GuaObservationProfile.Player, timeout, maxNodes, maxBytes, network, networkProfile);
         reads = program?.Reads ?? targets.SelectMany(PublicReads).ToArray();
         clicks = targets.ToDictionary(target => target, ClickDecision, StringComparer.Ordinal);
         if (live is not null) Live = new(live, targets, createPublicSource, verify, timeout, clock);
@@ -161,8 +162,8 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         var snapshot = publicSource.ReadPlayerSnapshot(reads);
         if (snapshot.Identity.FrameSequence < minimumFrame) throw new InvalidOperationException("TimeObservationStale");
         var capturedAt = clock.Elapsed;
-        using var metadata = publicSource.CreateGuardedUiClick();
-        var definitionsJson = metadata.GetGameInputActionsJson();
+        var metadata = publicSource.PlayerActions();
+        var definitionsJson = metadata.Json;
         if (Encoding.UTF8.GetByteCount(definitionsJson) > maxBytes ||
             !(GuaDistribution.ValidateJson("game-input-actions-v2.schema.json", definitionsJson) ||
                 GuaDistribution.ValidateJson("game-input-actions.schema.json", definitionsJson)))

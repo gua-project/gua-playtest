@@ -69,7 +69,7 @@ $qa = '..\gua\build\windows-qa\stage\addons\gua\bin\gua_godot.windows.release.x8
 `validate` は [Environment Schema](schemas/environment.schema.json) を検査します。接続しない `explore` / `replay` の実効設定はホスト未検証です。
 実際の事前確認は承認済み Setup の後、Planner の初回判断と Running の前に行います。
 
-- 制御には [Gua game_time_v1](https://github.com/gua-project/gua/blob/f2800d9/protocol/specs/game-time-v1.md) を登録した開発・QA 用 Debug ブリッジが必要です。Windows が起動したプロセスとループバックの待受を照合します。LAN 接続、iOS、別プロセスの制御は対象外です。
+- 制御には [Gua game_time_v1](https://github.com/gua-project/gua/blob/f2800d9/protocol/specs/game-time-v1.md) を登録した開発・QA 用 Debug ブリッジが必要です。Windows が起動したプロセスとループバックの待受を照合します。このローカル起動では iOS と別プロセスの制御は対象外です。LAN 接続は末尾の専用手順を参照してください。
 - Player では制御ポートを省略すると対応ホストに自動で割り当てます。固定する場合と、従来の別待受を持つゲームでは `timeControl.controlPort` または `--time-control-port 8766` を指定できます。どちらも両接続で同じ PID、`sourceId` と `sessionEpoch` が必要です。従来の明示指定だけでは Player の `--hold-action` は使えません。Player 単独の待受には制御権がありません。
 - Step-based は正の整数 1～10,000 とホスト上限を照合します。Slow-motion は 0 より大きく 1 未満でホストの倍率範囲内に限ります。必要な一時停止・再開・進行・倍率設定の能力、排他所有、固定周期、実時間の残り lease を確認します。制御 lease には Run 全体と cleanup の余裕が必要です。例として上限30秒なら Run 10秒、cleanup 5秒で準備の余裕を残せます。期限の自動延長や Real-time への降格はしません。
 
@@ -121,3 +121,28 @@ Slow-motion では判断中にも登録範囲が進みます。どのモード�
 - 欠測は `null` と `realMissingReason` / `missingReason`、拒否や不整合は `diagnostic` を確認します。入力解除 `inputRelease` と設定復元 `restoration` は別々に記録します。未確認を成功や経過0とは扱いません。
 
 同じ課題で応答時間の中央値と遅い側の値、1 Run あたりの費用、読み取れる観測の種類と正確さを比べます。軽量モデルなら短い判断を繰り返したときの総費用と見落とし、推論重視なら Step-based での計画精度と実時間の上限、リアルタイム型なら映像の共有範囲、フレームの鮮度と操作までの遅延を確認します。モデルは自動選択されません。
+
+## 認証付き LAN での時間制御（対応ホストが必要）
+
+既定はローカル起動です。別 PC の開発・QA ゲームに接続する場合、**公開 Gua 1.5.5 の通常の LAN ブリッジだけでは開始できません**。以下は Runner が要求する Gua 側の拡張案です。Cloud、通常 MCP、iOS 配置は使いません。
+
+- ホストは同じシミュレーションに Player 観測用と制御用の認証付きリスナーを用意します。認証後の両方の `get_version.capabilities` に `network_playtest_v1.<端末UUID>.<ゲームビルドID>.<起動UUID>` を一つだけ載せます。UUID はハイフンなしの小文字32桁。起動 UUID はゲームインスタンスごとに生成し、再起動時は必ず変更します。接続中の別インスタンスへの転送は禁止です。両者の `sourceId` と `sessionEpoch` は一致させます。
+- Player 側には `playtest-build.qa42` の UI ノードを一つ置き、時間制御を公開しません。制御側は Debug スナップショット、`game_time_v1`、guarded dispatch に対応し、入力時は両側に必要な入力機能と `game_input_lease_v1` が必要です。制御側も入力一覧と操作権限は Player に限定し、切断・リース失効時は入力解除と時間復元を行い、同じ制御 ID の復旧結果を公開してください。
+- 下の player.json を複製して control.json のポートだけ 8766 に変更します。各ファイルの絶対パスで `gua-playtest runtime-network store-key --profile <path>` を実行し、異なる共有キーを標準入力から登録します。通常は証明書を検証する wss を使い、両方とも信頼する隔離 LAN の場合だけ ws と `trustedIsolatedLan: true` を許可します。Environment は Player、観測 URL と buildId は player.json に合わせます。controlPort は指定しません。下記は許可済みの right、[台本](planner-exploration.md)、既存の runs ディレクトリを使う例です。
+
+```json
+{"device":"75eeaee9-9054-45e1-ad91-5283ea29984b","endpoint":"wss://qa.example.test:8765","trustedIsolatedLan":false,"build":"qa42"}
+```
+
+```powershell
+$root = 'C:\qa'
+$run = @('--allow-root', $root, '--output-root', "$root\runs",
+  '--scenario', "$root\scenario.json", '--environment', "$root\environment.json",
+  '--network-profile', "$root\player.json", '--network-control-profile', "$root\control.json", '--json')
+gua-playtest explore @run --planner-script "$root\right.json" --allow-button right --time-mode step-based --step-ticks 10 --time-scope gameLogic
+gua-playtest input-run @run --press-action right --time-mode slow-motion --time-scale 0.5 --time-scope gameLogic
+```
+
+対象は observe-run、input-run、台本付き explore のゲーム入力です。制御中の UI クリック、Replay、Live、Codex は対象外です。`RuntimeKeyUnavailable` は両方の鍵登録、`authentication_failed` と `authentication` は各ポートと鍵、`network_playtest_unsupported` はホスト実装、`network_identity_mismatch`、`source`、`epoch` は起動個体とセッションを確認してください。認証中の無応答は接続失敗やタイムアウトにもなります。
+
+実機確認では判断待ちを変え、20,000 µs/tick で右を1区間保持し、10 tick、200,000 µs を照合します。0.5 倍速では判断中にも進むことを確認します。step 応答前の切断で再送がないこと、同じ端末・ビルドの別起動先では取得前に拒否されることを確認します。`details.timeControl.inputRelease` と `restoration` が未確認ならゲーム側で状態を確認してから新規 Run を開始します。別 PC 実ゲームの検証は未完了です。
