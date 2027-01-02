@@ -212,7 +212,12 @@ internal sealed class PlaytestMenu(TextReader input, TextWriter output, TextWrit
                 return await Execute(["validate", "--allow-root", root, path]);
             }
         }
-        return await Execute(CliEntry.Validate(await prompt.PathInput("検証する文書または playtest.json")));
+        while (true)
+        {
+            var file = await prompt.Ask("検証する文書（例 ./playtest.json）");
+            if (CliEntry.ShortValidation(file.Trim('"')) is { } args) return await Execute(args);
+            prompt.Show("親フォルダーを含めて入力してください。現在のフォルダーなら ./ を付けます。");
+        }
     }
 
     private async Task<int> ReportAsync()

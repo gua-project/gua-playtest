@@ -201,6 +201,40 @@ public sealed class InteractiveCliTests : IDisposable
     }
 
     [Fact]
+    public async Task ValidationPromptsForTheParentBeforeNormalizingTheFile()
+    {
+        await Project();
+        var project = At("shop/playtest.json");
+        var relative = "./" + Path.GetRelativePath(Directory.GetCurrentDirectory(), project);
+        var result = await Execute(["validate"], $"playtest.json\n\"scenario.json\"\n\"{relative}\"\n");
+        Assert.Contains("親フォルダー", result.Errors);
+        Assert.Equal(0, result.Exit);
+        Assert.Contains("ProjectValid", result.Output);
+        Assert.Equal(0, (await Execute(["validate", relative, "--json"])).Exit);
+        Assert.Equal(0, (await Execute(["validate"], $"\"{project}\"\n")).Exit);
+        var cancelled = await Execute(["validate"], "scenario.json\n:q\n");
+        Assert.Empty(cancelled.Output);
+        Assert.Contains("中止しました", cancelled.Errors);
+    }
+
+    [Fact]
+    public async Task WindowsDriveRelativePathsCannotDeclareAValidationRoot()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await Project();
+        var drive = Path.GetPathRoot(root)![..2];
+        foreach (var path in new[] { drive + "scenario.json", drive + @"shop\playtest.json", @"\scenario.json" })
+        {
+            var batch = await Execute(["validate", path, "--json"]);
+            Assert.Equal(2, batch.Exit);
+            Assert.Contains("explicit-validation-arguments-required", batch.Output);
+            var interactive = await Execute(["validate"], path + "\n" + At("shop/scenario.json") + "\n");
+            Assert.Contains("親フォルダー", interactive.Errors);
+            Assert.Equal(0, interactive.Exit);
+        }
+    }
+
+    [Fact]
     public async Task ShortValidationUsesOnlyTheExplicitDirectoryAndDoesNotReadAdjacentProjects()
     {
         await Project();

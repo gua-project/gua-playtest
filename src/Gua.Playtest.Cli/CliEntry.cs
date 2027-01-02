@@ -9,8 +9,12 @@ internal static class CliEntry
     internal static string Local(string path) => !string.IsNullOrWhiteSpace(path)
         ? ArtifactPathAuthority.LocalPath(path, "InvalidPath") : throw new InvalidDataException("InvalidPath");
 
-    internal static string[] Validate(string file)
+    internal static string[]? ShortValidation(string file)
     {
+        // Normalization would silently supply the caller's current directory
+        // for a bare filename or a drive-relative Windows path (C:file).
+        if (string.IsNullOrEmpty(Path.GetDirectoryName(file)) ||
+            Path.IsPathRooted(file) && !Path.IsPathFullyQualified(file)) return null;
         var full = Local(file);
         var root = Path.GetDirectoryName(full) ?? throw new InvalidDataException("InvalidPath");
         return Path.GetFileName(full) == "playtest.json"
@@ -81,8 +85,8 @@ internal static class CliEntry
                 args = profile.Invoke(args.Skip(2).ToArray()).Resolve();
             }
             else if (args is ["run", ..]) args = RunInvocation.Parse(args[1..]).Resolve();
-            else if (args is ["validate", var file] && Positional(file) && !string.IsNullOrEmpty(Path.GetDirectoryName(file)))
-                args = Validate(file);
+            else if (args is ["validate", var file] && Positional(file))
+                args = ShortValidation(file) ?? args;
             else if (args is ["report", var directory] && Positional(directory)) args = Report(directory);
             else if (args is ["doctor"]) args = ["doctor", "--native"];
             else if (args.Length > 0 && (RunInvocation.IsInternalVerb(args[0]) ||
