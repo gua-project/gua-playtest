@@ -97,14 +97,14 @@ if ($LegacySample) {
     $source = @('--from-run', $run)
 } else {
     $inputRoot = $root
-    $click = Invoke-SampleRun 'click' @('click-run', '--scenario', $scenarioPath, '--target-id', 'start')
+    $click = Invoke-SampleRun 'click' @('run','--mode','click', '--scenario', $scenarioPath, '--target-id', 'start')
     $recordings = @(Get-ChildItem -LiteralPath $click.artifactDirectory -Recurse -Filter recording.json -File)
     if ($recordings.Count -ne 1) { throw 'Expected one official recording' }
     $source = @('--recording', $recordings[0].FullName)
 }
 $candidate = Invoke-SampleCommand 'candidate' (@('plan', 'create', '--managed-root', $managed, '--allow-root', $inputRoot,
     '--scenario', $scenarioPath, '--timing', 'conditionSynchronized') + $source)
-$trial = Invoke-SampleRun 'trial' @('replay-run', '--managed-root', $managed, '--plan', $candidate.details.plan, '--allow-candidate')
+$trial = Invoke-SampleRun 'trial' @('replay', '--managed-root', $managed, '--plan', $candidate.details.plan, '--allow-candidate')
 if ($trial.trialState -ne 'Saved' -or !$trial.progress.planCompleted -or $trial.acceptedAtStart -or $trial.runId -eq $click.runId) {
     throw 'Expected a new, complete candidate trial'
 }

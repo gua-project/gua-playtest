@@ -4,13 +4,13 @@
 
 For a Windows Player launch with a registered simulation, see [Player observation and local time control](game-time.en.md#godot-player). Real-time uses the ordinary observation listener alone.
 
-`observe-run` launches an explicitly selected Gua-enabled Windows executable and
+`run --mode observe` launches an explicitly selected Gua-enabled Windows executable and
 evaluates a Scenario through the existing HostPreparation, RunExecutor and
 condition evaluator. It uses no model service and dispatches no game input.
 This is a deterministic observation lane, not AI exploration, navigation or Replay.
 
 ```text
-observe-run --allow-root <input-and-output-root> --allow-root <game-root>
+run --mode observe --allow-root <input-and-output-root> --allow-root <game-root>
   --scenario <scenario.json> --environment <environment.json>
   --executable <absolute-game.exe> --executable-sha256 <64-hex-digest>
   --working-directory <game-directory> --output-root <existing-private-directory>
@@ -42,7 +42,7 @@ BuildId is never used as the game build identity. An external provenance record
 must additionally bind that executable and its DLL/package hashes to the selected
 source commit/archive. The command does not infer archive provenance from a hash.
 
-`observe-run` requires a success condition and allows a failure condition.
+`run --mode observe` requires a success condition and allows a failure condition.
 An optional immediate `Scenario.setup` is checked in the initial Goal sample.
 Only the current state is available here. Omit `fixture` or use `{"fixtureId":"current"}`.
 Named loads, inline credentials, navigation, input permissions and raw input

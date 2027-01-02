@@ -297,7 +297,7 @@ public sealed class CloudOutboxTests : IDisposable
         var pipeline = Path.Combine(root, "pipeline.json");
         File.WriteAllText(pipeline, JsonSerializer.Serialize(new { mode = "test-only", cloudPolicy = PolicyPath, run = new[] { "observe-run" } }));
         using var expected = new StringWriter();
-        var expectedExit = await CliApplication.ExecuteAsync(["observe-run", "--json"], expected, TextWriter.Null, default);
+        var expectedExit = await CliApplication.ExecuteAsync(["run", "--mode", "observe", "--json"], expected, TextWriter.Null, default);
         using var output = new StringWriter();
         var attempt = new HeadlessRunner.Attempt("unused", Policy.RunnerId, new(new("job", "attempt", "profile"), id));
         Assert.Equal(expectedExit, await PipelineCommand.ExecuteAsync(["pipeline", "--config", pipeline, "--upload"], output,

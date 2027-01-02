@@ -16,8 +16,11 @@ function Assert-Cli([string]$Command, [string[]]$Arguments, [int]$Expected, [str
     $actual = $LASTEXITCODE
     if ($actual -ne $Expected) { throw "CLI exit $actual, expected $Expected : $lines" }
     $result = ($lines -join "`n") | ConvertFrom-Json
-    if ($Code -eq 'HelpShown' -and ($result.help -match 'cloud-auth store' -or $result.help -notmatch 'cloud-auth forget')) {
+    if ($Code -eq 'HelpShown' -and ($result.help -match 'cloud-auth store' -or ($Arguments -contains '--help-all' -and $result.help -notmatch 'cloud-auth forget'))) {
         throw 'Only cloud-auth forget belongs to the Playtest CLI'
+    }
+    if ($Code -eq 'HelpShown' -and ($result.help -notmatch 'gua-playtest run' -or $result.help -match '\b(observe|input|click|explore|replay)-run\b')) {
+        throw 'Expected the unified run command in help'
     }
     if ($result.code -ne $Code) { throw "Unexpected CLI result: $lines" }
     $script:records += [pscustomobject]@{ command = [IO.Path]::GetFileName($Command); arguments = $Arguments; exit = $actual; code = $result.code }
@@ -113,15 +116,23 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
             } }
         )
     } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $proposals -Encoding utf8NoBOM
-    $turns = Assert-Cli $Command (@('explore','--scenario',$scenarioPath,'--target-id','start','--planner-script',$proposals,
+    $turns = Assert-Cli $Command (@('run','--scenario',$scenarioPath,'--target-id','start','--planner-script',$proposals,
         '--max-actions','1','--max-duration-ms','20000','--deny-action','other') +
         $runtime + @('--argument', "$directory/turns")) 0 'GoalSatisfied' -PassThru
     if ($turns.plannerRequests -ne 4 -or $turns.actions -ne 1 -or $turns.exploration.recoveryDecisions -ne 1 -or
         ($turns.exploration.feedback.code -join ',') -ne 'OutputInvalid,Approved,Confirmed,Approved,Confirmed,Approved,Confirmed') {
         throw 'Expected one refused proposal, a complete wait, a stall report and one recovery click'
     }
-    $explore = Assert-Cli $Command (@('scripted-explore-run','--scenario',$scenarioPath,'--target-id','start') +
-        $runtime + @('--argument', "$directory/explore")) 0 'GoalSatisfied' -PassThru
+    $local = @('--config-dir', (Join-Path $directory 'settings'))
+    $childStart = [array]::IndexOf($runtime, '--argument')
+    Assert-Cli $Command ($local + @('config','add','shop','--mode','scripted','--scenario',$scenarioPath,'--target-id','start') +
+        $runtime[0..($childStart - 1)]) 0 'GameSettingsUpdated'
+    $configured = Assert-Cli $Command ($local + @('config','list')) 0 'GamesListed' -PassThru
+    if ($configured.selected -cne 'shop' -or $configured.games[0].mode -cne 'scripted') { throw 'Failed to persist local game' }
+    $explore = Assert-Cli $Command ($local + @('run','shop','--non-interactive') +
+        $runtime[$childStart..($runtime.Count - 1)] + @('--argument', "$directory/explore")) 0 'GoalSatisfied' -PassThru
+    $shortReport = Assert-Cli $Command @('report', $explore.artifactDirectory) 0 'SavedRunRead' -PassThru
+    if (!$shortReport.goalVerified -or $shortReport.run.runId -cne $explore.runId) { throw 'Unexpected short report' }
     $reportPath = Join-Path $directory 'checkpoints.html'
     $review = Assert-Cli $Command @('report','--allow-root',$directory,'--run',$explore.artifactDirectory,
         '--output',$reportPath) 0 'SavedRunRead' -PassThru
@@ -144,7 +155,11 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     if ($candidate.accepted -or $candidate.readyForApproval -or $null -ne $candidate.trial -or $candidate.stepCount -ne 1 -or
         $candidate.planSha256 -ne (Get-FileHash -LiteralPath $created.plan).Hash) { throw 'Invalid candidate review' }
     $replay = @('replay') + $inputs + $runtime
-    Assert-Cli $Command ($replay + @('--argument', "$directory/denied")) 2 'ReplayCandidateNotAccepted'
+    Assert-Cli $Command ($local + @('config', 'add', 'candidate', '--mode', 'replay') + $inputs +
+        $runtime[0..($childStart - 1)]) 0 'GameSettingsUpdated'
+    $storedReplay = $local + @('replay','candidate') + $runtime[$childStart..($runtime.Count - 1)]
+    Assert-Cli $Command ($local + @('replay', '--non-interactive')) 2 'ReplayCandidateNotAccepted'
+    Assert-Cli $Command ($storedReplay + @('--argument', "$directory/denied")) 2 'ReplayCandidateNotAccepted'
     if (Test-Path -LiteralPath "$directory/denied") { throw 'Candidate refusal launched a game' }
     Assert-Cli $Command ($replay + @('--argument', "$directory/forbidden", '--allow-candidate', '--deny-action', 'click')) 2 'ReplayLaneUnsupported'
     if (Test-Path -LiteralPath "$directory/forbidden") { throw 'Denied click launched a game' }
@@ -197,7 +212,7 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
             throw 'CLI raised a limit or failed to record its source'
         }
     }
-    $single = @('scripted-explore-run', '--scenario', $scenarioPath, '--target-id', 'start') + $runtime
+    $single = @('run','--mode','scripted', '--scenario', $scenarioPath, '--target-id', 'start') + $runtime
     $failed = Assert-Cli $Command (($single -replace '^scripted-ui-click-host$', 'scripted-ui-click-host-fail') +
         @('--argument', "$directory/failed")) 1 'ActionFailed' -PassThru
     $partial = Assert-Cli $Command (($single -replace '^scripted-ui-click-host$', 'scripted-ui-click-host-private-event') +
@@ -210,7 +225,7 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     $objective = Join-Path $directory 'objective.json'
     $scenario.goal.PSObject.Properties.Remove('success')
     $scenario | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $objective -Encoding utf8NoBOM
-    Assert-Cli $Command (@('scripted-explore-run','--scenario',$objective,'--target-id','start') +
+    Assert-Cli $Command (@('run','--mode','scripted','--scenario',$objective,'--target-id','start') +
         $runtime + @('--argument', "$directory/unverified")) 5 'ExplorationFinished'
     $observation = Join-Path $directory 'observation.json'
     $environment.permissions.actionIds = @()
@@ -218,7 +233,7 @@ function Assert-PackagedReplay([string]$Command, [string]$Label) {
     $environment | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $observation -Encoding utf8NoBOM
     $observe = $runtime.Clone()
     $observe[[Array]::IndexOf($observe, $environmentPath)] = $observation
-    Assert-Cli $Command (@('observe-run','--scenario',$scenarioPath) + $observe + @('--argument', "$directory/timeout")) 3 'MaxDuration'
+    Assert-Cli $Command (@('run','--mode','observe','--scenario',$scenarioPath) + $observe + @('--argument', "$directory/timeout")) 3 'MaxDuration'
 }
 function Assert-PackagedDashboard([string]$Command, [string]$Label) {
     $dashboardRoot = Join-Path $stage ('dashboard-' + $Label)
@@ -418,7 +433,7 @@ function Assert-CodexPreparation([string]$Command, [string]$Label) {
     try {
         $env:CODEX_API_KEY = 'sk-synthetic-codex-preflight-only'
         foreach ($binary in $game, $pipe) {
-            $result = Assert-Cli $Command @('explore-run','--provider','codex','--codex-executable',$binary,
+            $result = Assert-Cli $Command @('run','--provider','codex','--codex-executable',$binary,
                 '--allow-external-api','yes','--accept-charges','yes','--codex-model','unused','--target-id','start',
                 '--allow-root',$dir,'--allow-root','/usr/bin','--working-directory',$dir,'--output-root',$dir,
                 '--executable',$game,'--executable-sha256',$hash,'--environment',"$dir/environment.json",
@@ -445,15 +460,20 @@ function Assert-OfflineCommands([string]$Command, [string]$Label) {
     Assert-QaBuild $Command $Label
     Assert-Cli $Command @('source-prepare') 2 'InvalidSourceArguments'
     Assert-Cli $Command @('--help') 0 'HelpShown'
+    Assert-Cli $Command @('--help-all') 0 'HelpShown'
+    Assert-Cli $Command @('run','--help') 0 'HelpShown'
+    Assert-Cli $Command @('observe-run') 2 'unsupported-command'
+    Assert-Cli $Command @('run','--non-interactive','--mode','invalid') 2 'InvalidRunMode'
+    Assert-Cli $Command @('validate',(Join-Path $contractRoot 'scenario.json')) 0 'Valid'
     Assert-Cli $Command @('--version') 0 'VersionShown'
     $replayMissing = if ($IsWindows) { 'RuntimeArgumentsRequired' } else { 'WindowsRuntimeRequired' }
-    Assert-Cli $Command @('replay-run') 2 $replayMissing
-    Assert-Cli $Command @('scripted-explore-run') 2 $replayMissing
-    Assert-Cli $Command @('explore-run', '--provider', 'scripted') 2 $replayMissing
-    Assert-Cli $Command @('explore-run', '--provider', 'gpt-live-1.2') 2 'LiveConsentRequired'
-    Assert-Cli $Command @('explore-run', '--provider', 'codex') 2 'CodexRuntimeUnavailable'
-    Assert-Cli $Command @('explore-run', '--provider', 'codex', '--codex-executable', '/bin/codex', '--accept-charges', 'yes') 2 'CodexConsentRequired'
-    Assert-Cli $Command @('explore-run', '--provider', 'codex', '--codex-executable', '/bin/codex', '--allow-external-api', 'yes') 2 'CodexConsentRequired'
+    Assert-Cli $Command @('run','--mode','replay') 2 $replayMissing
+    Assert-Cli $Command @('run','--mode','scripted') 2 $replayMissing
+    Assert-Cli $Command @('run', '--provider', 'scripted') 2 $replayMissing
+    Assert-Cli $Command @('run', '--provider', 'gpt-live-1.2') 2 'LiveConsentRequired'
+    Assert-Cli $Command @('run', '--provider', 'codex') 2 'CodexRuntimeUnavailable'
+    Assert-Cli $Command @('run', '--provider', 'codex', '--codex-executable', '/bin/codex', '--accept-charges', 'yes') 2 'CodexConsentRequired'
+    Assert-Cli $Command @('run', '--provider', 'codex', '--codex-executable', '/bin/codex', '--allow-external-api', 'yes') 2 'CodexConsentRequired'
     Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'scenario.json')) 0 'Valid'
     Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'treasure.yaml')) 0 'Valid'
     $duplicate = Assert-Cli $Command @('validate', '--allow-root', $contractRoot, (Join-Path $contractRoot 'duplicate-checkpoint.json')) 2 'DuplicateCheckpointId' -PassThru

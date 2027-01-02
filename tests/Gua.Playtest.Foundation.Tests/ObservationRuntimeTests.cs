@@ -47,6 +47,9 @@ public sealed partial class ObservationRuntimeTests : IDisposable
     // Publishing the primary snapshot on Windows CI took up to 1,065 ms
     // in the first of ten stages. Keep the original 3 s limit and observed delays
     // in LatePrimarySavePreservesFailureAndRelease, independent of disk speed.
+    private async Task<string[]> PipelineInputs()
+        => ["observe-run", .. (await Inputs("success", Port()))[4..]];
+
     private async Task<string[]> Inputs(string mutation, int port, bool wrongHash = false, int cleanupMilliseconds = 12000)
     {
         var scenario = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(Repository, "fixtures/contracts/scenario.json")))!;
@@ -165,7 +168,7 @@ public sealed partial class ObservationRuntimeTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(root, "environment.json"), environment.ToJsonString());
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
         var probe = Path.Combine(Repository, "tests/Gua.Playtest.ProcessProbe/bin", configuration, "net10.0/Gua.Playtest.ProcessProbe.dll");
-        return ["observe-run", "--json", "--allow-root", root, "--allow-root", Path.GetDirectoryName(executable)!, "--allow-root", Repository,
+        return ["run", "--mode", "observe", "--json", "--allow-root", root, "--allow-root", Path.GetDirectoryName(executable)!, "--allow-root", Repository,
             "--scenario", Path.Combine(root, "scenario.json"), "--environment", Path.Combine(root, "environment.json"),
             "--executable", executable, "--executable-sha256", wrongHash ? new string('0', 64) : hash,
             "--working-directory", Repository, "--output-root", root, "--argument", probe,
@@ -189,7 +192,7 @@ public sealed partial class ObservationRuntimeTests : IDisposable
     {
         if (!OperatingSystem.IsWindows()) return;
         var args = await Inputs("success", Port());
-        args[0] = input ? "input-run" : "fixed-click-run";
+        args[2] = input ? "input" : "clicks";
         args[^3] = input ? delayedGoal ? "input-goal-delayed" : "input-no-goal"
             : delayedGoal ? "ui-click-host-delayed" : "ui-click-host-no-goal";
         var scenario = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "scenario.json")))!;
@@ -246,7 +249,7 @@ public sealed partial class ObservationRuntimeTests : IDisposable
     {
         if (!OperatingSystem.IsWindows()) return;
         var args = (await Inputs("success", Port())).ToList();
-        args[0] = "input-run";
+        args[2] = "input";
         var scenario = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "scenario.json")))!;
         var environment = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "environment.json")))!;
         if (mode == "scenario-denied") scenario["constraints"]!["allowedActionIds"] = new JsonArray("jump");
@@ -285,7 +288,7 @@ public sealed partial class ObservationRuntimeTests : IDisposable
     {
         if (!OperatingSystem.IsWindows()) return;
         var args = await Inputs("success", Port());
-        args[0] = "click-run";
+        args[2] = "click";
         args[^3] = stage is null ? "ui-click-host" : mode;
         var scenario = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "scenario.json")))!;
         var environment = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "environment.json")))!;
@@ -417,7 +420,7 @@ public sealed partial class ObservationRuntimeTests : IDisposable
     public async Task PipelineQueuesTheSettledRuntimeResultWithoutCloudCredentials()
     {
         if (!OperatingSystem.IsWindows()) return;
-        var run = (await Inputs("success", Port())).Where(arg => arg != "--json").ToArray();
+        var run = await PipelineInputs();
         var scenario = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "scenario.json")))!;
         var build = "sha256-" + run[Array.IndexOf(run, "--executable-sha256") + 1];
         var policy = new CloudDeliveryPolicy(true, "https://localhost", Guid.NewGuid().ToString("N"), "lab-runner",
@@ -455,7 +458,7 @@ public sealed partial class ObservationRuntimeTests : IDisposable
     public async Task PipelineUsesCurrentAttemptAndSettlesOwnedRuntime(string mode, bool upload = false, bool missingUploader = false)
     {
         if (!OperatingSystem.IsWindows()) return;
-        var run = (await Inputs("success", Port())).Where(a => a != "--json").ToList();
+        var run = (await PipelineInputs()).ToList();
         var buildState = Directory.CreateTempSubdirectory();
         try
         {
@@ -510,7 +513,7 @@ public sealed partial class ObservationRuntimeTests : IDisposable
     public async Task PipelineInvalidIosTargetHasNoRunOrCredentialDependency(bool wrongDevice)
     {
         if (!OperatingSystem.IsWindows()) return;
-        var args = (await Inputs("success", Port())).Where(a => a != "--json").ToList();
+        var args = (await PipelineInputs()).ToList();
         foreach (var opt in new[] { "--executable", "--executable-sha256", "--working-directory" })
             args.RemoveRange(args.IndexOf(opt), 2);
         while (args.Contains("--argument")) args.RemoveRange(args.IndexOf("--argument"), 2);
@@ -605,7 +608,7 @@ public sealed partial class ObservationRuntimeTests : IDisposable
         if (!OperatingSystem.IsWindows())
         {
             using var unavailable = new StringWriter();
-            Assert.Equal(2, await CliApplication.ExecuteAsync(["observe-run", "--json"], unavailable));
+            Assert.Equal(2, await CliApplication.ExecuteAsync(["run", "--mode", "observe", "--json"], unavailable));
             Assert.Contains("WindowsRuntimeRequired", unavailable.ToString()); return;
         }
         // The real file and native process share cleanup with six other stages.

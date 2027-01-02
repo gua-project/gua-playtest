@@ -39,7 +39,7 @@ the owner's token normalization; unrelated provider cancellation remains a failu
 
 右辺の `load` はゲームが公開済みのロード用 UI ID です。ゲーム側でシーン、セーブ、チェックポイントを選んでロードするボタンを用意します。実行者はそのボタンが対象の fixture を読み込むことを確認してから、1つの対応だけを許可します。ファイル名や任意コマンドの実行機能はありません。既存ゲームへのロードはゲーム状態を変更します。起動用の引数を流用すると実行前に拒否されます。接続手順は [LAN プロファイル](cli.md#起動済みゲームの-scenario-と-replay) を参照してください。
 
-- `click-run`、`input-run`、`replay-run` で起動と認証付き接続を選べます。`fixed-click-run`、`scripted-explore-run`、[`explore --planner-script`](planner-exploration.md) は起動時のみです。`observe-run` は現在の状態の検査専用です。
+- `run --mode click`、`run --mode input`、`replay` で起動と認証付き接続を選べます。`run --mode clicks`、`run --mode scripted`、[`run --planner-script`](planner-exploration.md) は起動時のみです。`run --mode observe` は現在の状態の検査専用です。
 - 名前付き fixture は `Scenario.setup`、正の操作上限、Environment と Scenario での `click` 許可を必要とします。プレイの `--target-id` にロード用 ID を重ねられません。対応の不足や取り違えは `RuntimeFixtureNotApproved` です。
 - 準備中に通常の Gua 操作で最大1回ロードします。準備の残り時間と `waitTimeoutMilliseconds` の短い方が上限です。応答が不明でも再送しません。ロード用の接続を閉じ、同じ source で build と epoch を再確認してから購読を開始します。確認済みのロード以外で epoch が変わると古い Run の判定・操作には使えません。
 - ロード要求は `details.setupClick` に、応答は Trace の `runner.setup-click` に残ります。受付応答が返る前に期限や中断を迎えた場合も、`runner.action-unconfirmed` に送信試行と確認できた段階が残ります。未取得の要求 ID は空のままです。
@@ -332,7 +332,7 @@ gua-playtest deploy-ios --device <CoreDevice-UUID> --app /absolute/Game.app --bu
 
 オプションは例の順で指定する。指定アプリの署名・識別子を codesign で検査し、devicectl で指定端末にインストールして起動する。インストールは同じアプリを更新しうる。署名、信頼、ペアリング、ネットワーク許可の変更は利用者が行う。DeviceAppLaunched はツールが起動成功を返した時点を示す。CLI は最大5分で中断し、Runtime への接続や Scenario の判定は行わない。端末指定や署名・接続・起動に失敗すると非ゼロで終了し、別端末への切替や再インストールは行わない。
 
-Windows の既存の observe-run / replay-run 等は DesktopDeploymentProvider を経由して従来の期限、実行ファイル照合、所有プロセス監視、Runtime 接続と cleanup を使う。iOS の Run を組み立てる呼び出し元は、同じ IDeploymentProvider の IosDeploymentProvider に承認済み IosDeviceDeployment と、端末 UUID と接続先の両方に対応する認証済みコネクタを渡す。CreatePreparation へビルド証明必須の Attach ポリシーを渡し、#8 の PrepareAsync を RunExecutor の Preparing で実行する。USB／無線は Xcode の端末管理用で、Runtime は別経路の認証付き LAN である。インストールと起動は各1回、未接続の再試行は既存の準備期限内で行う。接続後と初期観測取得時に game build ID を照合する。終了時は接続を解放し、端末のアプリは起動したままにする。
+Windows の既存の run --mode observe / replay 等は DesktopDeploymentProvider を経由して従来の期限、実行ファイル照合、所有プロセス監視、Runtime 接続と cleanup を使う。iOS の Run を組み立てる呼び出し元は、同じ IDeploymentProvider の IosDeploymentProvider に承認済み IosDeviceDeployment と、端末 UUID と接続先の両方に対応する認証済みコネクタを渡す。CreatePreparation へビルド証明必須の Attach ポリシーを渡し、#8 の PrepareAsync を RunExecutor の Preparing で実行する。USB／無線は Xcode の端末管理用で、Runtime は別経路の認証付き LAN である。インストールと起動は各1回、未接続の再試行は既存の準備期限内で行う。接続後と初期観測取得時に game build ID を照合する。終了時は接続を解放し、端末のアプリは起動したままにする。
 
 端末 UUID ごとの予約は同じ Mac・ユーザーの Runner 間で共有する。単独 CLI は起動応答まで、Run は入力・接続などの解放確認まで保持する。競合時は Busy。別ユーザー・別 Mac・Xcode からの手動操作は排他の対象外である。Runner 異常終了、インストールまたは起動の失敗・中断（応答喪失を含む）、Run の解放未確認では予約が残る。対象 Runner の停止、端末上のインストール・実行状態と入力解放を確認してから、ユーザーの LocalApplicationData 配下の Gua.Playtest/device-reservations にある該当 UUID の .lock だけを手動で削除する。
 

@@ -1,10 +1,10 @@
 # Player UI scripted Explore
 
 For multiple decisions, public reads and waits, button presses and recovery
-examples see [explore --planner-script](planner-exploration.md). This page
+examples see [run --planner-script](planner-exploration.md). This page
 describes the single-click Recording command.
 
-`scripted-explore-run` composes the existing PlannerGate and ExploreDriver with
+`run --mode scripted` composes the existing PlannerGate and ExploreDriver with
 a built-in deterministic script. The script proposes one explicit UI click
 and never retries it. Later requests report `cannotProceed`, except that a
 confirmed successful click in an objective-only Scenario allows a scripted
@@ -15,7 +15,7 @@ apply. RunSession and RunMonitor retain sole authority to evaluate the Goal.
 This lane needs no Codex, model credentials, external script or paid API.
 
 ```text
-scripted-explore-run --allow-root <input-output-root> --allow-root <game-root>
+run --mode scripted --allow-root <input-output-root> --allow-root <game-root>
   --scenario <scenario.json> --environment <environment.json>
   --executable <absolute-game.exe> --executable-sha256 <64-hex-digest>
   --working-directory <game-directory> --output-root <private-directory>

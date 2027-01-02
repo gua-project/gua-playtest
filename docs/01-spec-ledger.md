@@ -864,7 +864,7 @@ Runごとに一意のdirと最小run/resultサマリーを保存し、任意Trac
 
 ### CLI-001 入口
 
-validate/explore/replay/plan create/plan accept/reportを一つのgua-playtestコマンドにする。実行Environmentは明示し、再生失敗から探索へ自動切替しない。
+init/config/run/validate/explore/replay/plan create/plan accept/report を一つの gua-playtest コマンドにする。実行 Environment は直接指定するか、実行者が登録・選択したローカル設定で指定する。作業ディレクトリからの暗黙探索や再生失敗から探索への自動切替をしない。
 
 **主担当案:** `P-13`　**協力:** `P-14`
 
@@ -872,7 +872,7 @@ validate/explore/replay/plan create/plan accept/reportを一つのgua-playtest�
 
 ### CLI-002 副作用の分離
 
-validateは静的検証のみ、replayはCodex不要、reportは既存Trace読取表示だけ。通常CLIは非対話、承認不足を自動承認せず、対話は明示する。
+validate は静的検証のみ、replay は Codex 不要、report は既存の結果・Trace の読み取りと表示だけ。端末の引数なし起動と [対話用の短いコマンド](cli.md#対話で始める) でメニューを開く。標準入出力のリダイレクト、--json、--non-interactive ではメニューを起動しない。課金、映像共有、セーブのロード、候補試行・採用の承認を保存設定から補わない。
 
 **主担当案:** `P-13`　**協力:** なし
 

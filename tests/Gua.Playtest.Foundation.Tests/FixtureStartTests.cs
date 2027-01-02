@@ -56,7 +56,7 @@ public sealed partial class FixtureIntegrationTests
         await File.WriteAllBytesAsync(scenarioFile, JsonSerializer.SerializeToUtf8Bytes(scenario), token);
         var game = new FixtureCase(suite, "load-shop", "launch");
         game.Write("environment.json", CheckpointEnvironment(scenario, game));
-        var args = Launch(game, "click-run", scenarioFile);
+        var args = Launch(game, "click", scenarioFile);
         args.AddRange(["--setup-click", "shop-checkpoint=load", "--target-id", "purchase"]);
         using var output = new StringWriter();
         int code = await CliApplication.ExecuteAsync([.. args, "--json"], output, token);
@@ -175,7 +175,7 @@ public sealed partial class FixtureIntegrationTests
 
     private static List<string> Launch(FixtureCase game, string command, string scenarioFile)
     {
-        List<string> args = [command, "--scenario", scenarioFile, "--environment", game.FilePath("environment.json"),
+        List<string> args = ["run", "--mode", command, "--scenario", scenarioFile, "--environment", game.FilePath("environment.json"),
             "--allow-root", FixtureCase.Repository, "--allow-root", Path.GetDirectoryName(game.Executable)!,
             "--executable", game.Executable, "--executable-sha256", game.ImageHash, "--working-directory", FixtureCase.Repository,
             "--output-root", game.DirectoryPath, "--child-env", "FACTORY_SAVE_DIR=" + game.DirectoryPath];

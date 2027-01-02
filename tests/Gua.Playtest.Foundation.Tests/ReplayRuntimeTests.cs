@@ -44,7 +44,7 @@ public sealed class ReplayRuntimeTests
     {
         if (!OperatingSystem.IsWindows())
         {
-            using var unsupported = new StringWriter(); Assert.Equal(2, await CliApplication.ExecuteAsync(["replay-run", "--json"], unsupported));
+            using var unsupported = new StringWriter(); Assert.Equal(2, await CliApplication.ExecuteAsync(["run", "--mode", "replay", "--json"], unsupported));
             Assert.Contains("WindowsRuntimeRequired", unsupported.ToString()); return;
         }
         var root = Path.Combine(Repository, "artifacts/tests/replay-runtime", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
@@ -102,7 +102,7 @@ public sealed class ReplayRuntimeTests
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
         var probe = Path.Combine(Repository, "tests/Gua.Playtest.ProcessProbe/bin", configuration, "net10.0/Gua.Playtest.ProcessProbe.dll");
         var pid = Path.Combine(root, "pid"); using var timing = new ReplayFailureDiagnostics(pid);
-        var args = new List<string> { "replay-run", "--json", "--allow-root", Repository, "--allow-root", Path.GetDirectoryName(executable)!,
+        var args = new List<string> { "replay", "--json", "--allow-root", Repository, "--allow-root", Path.GetDirectoryName(executable)!,
             "--plan", plan, "--managed-root", managed, "--environment", Path.Combine(root, "environment.json"),
             "--executable", executable, "--executable-sha256", hash, "--working-directory", Repository, "--output-root", root,
             "--argument", probe, "--argument", mode switch
@@ -114,7 +114,7 @@ public sealed class ReplayRuntimeTests
         if (mode is not ("candidate-refused" or "on-goal-refused")) args.Add("--allow-candidate");
         if (mode is "cli-budget" or "cli-denied" or "cli-denied-setup")
         {
-            args[0] = "replay";
+            args.InsertRange(0, ["run", "--mode"]);
             args.AddRange(["--max-actions", "1", "--max-duration-ms", "15000", "--deny-action", "unused",
                 "--deny-action", mode == "cli-budget" ? "other" : "click"]);
         }

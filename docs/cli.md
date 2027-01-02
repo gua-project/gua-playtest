@@ -2,6 +2,66 @@
 
 `gua-playtest --help` でコマンドを確認できます。iOS 端末の登録・更新には対話端末を使います。`--json` はどの位置でも一度指定でき、指定時は標準出力に最終結果の JSON を一件出します。通常は短いテキストを出します。診断は標準エラー出力へ送り、例外、入力文書の本文、認証情報、環境変数の一覧は出しません。
 
+## 対話で始める
+
+端末で `gua-playtest` を起動し、番号を入力します。`:back` でメニューに戻り、`:q` で終了します。
+引数なしの `init`、`config`、`run`、`validate`、`replay`、`report` でも該当する操作を直接開けます。
+`doctor` はそのままネイティブ環境を検査します。短いヘルプは `--help`、実行方法は `run --help`、詳細は `--help-all` で表示します。
+
+Windows で [同梱の Godot サンプル](distribution/README.md#windows-でサンプルを準備する) を使う場合は、ゲームとアドオンを準備してから次のように進めます。
+
+1. 「プレイテストを実行」で新しく `flight` を登録し、ローカル起動を選びます。
+2. 「シナリオに沿って操作する」から「UI を1回クリック」を選びます。実行ファイルは Godot の通常版、作業フォルダーは `project.godot` のある場所、クリック対象は `start` です。
+3. 「対話で新規作成」を選び、新しいフォルダーと目的「開始ボタンを押して読み込み画面を表示する」を入力します。「指定した UI が表示される」を選び、ID に `loading` を指定します。
+4. 時間とポートを確認して作成します。許可するフォルダーを確認して保存し、実行を選びます。ヘッドレス起動は「詳細設定」から追加できます。結果は「過去の結果を見る」で確認します。
+
+この方法では Player 用の `scenario.json`、`environment.json`、検証用の `playtest.json` をオフラインで作成します。
+目的は AI に公開され得る文章です。判定には別途指定する UI の表示またはテキスト一致を使います。テキストは前後の空白も含めて完全一致で判定します。AI にはクリックできる UI と停滞判定用の途中目標も指定します。
+既存ゲームの ID はゲームの開発者に確認するか、[inspect](authoring.md#inspect) で公開情報を確認してください。
+より複雑な条件、ゲーム入力、台本、管理中の Plan、認証付き LAN には既存ファイルを選びます。
+
+## 同じゲームを繰り返す
+
+```sh
+gua-playtest config list
+gua-playtest config use flight
+gua-playtest run
+gua-playtest run flight --non-interactive --json
+gua-playtest validate ./flight-playtest/playtest.json
+gua-playtest report ./flight-playtest/runs/<Run-ID>
+```
+
+`config add` と `config update` は設定を登録または置換して選択します。`config remove flight` は登録だけを削除します。選択中の登録を削除した場合は `config use` で改めて選びます。
+実行ファイルの更新後は Environment の buildId と登録を両方更新してください。登録時に SHA-256 を計算し、実行時にも照合します。
+設定は OS のユーザー別ローカルデータ領域の `Gua.Playtest/games.json` に保存します。
+ゲームの登録情報を CI などで分ける場合は、コマンドの先頭に `--config-dir <専用フォルダーの絶対パス>` を付けます。`--config-dir <絶対パス> --non-interactive config list --json` のように併用できます。信頼する利用者だけが書き込める場所を選んでください。
+ゲーム名は英数字で始まる48文字以内の英数字・ピリオド・ハイフン・アンダースコアです。大文字と小文字を区別します。
+
+登録の例です。作業フォルダーの既定は実行ファイルの親です。入力・出力・ゲームの各フォルダーは先に用意します。
+
+```powershell
+gua-playtest config add shop --mode click --target-id buy `
+  --scenario ./shop/scenario.json --environment ./shop/environment.json `
+  --executable ./game/Shop.exe --output-root ./shop/runs `
+  --allow-root ./shop --allow-root ./game
+gua-playtest run shop --json
+```
+
+名前付きの `run` は登録時の実行方法を使います。`replay <名前>` は `--mode replay` の設定だけを受け付けます。`replay --non-interactive --json` は選択中の再生用の登録を使います。未採用の候補を試すには、実行前の「詳細設定」で今回だけの試行を許可します。
+名前を指定せず直接実行する場合、`--mode` は実行オプションの先頭に置きます。`--provider` と `--planner-script` はそれぞれ単独で実行方法を指定できます。
+従来の `*-run` コマンドは廃止しました。Cloud の `profile add`、headless と pipeline の設定ファイルにある実行種別は、対話用の登録から独立しています。
+
+標準入力・標準出力・標準エラーのいずれかがリダイレクトされている場合、または `--json` / `--non-interactive` 指定時はメニューを開きません。
+`--non-interactive` はコマンドの前、直後、または登録名の直後に付けます。バッチでの `init` は従来どおりひな形を作成します。
+短縮形の `validate ./shop/scenario.json` はパスで明示した親フォルダーを許可し、ファイル名が `playtest.json` ならプロジェクト検証を実行します。対話・直接指定ともに親フォルダーを明示します。現在のフォルダーなら `./` を付けてください。ファイル名だけの指定や Windows の `C:scenario.json` のようなドライブ相対指定は使えません。`report <Run フォルダー>` はその Run 内に限定します。別の参照範囲が必要な場合は下記の明示形式を使います。
+
+実行ごとに承認が必要です。セーブのロード、API 課金、映像共有、候補の試行・採用、録画設定、秘密値、子プロセスの環境変数は登録できません。
+[セーブのロード](preparation.md) では、起動時か接続中かを確認し、ロード用の UI ID を入力します。`shop-checkpoint=load` のように、表示されたセーブと UI の組み合わせが正しいときだけ承認してください。
+ゲームの引数で登録できるのは `--argument --headless` だけです。追加の非秘密引数は実行時に渡します。
+`run <名前> --provider codex` のように、クリックまたは AI の登録に対して今回のプロバイダーを指定できます。ゲームとシナリオはそのプロバイダーの要件を満たす必要があります。
+Codex の登録では `--codex-model` と `--codex-executable` のうち指定した項目だけを今回の実行で変更できます。登録内容は変わりません。
+Windows の [GPT Live](live-planner.md) と Linux x64 の [Codex](codex-protocol.md) は対話で送信と課金を確認します。非対話の場合は各手順の承認引数とキー供給が必要です。
+
 ## コマンドを選ぶ
 
 実行種別と独立に [Real-time、Step-based、Slow-motion](game-time.md) を指定できます。対応するローカル起動と、専用のホスト拡張を備えた認証付き LAN 接続で時間制御を利用できます。
@@ -23,15 +83,15 @@
 | `device add` / `device update` / `deploy-ios` / `runtime-network` | [端末登録と LAN 接続](#開発用-runtime-の-lan-観測) | 登録には認証済みゲームのビルド照合が必要です。 |
 | `dashboard` | なし | 保存済み Run の一覧をローカルで表示します。 |
 | `plan create` / `plan review` / `plan accept` | なし | Plan 候補を作り、保存された試行を照合して明示採用します。 |
-| 台本指定のない `explore` / 接続先指定のない `replay` | なし。入力の検証と上限の解決まで | 有効な入力でも終了 2 の `ProductionRuntimeUnavailable` を返します。 |
-| [`explore --planner-script`](planner-exploration.md) | Windows の Player を起動し、JSON の提案を1件ずつ検証して実行 | 観測・待機・UI クリック・ボタンと物理キーの単発入力・有限回復。操作許可と公開範囲は実行者が指定します。 |
-| [`observe-run`](observation-runtime.md) | Windows でゲームを起動・接続し、観測のみ | 実行ファイルと接続先の所有権を確かめ、Scenario を評価します。 |
-| [`click-run`](single-ui-runtime.md) | Windows で明示した UI を最大１回クリック | 開始時に Goal が成立していればクリックを省きます。クリックした場合は操作の完了と Goal の成立を別々に確かめます。 |
-| [`input-run`](gua-bridge.md#input-run) | ゲームが公開したボタンまたは物理キーを順に押す | Scenario と Environment の許可を照合し、ホストの応答と Goal を別々に記録します。 |
-| [`fixed-click-run`](guild-herb.md) | Windows で Player の UI を指定順にクリック | 薬草依頼サンプルはゲームの依頼状態と所持金を照合します。 |
-| [`scripted-explore-run`](scripted-explore-runtime.md) | Windows で Player に接続し、台本型 Planner で明示した UI を最大１回クリック | 外部モデルや任意のスクリプトを使いません。開始時に Goal が成立していれば、提案もクリックも行いません。 |
-| [`explore-run`](live-planner.md) | Windows の Player で `--provider scripted` または `--provider gpt-live-1.2` を指定 | Live のみ有料で、`--share-video player --live-key-source stdin` が必要です。`--target-id` ごとに許可された UI のクリックのみを扱います。 |
-| [`replay-run` / 接続先を指定した `replay`](replay-runtime.md) | 管理された Plan の UI 操作列を再生 | `conditionSynchronized` に対応します。採用前の候補を試すには `--allow-candidate` が必要です。 |
+| `explore` / 接続先や登録名を指定しない `replay --plan …` | なし。入力の検証と上限の解決まで | 有効な入力でも終了 2 の `ProductionRuntimeUnavailable` を返します。 |
+| [`run --planner-script`](planner-exploration.md) | Windows の Player を起動し、JSON の提案を1件ずつ検証して実行 | 観測・待機・UI クリック・ボタンと物理キーの単発入力・有限回復。操作許可と公開範囲は実行者が指定します。 |
+| [`run --mode observe`](observation-runtime.md) | Windows でゲームを起動・接続し、観測のみ | 実行ファイルと接続先の所有権を確かめ、Scenario を評価します。 |
+| [`run --mode click`](single-ui-runtime.md) | Windows で明示した UI を最大１回クリック | 開始時に Goal が成立していればクリックを省きます。クリックした場合は操作の完了と Goal の成立を別々に確かめます。 |
+| [`run --mode input`](gua-bridge.md#run---mode-input) | ゲームが公開したボタンまたは物理キーを順に押す | Scenario と Environment の許可を照合し、ホストの応答と Goal を別々に記録します。 |
+| [`run --mode clicks`](guild-herb.md) | Windows で Player の UI を指定順にクリック | 薬草依頼サンプルはゲームの依頼状態と所持金を照合します。 |
+| [`run --mode scripted`](scripted-explore-runtime.md) | Windows で Player に接続し、台本型 Planner で明示した UI を最大１回クリック | 外部モデルや任意のスクリプトを使いません。開始時に Goal が成立していれば、提案もクリックも行いません。 |
+| [`run --provider`](live-planner.md) | Windows で `scripted` / `gpt-live-1.2`、Linux x64 では `codex` を指定 | Live と Codex は有料です。`--target-id` ごとに許可された UI のクリックのみを扱います。 |
+| [接続先を指定した `replay`](replay-runtime.md) | 管理された Plan の UI 操作列を再生 | `conditionSynchronized` に対応します。採用前の候補を試すには `--allow-candidate` が必要です。 |
 
 ## 引数
 
@@ -135,7 +195,7 @@ QA の回数は初期成立を含み、時刻はマイクロ秒です。確認�
 
 ## `explore` と `replay` が決める上限
 
-オフラインでの入力確認と、直接実行する `explore --planner-script`、`replay`、`replay-run` で同じ上限を指定できます。実行には引き続き起動設定または対応する接続先の明示が必要です。登録済みのパイプラインや Cloud Job の引数は変更しません。
+オフラインでの入力確認と、直接実行する `run --planner-script`、`replay` で同じ上限を指定できます。実行には引き続き起動設定または対応する接続先の明示が必要です。登録済みのパイプラインや Cloud Job の引数は変更しません。
 
 たとえば Scenario で 100 回、Environment で 50 回まで許可した場合、`--max-actions 1000` を付けても上限は 50 回です。`--max-actions 10 --max-duration-ms 15000` を加えると、操作は最大 10 回、実時間は最長 15 秒になります。各上限には正の整数を一度だけ指定します。Environment に設定したゲーム時間の方式や適用範囲は変更できません。
 
@@ -192,7 +252,7 @@ Read-Host -MaskInput 'Runner credential' | gua-qa cloud-auth store --origin $ori
 gua-playtest headless --connect --origin https://cloud.example --project sample --profiles C:\Runner\profiles.json --state C:\Runner\state --json
 ```
 
-profiles.json はプロファイル ID から既存 CLI の引数配列への JSON オブジェクト。例えば `{"observe":["observe-run", ...]}` の `...` に、手元で動作確認した observe-run の全引数を JSON 文字列として指定する。observe-run、click-run、fixed-click-run、scripted-explore-run、replay-run、source-prepare、build、pipeline を受け付ける。絶対パスを使い、プロファイル、参照先、状態ディレクトリは信頼するローカル管理者と実行ユーザーだけが変更できる場所に置く。変更の反映には再起動が必要。同じ Runner は再起動後も同じ状態ディレクトリを使用する。
+profiles.json はプロファイル ID から headless 専用の実行種別と引数の配列への JSON オブジェクト。例えば `{"observe":["observe-run", ...]}` の `...` に、手元で動作確認した `run --mode observe` のオプションを JSON 文字列として指定する。observe-run、click-run、fixed-click-run、scripted-explore-run、replay-run、source-prepare、build、pipeline を受け付ける。絶対パスを使い、プロファイル、参照先、状態ディレクトリは信頼するローカル管理者と実行ユーザーだけが変更できる場所に置く。変更の反映には再起動が必要。同じ Runner は再起動後も同じ状態ディレクトリを使用する。
 
 ### ジョブの取得と完了
 
@@ -353,7 +413,7 @@ Xcode と iPhone をペアリングし、Developer Mode を有効にする。端
 3. ゲームに設定した小文字16進64桁の共有キーを非表示プロンプトに入力する。`DeviceRegistered` が出たら、新しいターミナルで次のコマンドを実行する。Scenario の相対パスは起動時の作業ディレクトリを基準に解決する。
 
 ```sh
-gua-playtest observe-run --device qa-iphone --scenario ./smoke.json --json
+gua-playtest run --mode observe --device qa-iphone --scenario ./smoke.json --json
 gua-playtest deploy-ios --device qa-iphone --app /absolute/Game.app --bundle com.example.game --json
 ```
 
@@ -386,12 +446,12 @@ Environment の `connection.endpoint` と `buildId` はローカルプロファ�
 接続解放を確認できない場合や Runner が異常終了した場合は端末予約が残る。復旧前に [端末予約の確認手順](preparation.md#ios-開発端末への配置) に従う。ゲームの起動・終了は端末側で行う。プロファイル、入力、出力先は明示した許可ルートの配下に置く。
 
 ```text
-click-run --network-profile <local.json> --scenario <scenario.json> --environment <environment.json> --target-id play --allow-root <root> --output-root <runs> --json
+run --mode click --network-profile <local.json> --scenario <scenario.json> --environment <environment.json> --target-id play --allow-root <root> --output-root <runs> --json
 plan create --managed-root <plans> --allow-root <root> --scenario <scenario.json> --recording <saved-recording.json> --timing conditionSynchronized --json
-replay-run --network-profile <local.json> --managed-root <plans> --plan <candidate-plan.json> --allow-candidate --environment <environment.json> --allow-root <root> --output-root <runs> --json
+replay --network-profile <local.json> --managed-root <plans> --plan <candidate-plan.json> --allow-candidate --environment <environment.json> --allow-root <root> --output-root <runs> --json
 ```
 
-Replay 前にゲームを承認済みの初期状態へ戻す。ロード用の公開ボタンがある場合は [接続先へのロードを個別に許可](preparation.md#fixture-load) できる。`observe-run` と `input-run` でも同じ接続プロファイルを利用できる。
+Replay 前にゲームを承認済みの初期状態へ戻す。ロード用の公開ボタンがある場合は [接続先へのロードを個別に許可](preparation.md#fixture-load) できる。`run --mode observe` と `run --mode input` でも同じ接続プロファイルを利用できる。
 Scenario・Plan・入力権限の制限、Run 結果と Trace の保存規則は各コマンドと共通。
 開発端末への自動インストール、Android、生入力や座標へのフォールバックを含む Replay はこの CLI の対象外。
 

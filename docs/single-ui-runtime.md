@@ -2,14 +2,14 @@
 
 起動済みの端末への接続は [LAN プロファイルを使う実行手順](cli.md#起動済みゲームの-scenario-と-replay) を参照。
 
-`click-run` runs one explicitly selected UI click through the same Windows launch,
+`run --mode click` runs one explicitly selected UI click through the same Windows launch,
 build hash/owned-listener checks, Preparing boundary, RunSession reservation,
-RunMonitor condition evaluation and RunResult/Trace/cleanup as `observe-run`.
+RunMonitor condition evaluation and RunResult/Trace/cleanup as `run --mode observe`.
 It is deterministic trusted work, not a Planner, exploration, or a Replay Plan.
 Scenario still defines its Goal; no action sequence is added to Scenario or Setup.
 
 ```text
-click-run --allow-root <input-output-root> --allow-root <game-root>
+run --mode click --allow-root <input-output-root> --allow-root <game-root>
   --scenario <scenario.json> --environment <environment.json>
   --executable <absolute-game.exe> --executable-sha256 <64-hex-digest>
   --working-directory <game-directory> --output-root <private-directory>
@@ -30,7 +30,7 @@ Scenario.constraints.allowedActionIds, when present, must also allow click.
 Inline credentials, navigation, grouped or temporal Goals and failure
 conditions remain outside this lane. [Ordered fixed clicks](guild-herb.md)
 allow all groups of standard UI assertions in Setup and success under Player.
-`observe-run` can check current-state preconditions. It refuses input permissions,
+`run --mode observe` can check current-state preconditions. It refuses input permissions,
 load options and `--target-id`.
 
 The supplied action ceiling is not increased. If the initial Goal already holds,

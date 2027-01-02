@@ -18,19 +18,19 @@ public sealed class ReplayPlanRuntimeTests
     private static string Repository => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../.."));
 
     [Theory]
-    [InlineData("replay-run")]
-    [InlineData("observe-run")]
-    [InlineData("scripted-explore-run")]
+    [InlineData("replay")]
+    [InlineData("observe")]
+    [InlineData("scripted")]
     public async Task ChildArgumentCannotAuthorizeMacAttach(string command)
     {
-        string[] bindings = command == "replay-run" ? ["--secret-env", "player=TEST_VALUE"] : [];
+        string[] bindings = command == "replay" ? ["--secret-env", "player=TEST_VALUE"] : [];
         string[] args = [command, "--executable", "game.exe", "--argument", "--network-profile", .. bindings];
-        var options = command == "replay-run" ? ReplayRunCommand.Parse(args, true)
-            : ObservationRunCommand.Parse(args, command != "observe-run", false);
+        var options = command == "replay" ? ReplayRunCommand.Parse(args, true)
+            : ObservationRunCommand.Parse(args, command != "observe", false);
         Assert.False(options.ContainsKey("--network-profile"));
         Assert.Equal("--network-profile", Assert.Single(options["--argument"]));
         using var output = new StringWriter();
-        Assert.Equal(2, await CliApplication.ExecuteAsync([.. args, "--json"], output));
+        Assert.Equal(2, await CliApplication.ExecuteAsync(["run", "--mode", .. args, "--json"], output));
         using var result = JsonDocument.Parse(output.ToString());
         Assert.Equal(OperatingSystem.IsWindows() ? "RuntimeArgumentsRequired" : "WindowsRuntimeRequired",
             result.RootElement.GetProperty("code").GetString());
@@ -109,7 +109,7 @@ public sealed class ReplayPlanRuntimeTests
         if (!OperatingSystem.IsWindows())
         {
             using var output = new StringWriter();
-            Assert.Equal(2, await CliApplication.ExecuteAsync(["replay-run", "--json"], output));
+            Assert.Equal(2, await CliApplication.ExecuteAsync(["run", "--mode", "replay", "--json"], output));
             Assert.Contains("WindowsRuntimeRequired", output.ToString());
             return;
         }
@@ -217,7 +217,7 @@ public sealed class ReplayPlanRuntimeTests
         File.WriteAllText(plan, model.ToJsonString());
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
         var probe = Path.Combine(Repository, "tests/Gua.Playtest.ProcessProbe/bin", configuration, "net10.0/Gua.Playtest.ProcessProbe.dll");
-        string[] Args(string pid) => ["replay-run", "--json", "--allow-root", root, "--allow-root", Path.GetDirectoryName(executable)!,
+        string[] Args(string pid) => ["replay", "--json", "--allow-root", root, "--allow-root", Path.GetDirectoryName(executable)!,
             "--plan", plan, "--managed-root", managed, "--environment", FileAt("environment.json"),
             "--executable", executable, "--executable-sha256", hash, "--working-directory", root, "--output-root", root,
             "--argument", probe, "--argument", "replay-plan-host", "--argument", sensitive ? "sensitive" : mode, "--argument", pid, .. bindings];

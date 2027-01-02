@@ -1,6 +1,6 @@
 # GPT-Live-1.2 で選択式のゲームを試す
 
-`explore-run` は、Scenario の公開目的と Player のゲーム画面から次のクリックを提案させる Windows 向けの実験機能です。Runner がホストの応答とゲームの状態を確認します。時間制限のないボタン選択を対象とします。API の利用料と、ゲーム画面を OpenAI に送ってよいかを実行前に確認してください。
+`run --provider gpt-live-1.2` は、Scenario の公開目的と Player のゲーム画面から次のクリックを提案させる Windows 向けの実験機能です。Runner がホストの応答とゲームの状態を確認します。時間制限のないボタン選択を対象とします。API の利用料と、ゲーム画面を OpenAI に送ってよいかを実行前に確認してください。
 
 | 指定 | 動作 |
 | --- | --- |
@@ -8,7 +8,7 @@
 | `--provider gpt-live-1.2 --share-video player --live-key-source stdin` | その Run だけ、Player の映像と公開情報を共有します。判断ごとに 1 個の UI を選びます。 |
 | `--provider codex` | Linux x64 のみ。[配布手順](distribution/README.md) に従って固定版とモデルを指定し、公開データの送信と課金に個別に同意します。 |
 
-プロバイダーを省略できません。自動切替はありません。台本を指定しない `explore` はオフラインで入力を検証します。複数手の台本を外部モデルなしで実行するには [`explore --planner-script`](planner-exploration.md) を使います。`validate`、`replay`、`replay-run`、`report`、保存済み Run の閲覧には API キー、ブラウザ、Live 接続は不要です。Cloud Runner、pipeline、保存済みプロファイルや LAN 接続から Live を有効にする経路はありません。
+プロバイダーを省略できません。自動切替はありません。`explore` はオフラインで入力を検証します。複数手の台本を外部モデルなしで実行するには [`run --planner-script`](planner-exploration.md) を使います。`validate`、`replay`、`report`、保存済み Run の閲覧には API キー、ブラウザ、Live 接続は不要です。Cloud Runner、pipeline や LAN 接続から Live を有効にする経路はありません。対話で登録したゲームにはプロバイダーと UI ID を保存できます。送信・課金の承認とキーは毎回必要です。
 
 ## 試してみる
 
@@ -34,7 +34,7 @@ $stage = "artifacts/choice-$([guid]::NewGuid().ToString('N'))"
 $out = "artifacts/live-run-$([guid]::NewGuid().ToString('N'))"
 $launch = ./fixtures/live-choice/Get-RunArguments.ps1 -Godot $godot -Stage $stage -OutputDirectory $out -FirstSide random
 Get-Secret -Name OPENAI_API_KEY -AsPlainText |
-  dotnet $cli explore-run --provider gpt-live-1.2 --share-video player --live-key-source stdin `
+  dotnet $cli run --provider gpt-live-1.2 --share-video player --live-key-source stdin `
     --target-id left --target-id right @launch --json > "$out/command.json"
 $runExit = $LASTEXITCODE
 (Get-Content "$out/command.json" -Raw | ConvertFrom-Json).details.live | ConvertTo-Json -Depth 8
@@ -71,7 +71,7 @@ $app = (Resolve-Path 'src/Gua.Playtest.Cli/bin/Release/net10.0/Gua.Playtest.Cli.
 1. [Scenario](../fixtures/live-choice/scenario.json) の `goal.objective` に公開指示、`goal.success` に機械判定、`checkpoints` に少なくとも 1 個の `useForStagnation: true` を指定します。採点は Player の明示許可された UI 読み取りに限定します。開始時に Goal が成立した場合、外部セッションは作りません。
 2. [Environment](../fixtures/live-choice/environment.json) は `Player`、所有する Windows プロセスのループバック接続、`actionIds: ["click"]`、`rawInput: false` にします。ホストで Player のスクリーンショットと公開操作定義、guard 付きクリックを提供してください。[サンプルのゲーム側処理](../fixtures/live-choice/game/Choice.cs)は Gua の描画要求に対し、次の描画完了後に自分のビューポートだけを返します。
 3. 許可する UI を `--target-id` で 1〜16 個、重複なく指定します。ID は英数字と `-_.:`、128 文字以内です。各 ID の `visible` と `enabled` を standard の bool として Environment で明示許可します。Goal と各チェックポイントなどの読み取り権限も必要です。セットアップ専用のボタンを実行対象に含めることはできません。
-4. `--share-video player` と `--live-key-source stdin` を両方指定します。標準入力はリダイレクトされた ASCII の単一キーと EOF です。末尾の改行は任意で、入力待ちは最長 10 秒です。キーは C# の制御接続だけで使用し、モデル入力、ブラウザ、ゲームの設定、記録には渡しません。認証エラー時もレスポンス本文を表示しません。Ctrl+C で Run を停止できます。
+4. 対話メニューでは映像送信と課金を個別に承認し、非表示の入力欄でキーを渡します。非対話実行では `--share-video player` と `--live-key-source stdin` を両方指定します。標準入力はリダイレクトされた ASCII の単一キーと EOF です。末尾の改行は任意で、入力待ちは最長 10 秒です。キーは C# の制御接続だけで使用し、モデル入力、ブラウザ、ゲームの設定、記録には渡しません。認証エラー時もレスポンス本文を表示しません。Ctrl+C で Run を停止できます。
 
 [実行上限](execution.md)には Scenario と Environment の小さい方を使います。例では 6 操作、6 判断、判断ごとに 18 秒、全体で 45 秒です。Live はさらに 1 Run 最大 64 判断です。例ではチェックポイントの進捗を観測できた状態で 2 操作の間に改善しない場合、[Explore の有限回復](exploration.md) に入ります。回復は 1 判断までです。同じ画像が続くこと自体を停滞と判定しません。進捗が不明な場合も、時間と操作・判断の上限は有効です。
 

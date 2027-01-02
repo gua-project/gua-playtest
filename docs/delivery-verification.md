@@ -91,7 +91,7 @@ Codex の場合は `run.json` のモデル・同意・上限と、接続後に T
 
 ### 起動済みゲームの別試験
 
-Windows x64 の `f52fb28` では、通常サンプルのコピーを使い、Godot 4.7 通常版と Gua 1.5.5 で認証を確認しました。`playtest-build.<buildId>` を UI に 1 件加え、`start_network_inspector_bridge` を 127.0.0.1 に限定します。試験専用の端末 UUID と一時キーを使い、[登録と観測](cli.md#開発用-runtime-の-lan-観測) の後に `click-run --network-profile` で Start を押します。`RuntimeBuildObserved`、`Passed / GoalSatisfied`、ゲーム側の操作 1 回、後処理完了、接続元が所有しないゲームの生存を確認します。実行後は起動した側でゲームと試験キーを片付けます。
+Windows x64 の `f52fb28` では、通常サンプルのコピーを使い、Godot 4.7 通常版と Gua 1.5.5 で認証を確認しました。`playtest-build.<buildId>` を UI に 1 件加え、`start_network_inspector_bridge` を 127.0.0.1 に限定します。試験専用の端末 UUID と一時キーを使い、[登録と観測](cli.md#開発用-runtime-の-lan-観測) の後に 現行 CLI の `run --mode click --network-profile` で Start を押します。`RuntimeBuildObserved`、`Passed / GoalSatisfied`、ゲーム側の操作 1 回、後処理完了、接続元が所有しないゲームの生存を確認します。実行後は起動した側でゲームと試験キーを片付けます。
 
 ZIP の headless と Tool の OpenGL 実行を分け、後者は描画後の 640 × 360 フレームが操作前後で変わることも照合しました。フレーム変化だけで Goal の合否を決めません。物理端末、LAN 越し、TLS 接続はこの試験に含みません。
 
@@ -109,4 +109,4 @@ ZIP の headless と Tool の OpenGL 実行を分け、後者は描画後の 640
 
 [QA 進捗の照合](dashboard-verification.md) には ZIP に同梱する公開版 `Gua.Reporting 1.1.0` の `ValidatePlaytestProgressAsync` を使います。`CheckpointReportTests` では実行ファイルのハッシュ欠損、共有承認の取消、Scenario ハッシュや達成状態の改変を拒否することも確認します。Cloud 本番への送信は別途検証が必要です。
 
-実 AI は [#13](https://github.com/gua-project/gua-playtest/issues/13) と [#15](https://github.com/gua-project/gua-playtest/issues/15) の実行経路と許可が前提です。Linux x64 では [配布サンプル](distribution/README.md) の `explore-run --provider codex` を明示的に選択できます。[GPT-Live](live-planner.md) の映像共有はこの Recording 経路に接続されていません。対応する隔離環境、公開範囲、認証と費用への同意がそろった段階で初めて実モデルを使い、提案の文言を固定せず、操作の許可と上限、ゲーム側の事実、Goal、同じ記録を使う AI なしの試行・採用・再生を確認します。実モデルの証拠がなければ `AT-DELIVERY-003` は未完了です。
+実 AI は [#13](https://github.com/gua-project/gua-playtest/issues/13) と [#15](https://github.com/gua-project/gua-playtest/issues/15) の実行経路と許可が前提です。Linux x64 では [配布サンプル](distribution/README.md) の `run --provider codex` を明示的に選択できます。[GPT-Live](live-planner.md) の映像共有はこの Recording 経路に接続されていません。対応する隔離環境、公開範囲、認証と費用への同意がそろった段階で初めて実モデルを使い、提案の文言を固定せず、操作の許可と上限、ゲーム側の事実、Goal、同じ記録を使う AI なしの試行・採用・再生を確認します。実モデルの証拠がなければ `AT-DELIVERY-003` は未完了です。

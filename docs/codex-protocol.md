@@ -10,7 +10,7 @@ references the other's implementation; no Core or Decision schema changes are
 required. Usage is available on `CodexReply`, not invented as zero or added to the
 Runner exchange.
 
-The CLI sums these per-turn deltas for the local `explore-run --json` result
+The CLI sums these per-turn deltas for the local `run --json` result
 (`details.codexUsage`). It reports `inputTokens`, `outputTokens` and `totalTokens`
 only if every budgeted decision has a measurement. No requests, missing replies,
 unknown usage or overflow yield null. A measured failure still contributes usage.
@@ -305,7 +305,7 @@ Gua 1.5.5 and Godot 4.7 .NET headless. This checks the Linux host integration
 with local model responses. OPEN-09/11 remain open for external inference,
 further engines, native release builds and other platforms. Windows and
 macOS reject this provider. The [distribution guide](distribution/README.md)
-documents the Linux x64 CLI opt-in. Only `explore-run --provider codex` with an
+documents the Linux x64 CLI opt-in. Direct and named games use the same Codex launch checks. A local game may store the executable and model, while explicit approval for external requests and charges is required for each Run. Only the Codex provider with an
 explicit executable, model and both consents starts the server. The host verifies
 the launched Player image and its loopback listener using procfs. This is not a
 sandbox for the game. Replay and offline commands never start the server.

@@ -2,6 +2,10 @@
 
 この開発版では、ゲームが公開した UI を操作し、期待した状態になったかをゲーム外の Runner が判定します。この例の期待値は「Start を 1 回押すと Loading flight... が表示される」です。Windows だけで試す場合は台本を使います。モデルの契約や API キーは不要です。[Linux で Codex に探索させる場合](#linux-x64-で-codex-を明示して探索する)も、候補の試行・採用と正式再生は Windows で行います。
 
+対話端末で `gua-playtest` を起動すると、ゲームの登録から実行まで番号で選べます。
+登録後は `gua-playtest run` で選択中の設定を呼び出せます。自動実行には `gua-playtest run <登録名> --non-interactive --json` を使います。
+実行方法は `gua-playtest run --help`、全コマンドは `gua-playtest --help-all` で確認できます。
+
 ## 導入
 
 配布元から対象 OS の成果物と `SHA256SUMS` を取得します。配布元を確認し、展開・導入前に `Get-FileHash -Algorithm SHA256` または `sha256sum` で使用する ZIP・nupkg の値を照合してください。版が同じでも開発ビルドごとに内容は異なります。
@@ -90,7 +94,7 @@ function Save-FlightLog([string]$step) {
 ## 探索して記録を確認する
 
 ```powershell
-$explore = & $cli scripted-explore-run --json --scenario $scenario --target-id start @launch | ConvertFrom-Json
+$explore = & $cli run --mode scripted --json --scenario $scenario --target-id start @launch | ConvertFrom-Json
 if ($LASTEXITCODE -or !$explore.details.postProcessingComplete -or
     $explore.details.recordingState -ne 'Saved' -or $explore.details.recordedActions -ne 1) { throw 'Check Explore' }
 Save-FlightLog explore
@@ -172,9 +176,9 @@ if ($LASTEXITCODE) { throw 'Invalid registry' }
 | `validate`、`format` | 許可ルート内の文書と固定参照。カタログはローカル保存分だけ | 構文・型・静的な契約。ゲームへの接続や ID の実在は別に確認 |
 | `report`、`dashboard` | 保存 Run、関連ファイル、HTML 閲覧用のブラウザ。Dashboard には登録一覧と成果物ルートも用意 | 読み取りと表示。失敗 Run も閲覧可能。ゲーム、Codex、ソース、Node、Web ビルドは不要 |
 | `replay` | 対応するゲーム、Gua native、固定した Scenario / Recording / Plan、Environment、実行権限 | 操作の完走と Goal を別に評価。試行と採用後の実行ともに Codex 不要 |
-| `scripted-explore-run` | 上記のゲーム・接続環境と明示した Player UI。Plan は不要 | 1 回の台本クリックと公式 Recording。本書の候補作成に使用 |
-| `explore --planner-script` | Windows のゲーム、許可した操作と公開観測、有限の予算、台本 | 複数判断の台本探索。無指定では実ゲーム用の Planner を自動選択しない |
-| `explore-run --provider` | Player と明示した提案元。台本・Live は Windows。Live には映像共有と課金の同意、標準入力からの認証も必要 | `scripted` は台本。`codex` は Linux x64 のみ。下記の明示同意が必要。自動インストール・他方式への切替はしない |
+| `run --mode scripted` | 上記のゲーム・接続環境と明示した Player UI。Plan は不要 | 1 回の台本クリックと公式 Recording。本書の候補作成に使用 |
+| `run --planner-script` | Windows のゲーム、許可した操作と公開観測、有限の予算、台本 | 複数判断の台本探索。無指定では実ゲーム用の Planner を自動選択しない |
+| `run --provider` | Player と明示した提案元。台本・Live は Windows。Live には映像共有と課金の同意、標準入力からの認証も必要 | `scripted` は台本。`codex` は Linux x64 のみ。下記の明示同意が必要。自動インストール・他方式への切替はしない |
 
 ### ゲーム、接続と権限
 
@@ -216,14 +220,14 @@ Ctrl+C の後は停止、入力解除、保存と所有プロセスの回収を�
 
 | RID | ZIP / Tool / NuGet | native・schema・Viewer | ゲーム起動 | 起動済みへの接続 | 描画 / headless | Planner |
 | --- | --- | --- | --- | --- | --- | --- |
-| win-x64 | Windows x64 で実行 | 実行・Chromium で閲覧 | Godot 4.7 | 認証付きループバックで `click-run` | 接続時に OpenGL 描画 / 起動・接続で headless | Player の台本 |
+| win-x64 | Windows x64 で実行 | 実行・Chromium で閲覧 | Godot 4.7 | 認証付きループバックで `run --mode click` | 接続時に OpenGL 描画 / 起動・接続で headless | Player の台本 |
 | linux-x64 | WSL2 Ubuntu 26.04 で実行 | 同環境で照合・HTML 生成 | Codex 探索で Godot 4.7 | 未対応 | headless のみ | Codex 0.150.1 |
 | osx-x64 | CI | CI で照合 | ローカル起動は未対応 | 未確認 | 両方未確認 | 未確認 |
 | osx-arm64 | CI | CI で照合 | ローカル起動は未対応 | 未確認 | 両方未確認 | 未確認 |
 
-表の RID は CLI を動かす側です。Linux と macOS で `scripted-explore-run` や `replay-run` によるローカル起動を指定すると、`WindowsRuntimeRequired` で終了します。Linux では `click-run --network-profile` も同じ理由で拒否します。いずれも終了コードは 2 です。
+表の RID は CLI を動かす側です。Linux と macOS で `run --mode scripted` や `replay` によるローカル起動を指定すると、`WindowsRuntimeRequired` で終了します。Linux では `run --mode click --network-profile` も同じ理由で拒否します。いずれも終了コードは 2 です。
 
-Windows の起動例は通常版の headless です。起動済みゲームでは ZIP で headless、Tool で OpenGL のフレーム変化と終了後のプロセス生存を確認しました。Windows の ZIP と Tool から同じ PC の WSL2 上で動く Linux 版 Godot 4.7 にも認証付きで接続し、`click-run` で Start 操作と Goal を確認しました。別の端末、実 LAN や iOS は未確認です。
+Windows の起動例は通常版の headless です。起動済みゲームでは ZIP で headless、Tool で OpenGL のフレーム変化と終了後のプロセス生存を確認しました。Windows の ZIP と Tool から同じ PC の WSL2 上で動く Linux 版 Godot 4.7 にも認証付きで接続し、`run --mode click` で Start 操作と Goal を確認しました。別の端末、実 LAN や iOS は未確認です。
 
 CLI とライブラリは `0.1.0-dev`、実行時の Gua は `1.5.5`（ABI 1、protocol 2、`f2800d9167b0784383bda32759ee6103a55cbec0`）です。`doctor --native` は 3 つの native ライブラリと manifest、Core / Runtime の版、`GuaDistribution.ViewerMetadata` の参照元を照合します。任意の別版を混ぜず、欠損時は一式を再展開します。`run.json` の `versions` と配布物の SHA-256 を実行記録に添えてください。
 
@@ -231,7 +235,7 @@ CLI とライブラリは `0.1.0-dev`、実行時の Gua は `1.5.5`（ABI 1、p
 
 ## Linux x64 で Codex を明示して探索する
 
-`explore-run --json` の `details.codexUsage` に、Run 内の入力・出力・合計トークン数（`inputTokens`、`outputTokens`、`totalTokens`）が表示されます。判断が 0 件、1 件でも計測不能、または集計範囲を超えた場合は `null` です。失敗した判断も計測できれば含みます。これはローカルの診断値で、請求額は示しません。
+`run --json` の `details.codexUsage` に、Run 内の入力・出力・合計トークン数（`inputTokens`、`outputTokens`、`totalTokens`）が表示されます。判断が 0 件、1 件でも計測不能、または集計範囲を超えた場合は `null` です。失敗した判断も計測できれば含みます。これはローカルの診断値で、請求額は示しません。
 
 この手順は任意です。OpenAI API へ Player の公開観測、操作定義、目標、公開 Checkpoint、判断履歴などを送信し、料金が発生します。送信を許可できるゲームだけで実行してください。画像は共有しません。外部送信と課金の両方に同意する場合だけ、次のコマンドを実行します。回数制限は料金上限を保証しません。
 
@@ -254,7 +258,7 @@ mkdir runs || exit 1
 digest=$(sha256sum < "$GODOT") || exit 1
 printf '%s\n' "${digest%% *}" > godot.sha256 || exit 1
 "$CLI" validate --allow-root "$PWD" --project "$PWD/playtest.json" || exit 1
-"$CLI" explore-run --json --provider codex --target-id start \
+"$CLI" run --json --provider codex --target-id start \
   --codex-executable "$CODEX" --codex-model gpt-5.4-mini \
   --allow-external-api yes --accept-charges yes \
   --allow-root "$PWD" --allow-root "$(dirname "$GODOT")" \
@@ -264,7 +268,7 @@ printf '%s\n' "${digest%% *}" > godot.sha256 || exit 1
   --argument --headless --argument --log-file --argument "$PWD/explore.log" > explore.json
 status=$?
 cat explore.json
-echo "explore-run exit $status"
+echo "run exit $status"
 exit "$status"
 )
 ```

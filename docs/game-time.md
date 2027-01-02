@@ -77,14 +77,14 @@ Debug の観測、UI 操作、Replay の時間制御には [Gua.Testing 1.5.5](h
 
 Real-time では対応ホストから時刻を読み取るだけです。Step-based と Slow-motion の UI 操作では、元の観測先と同じプロファイルで受付・完了の応答全体を照合します。ステップ完了後は、検索結果が 0 件でも、公開されたフレームより古い UI を判定や次の操作に使いません。
 
-Step-based または Slow-motion でゲーム入力を扱う場合（`input-run` と、ボタンまたはキーを許可したスクリプト）は、開始時から時間と入力に同じ公開プロトコル接続を使います。1.5.5 の `SendGameInput` では、受付 ID とエラーが同居する応答を呼び出し元が判別できません。Playtest はこのような応答を未確認として扱い、再送も次のステップへの進行も行いません。[長押しの終了時](https://github.com/gua-project/gua/blob/gua-v1.5.5/protocol/specs/timed-segment-v1.md) には、同じ所有者で全入力の解除、完了、保持中の入力が空であることを確認します。
+Step-based または Slow-motion でゲーム入力を扱う場合（`run --mode input` と、ボタンまたはキーを許可したスクリプト）は、開始時から時間と入力に同じ公開プロトコル接続を使います。1.5.5 の `SendGameInput` では、受付 ID とエラーが同居する応答を呼び出し元が判別できません。Playtest はこのような応答を未確認として扱い、再送も次のステップへの進行も行いません。[長押しの終了時](https://github.com/gua-project/gua/blob/gua-v1.5.5/protocol/specs/timed-segment-v1.md) には、同じ所有者で全入力の解除、完了、保持中の入力が空であることを確認します。
 
 ## 実行境界
 
-次は周期20,000 µs の Debug サンプルで、許可した `right` ボタンを10 tick 保持する例です。移動量は1 tick ごとに1ずつ増えます。実行ファイルのハッシュ、作業ディレクトリ、許可ルートは [input-run](gua-bridge.md#input-run) と同じです。
+次は周期20,000 µs の Debug サンプルで、許可した `right` ボタンを10 tick 保持する例です。移動量は1 tick ごとに1ずつ増えます。実行ファイルのハッシュ、作業ディレクトリ、許可ルートは [run --mode input](gua-bridge.md#run---mode-input) と同じです。
 
 ```text
-gua-playtest input-run --scenario <scenario.json> --environment <environment.json>
+gua-playtest run --mode input --scenario <scenario.json> --environment <environment.json>
   --allow-root <game-root> --allow-root <test-root> --output-root <private-directory>
   --executable <absolute-game.exe> --executable-sha256 <sha256> --working-directory <game-directory>
   --time-mode step-based --step-ticks 10 --time-scope gameLogic --hold-action right --json
@@ -100,7 +100,7 @@ gua-playtest input-run --scenario <scenario.json> --environment <environment.jso
 
 | Step-based の操作 | 進行と予算 |
 | --- | --- |
-| `observe-run` | 初期判定後に無入力で1区間だけ進めます。操作は0回です。 |
+| `run --mode observe` | 初期判定後に無入力で1区間だけ進めます。操作は0回です。 |
 | Planner の `observe`、条件付き `wait`、`finish` | 進行は0です。条件待ちは実時間の既存期限で打ち切ります。 |
 | 時間指定の `wait` | 指定ミリ秒 × 1,000 が stepTicks × tickUs と一致する場合だけ、無入力で1区間進めます。判断を1回使います。 |
 | 単発入力、Replay の UI 操作 | 成功応答後に1区間進めます。既存の Replay の送信予定や条件の評価時計は維持します。 |
@@ -139,10 +139,10 @@ $root = 'C:\qa'
 $run = @('--allow-root', $root, '--output-root', "$root\runs",
   '--scenario', "$root\scenario.json", '--environment', "$root\environment.json",
   '--network-profile', "$root\player.json", '--network-control-profile', "$root\control.json", '--json')
-gua-playtest explore @run --planner-script "$root\right.json" --allow-button right --time-mode step-based --step-ticks 10 --time-scope gameLogic
-gua-playtest input-run @run --press-action right --time-mode slow-motion --time-scale 0.5 --time-scope gameLogic
+gua-playtest run @run --planner-script "$root\right.json" --allow-button right --time-mode step-based --step-ticks 10 --time-scope gameLogic
+gua-playtest run --mode input @run --press-action right --time-mode slow-motion --time-scale 0.5 --time-scope gameLogic
 ```
 
-対象は observe-run、input-run、台本付き explore のゲーム入力です。制御中の UI クリック、Replay、Live、Codex は対象外です。`RuntimeKeyUnavailable` は両方の鍵登録、`authentication_failed` と `authentication` は各ポートと鍵、`network_playtest_unsupported` はホスト実装、`network_identity_mismatch`、`source`、`epoch` は起動個体とセッションを確認してください。認証中の無応答は接続失敗やタイムアウトにもなります。
+対象は run --mode observe、run --mode input、台本付き explore のゲーム入力です。制御中の UI クリック、Replay、Live、Codex は対象外です。`RuntimeKeyUnavailable` は両方の鍵登録、`authentication_failed` と `authentication` は各ポートと鍵、`network_playtest_unsupported` はホスト実装、`network_identity_mismatch`、`source`、`epoch` は起動個体とセッションを確認してください。認証中の無応答は接続失敗やタイムアウトにもなります。
 
 実機確認では判断待ちを変え、20,000 µs/tick で右を1区間保持し、10 tick、200,000 µs を照合します。0.5 倍速では判断中にも進むことを確認します。step 応答前の切断で再送がないこと、同じ端末・ビルドの別起動先では取得前に拒否されることを確認します。`details.timeControl.inputRelease` と `restoration` が未確認ならゲーム側で状態を確認してから新規 Run を開始します。別 PC 実ゲームの検証は未完了です。

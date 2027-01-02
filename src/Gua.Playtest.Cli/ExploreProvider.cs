@@ -41,11 +41,13 @@ internal static class ExploreProvider
         var publicText = targets.Append(scenario.Goal.Objective);
         if (codex && scenario.GetPlannerCheckpoints() is { } checkpoints)
             publicText = publicText.Concat(checkpoints.SelectMany(c => new[] { c.Id, c.Name }));
-        if (publicText.Any(text => Regex.IsMatch(text,
-            @"sk-[a-z0-9_-]{16,}|bearer\s+\S+|(?:api[_-]?key|authorization|password)\s*[:=]",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)))
+        if (publicText.Any(LooksPrivate))
             throw new InvalidDataException(codex ? "CodexPrivateInput" : "LivePrivateInput");
     }
+
+    internal static bool LooksPrivate(string text) => Regex.IsMatch(text,
+        @"sk-[a-z0-9_-]{16,}|bearer\s+\S+|(?:api[_-]?key|authorization|password)\s*[:=]",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
     internal static async Task<string> ReadKeyAsync(Stream input, CancellationToken token)
     {

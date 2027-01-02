@@ -1,9 +1,9 @@
 # Guarded UI Replay
 
-`replay-run` runs a managed Plan through ReplayDriver, the Gua UI scheduler and
+`replay` runs a managed Plan through ReplayDriver, the Gua UI scheduler and
 remote guarded dispatch. It has no Planner port. With an explicit `--executable`
-or `--network-profile`, `replay` uses the same runtime. Without either option,
-`replay` only resolves inputs and returns `ProductionRuntimeUnavailable`.
+or `--network-profile`, or a named local Replay configuration, it uses the runtime. Without these inputs,
+`replay --plan … --environment … --allow-root …` only resolves inputs and returns `ProductionRuntimeUnavailable`.
 
 ## Trial and adoption
 
