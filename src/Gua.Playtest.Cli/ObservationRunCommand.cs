@@ -470,6 +470,7 @@ internal static class ObservationRunCommand
                     decisions = run.Budget.Snapshot.Decisions, plannerRequests = explore?.Requests ?? 0,
                     plannerDecision = explore?.DecisionReference,
                     live = explore?.Live?.Report(),
+                    codexUsage = explore?.Codex?.Usage(run.Budget.Snapshot.Decisions),
                     video = new { state = store.Video?.State ?? "NotRequested", manifestSha256 = store.Video?.Sha256,
                         sharing = "NotApproved", transfer = "NotSent" },
                     pollsStarted = explore?.PollsStarted ?? 0, pollsCompleted = explore?.PollsCompleted ?? 0,

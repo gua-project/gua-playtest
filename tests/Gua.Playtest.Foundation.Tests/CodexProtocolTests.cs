@@ -11,6 +11,45 @@ namespace Gua.Playtest.Foundation.Tests;
 
 public sealed class CodexProtocolTests
 {
+    [Fact]
+    public async Task CliReportsOnlyFullyMeasuredRunUsage()
+    {
+        var transport = Started();
+        transport.Add(Usage("turn-1", 7, 3, 10));
+        transport.Add(Completed(Decision()));
+        transport.Add("{\"id\":4,\"result\":{\"turn\":{\"id\":\"turn-2\",\"status\":\"inProgress\",\"items\":[]}}}");
+        transport.Add(Usage("turn-2", 14, 6, 20));
+        transport.Add(Completed(Decision("request-2"), "turn-2"));
+        var adapter = new CodexPlannerAdapter(Backend(transport));
+        Assert.Null(adapter.Usage(0));
+        await adapter.DecideAsync(Input(), default);
+        Assert.Null(adapter.Usage(2));
+        await adapter.DecideAsync(Input("request-2"), default);
+        Assert.Equal(new CodexUsage(14, 6, 20), adapter.Usage(2));
+        var json = CommandOutput.Serialize("Passed", "ok", new { codexUsage = adapter.Usage(2) });
+        Assert.Equal(20, JsonNode.Parse(json)!["details"]!["codexUsage"]!["totalTokens"]!.GetValue<long>());
+        Assert.DoesNotContain("request-1", json);
+        var late = new CodexPlannerAdapter(new ReplyBackend(new(CodexReplyStatus.Completed,
+            Encoding.UTF8.GetBytes(Decision()), new(7, 3, 10))));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await late.DecideAsync(Input(), new CancellationToken(true)));
+        Assert.Null(late.Usage(1));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0L)]
+    [InlineData(long.MaxValue)]
+    public async Task UnknownOrOverflowingUsagePreservesFailure(long? total)
+    {
+        var adapter = new CodexPlannerAdapter(new ReplyBackend(new(CodexReplyStatus.UsageLimit,
+            Usage: total is long n ? new(n, 0, n) : null)));
+        await adapter.DecideAsync(Input(), default);
+        var reply = await adapter.DecideAsync(Input("request-2"), default);
+        Assert.Equal(PlannerReplyStatus.UsageLimit, reply.Status);
+        Assert.Null(adapter.Usage(2));
+    }
+
     private sealed class Transport : ICodexProtocolTransport, ICodexInterrupt
     {
         public readonly List<(string Thread, string Turn)> Interrupts = [];

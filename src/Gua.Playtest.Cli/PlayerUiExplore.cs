@@ -41,6 +41,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
     private readonly JsonObject[] reads;
     private readonly Dictionary<string, JsonObject> clicks;
     internal LivePlannerAdapter? Live { get; }
+    internal CodexPlannerAdapter? Codex { get; }
     // The host owns this Run's already-isolated server and disposes it after
     // input release. No observation, scenario or CLI default can select one.
     private readonly CodexAppServer? codex;
@@ -76,6 +77,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         if (program is not null && live is not null || codex is not null && (live is not null || program is not null))
             throw new InvalidOperationException("ExploreProviderConflict");
         this.codex = codex;
+        if (codex is not null) Codex = new(codex);
         this.judgement = judgement; this.clock = clock; this.program = program; this.maxBytes = maxBytes; this.maxNodes = maxNodes;
         this.recordInput = recordInput; this.recordSegment = recordSegment;
         this.verify = verify; this.record = record; this.createRecording = createRecording;
@@ -333,7 +335,7 @@ internal sealed partial class PlayerUiExplore : IExploreResynchronizingFeed, IPl
         monitored = prepared.Feed;
         Live?.Start(run.RunningOrigin!.Value);
         IPlanner<PlannerInputDocument, PlannerReply> planner = Live is not null ? Live :
-            codex is not null ? new CodexPlannerAdapter(codex) :
+            Codex is not null ? Codex :
             new Script(program?.Proposals.Decisions ?? [clicks.Values.Single()], program is null && !hasSuccess);
         var gate = plannerGate = new PlannerGate(run, clock, this, runId, publicObjective, limits, publicCheckpoints);
         IExploreWork work = new Work(this, run.Limits.WaitTimeout);

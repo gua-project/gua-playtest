@@ -145,6 +145,8 @@ public sealed partial class LinuxCodexTests
         Assert.Equal(ArtifactState.Saved, result.Receipts[0].State);
         Assert.Equal(cancel ? 1 : 3, model.Requests.Count);
         Assert.Equal(model.Requests.Count, run.Budget.Snapshot.Decisions);
+        Assert.Equal(cancel ? null : new CodexUsage(300, 60, 360),
+            explore.Codex!.Usage(run.Budget.Snapshot.Decisions));
         Assert.Equal(cancel ? 0 : 1, run.Budget.Snapshot.Actions);
         Assert.All(model.Requests, request =>
         {
