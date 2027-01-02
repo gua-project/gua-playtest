@@ -144,7 +144,10 @@ internal sealed class GameSetup(MenuPrompts prompt, GameRegistry registry, Cance
         var seconds = await prompt.Number("制限時間（秒）", mode == "ai" ? 300 : 30, 1, 86400);
         var port = await prompt.Number("Gua の接続ポート", 8765, 1, 65535);
         var hash = await GameProfile.HashAsync(executable, [Parent(executable)], token);
-        var project = new GuidedProject(name, objective, read, expected, targets, port, seconds, mode == "ai" ? 16 : targets.Length, progress);
+        // A zero budget ends evaluation after the initial observation. The
+        // empty target list still grants no actions in observation mode.
+        var budget = mode switch { "ai" => 16, "observe" => 1, _ => targets.Length };
+        var project = new GuidedProject(name, objective, read, expected, targets, port, seconds, budget, progress);
         if (!await prompt.Confirm("シナリオと実行環境を新規作成しますか？")) throw new MenuPrompts.Back();
         await project.PublishAsync(directory, hash, token);
         prompt.Show("プロジェクトを作成しました。 " + directory);

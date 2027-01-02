@@ -29,16 +29,18 @@ internal sealed record GameProfile(string Name, string Mode, Dictionary<string, 
     {
         // Only a caller can switch provider. Do not inherit provider-specific
         // settings when switching, or infer a provider from a child argument.
-        if (extra is ["--provider", var provider, ..] && Mode is "scripted" or "ai" or "click")
+        if (Mode is "scripted" or "ai" or "click" && extra.Length > 0)
         {
             var settings = new Dictionary<string, List<string>>(Settings);
-            if (provider != Value("--provider"))
-            {
-                settings.Remove("--codex-executable");
-                settings.Remove("--codex-model");
-            }
-            settings.Remove("--provider");
-            return new("ai", [.. Flatten(settings), .. extra]);
+            var selectProvider = extra is ["--provider", _, ..];
+            var changed = selectProvider && extra[1] != Value("--provider");
+            if (selectProvider) settings.Remove("--provider");
+            // Only remove saved defaults. Duplicate user options still go
+            // through the normal parser, and child arguments stay opaque.
+            var keys = extra.Where((_, index) => index % 2 == 0);
+            if (changed || keys.Contains("--codex-executable")) settings.Remove("--codex-executable");
+            if (changed || keys.Contains("--codex-model")) settings.Remove("--codex-model");
+            return new(selectProvider ? "ai" : Mode, [.. Flatten(settings), .. extra]);
         }
         return new(Mode, [.. Flatten(Settings), .. extra]);
     }

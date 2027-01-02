@@ -59,6 +59,7 @@ gua-playtest run shop --json
 [セーブのロード](preparation.md) では、起動時か接続中かを確認し、ロード用の UI ID を入力します。`shop-checkpoint=load` のように、表示されたセーブと UI の組み合わせが正しいときだけ承認してください。
 ゲームの引数で登録できるのは `--argument --headless` だけです。追加の非秘密引数は実行時に渡します。
 `run <名前> --provider codex` のように、クリックまたは AI の登録に対して今回のプロバイダーを指定できます。ゲームとシナリオはそのプロバイダーの要件を満たす必要があります。
+Codex の登録では `--codex-model` と `--codex-executable` のうち指定した項目だけを今回の実行で変更できます。登録内容は変わりません。
 Windows の [GPT Live](live-planner.md) と Linux x64 の [Codex](codex-protocol.md) は対話で送信と課金を確認します。非対話の場合は各手順の承認引数とキー供給が必要です。
 
 ## コマンドを選ぶ

@@ -102,6 +102,8 @@ public sealed class InteractiveCliTests : IDisposable
         Assert.Equal(EvaluationResult.Known(false), assertion.EvaluateJson("""{"type":"string","value":"10"}"""));
         Assert.Equal("sha256-" + game.Value("--executable-sha256"), env.BuildId);
         Assert.Empty(env.Permissions.ActionIds);
+        Assert.Empty(scenario.Constraints.AllowedActionIds!);
+        Assert.Equal(1L, scenario.Constraints.MaxActions);
         Assert.Empty(Directory.EnumerateFileSystemEntries(At("game/runs")));
         Assert.Equal(0, (await Execute(["validate", At("game/playtest.json"), "--json"])).Exit);
         Assert.Equal(0, (await Execute([], "3\n1\n1\n")).Exit);
@@ -336,6 +338,27 @@ public sealed class InteractiveCliTests : IDisposable
             new GuidedProject("other", "buy", "ok", null, ["btn"], 8765, 60, 1).PublishAsync(At("shop"), new string('1', 64), default));
         Assert.Equal("ProjectAlreadyExists", collision.Message);
         Assert.Contains("shop", File.ReadAllText(At("shop/scenario.json")));
+    }
+
+    [Fact]
+    public void CodexRunOverridesOnlyExplicitSettingsWithoutChangingTheProfile()
+    {
+        var saved = new GameProfile("shop", "ai", new()
+        {
+            ["--provider"] = ["codex"], ["--codex-executable"] = [At("saved")], ["--codex-model"] = ["saved"]
+        });
+        var both = saved.Invoke(["--provider", "codex", "--codex-executable", At("once"), "--codex-model", "once"]).Options();
+        Assert.Equal(At("once"), Assert.Single(both["--codex-executable"]));
+        Assert.Equal("once", Assert.Single(both["--codex-model"]));
+        var model = saved.Invoke(["--codex-model", "other", "--argument", "--codex-executable"]).Options();
+        Assert.Equal(At("saved"), Assert.Single(model["--codex-executable"]));
+        Assert.Equal("other", Assert.Single(model["--codex-model"]));
+        var switched = saved.Invoke(["--provider", "scripted"]).Options();
+        Assert.False(switched.ContainsKey("--codex-model"));
+        Assert.False(switched.ContainsKey("--codex-executable"));
+        Assert.Equal("saved", saved.Value("--codex-model"));
+        Assert.Equal(At("saved"), saved.Value("--codex-executable"));
+        Assert.Throws<InvalidDataException>(() => saved.Invoke(["--codex-model", "first", "--codex-model", "second"]).Options());
     }
 
     [Fact]
