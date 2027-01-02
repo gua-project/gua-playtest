@@ -10,9 +10,10 @@ from zipfile import ZipFile
 
 
 def stable_version(tag):
-    if not re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag):
-        raise ValueError("Expected a stable vX.Y.Z tag")
-    return tag[1:]
+    version = tag.removeprefix("gua-playtest-v")
+    if version == tag or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
+        raise ValueError("Expected a stable gua-playtest-vX.Y.Z tag")
+    return version
 
 
 def digest(path):

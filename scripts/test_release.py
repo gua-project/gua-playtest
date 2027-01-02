@@ -10,10 +10,13 @@ import prepare_release as release
 import submit_winget as winget
 
 
+TAG = "gua-playtest-v1.2.3"
+
+
 class ReleaseTests(unittest.TestCase):
     def test_stable(self):
-        self.assertEqual(release.stable_version("v1.2.3"), "1.2.3")
-        for bad in ("v1.2.3-dev", "1.2.3", "v01.2.3", "v1.2.3/other"):
+        self.assertEqual(release.stable_version(TAG), "1.2.3")
+        for bad in ("v1.2.3", "gua-qa-v1.2.3", "1.2.3", "gua-playtest-v01.2.3", TAG + "-dev", TAG + "/other"):
             with self.assertRaises(ValueError):
                 release.stable_version(bad)
 
@@ -42,10 +45,11 @@ class ReleaseTests(unittest.TestCase):
             api.side_effect = [[], {"parent": {"full_name": "microsoft/winget-pkgs"}}, [],
                                {"sha": "parent", "commit": {"tree": {"sha": "base"}}}, {},
                                {"sha": "tree"}, {"sha": "commit"}, {}, {"html_url": "new"}]
-            self.assertEqual(winget.submit("v1.2.3", Path(tmp)), "new")
+            self.assertEqual(winget.submit(TAG, Path(tmp)), "new")
             self.assertEqual(len(api.call_args_list[5].args[1]["tree"]), 3)
             self.assertEqual(api.call_args.args[0], "repos/microsoft/winget-pkgs/pulls")
             self.assertEqual(api.call_args.args[1]["head"], "gua-project:gua-playtest-1.2.3")
+            self.assertTrue(api.call_args.args[1]["body"].endswith("/releases/tag/" + TAG))
             pr = {"state": "open", "html_url": "existing", "head": {"sha": "commit"}}
             branch = [{"ref": "refs/heads/gua-playtest-1.2.3", "object": {"sha": "commit"}}]
             fork = {"parent": {"full_name": "microsoft/winget-pkgs"}}
@@ -56,26 +60,26 @@ class ReleaseTests(unittest.TestCase):
                 api.reset_mock()
                 api.side_effect = [[pr], fork, branch, commit, comparison, base, {"sha": "different"}]
                 with self.assertRaisesRegex(ValueError, "branch differs"):
-                    winget.submit("v1.2.3", Path(tmp))
+                    winget.submit(TAG, Path(tmp))
                 self.assertFalse(any(c.args[0].endswith("/pulls") for c in api.call_args_list))
             with self.subTest("unrelated predecessor before the three manifests"):
                 api.reset_mock()
                 api.side_effect = [[], fork, branch, commit, {**base, "merge_base_commit": {"sha": "earlier"}},
                                    {"sha": "tree"}, {"html_url": "unwanted"}]
                 with self.assertRaisesRegex(ValueError, "unrelated"):
-                    winget.submit("v1.2.3", Path(tmp))
+                    winget.submit(TAG, Path(tmp))
                 self.assertFalse(any(c.args[0].endswith("/pulls") for c in api.call_args_list))
             api.side_effect = [[pr], fork, branch, commit, comparison, base, {"sha": "tree"}]
-            self.assertEqual(winget.submit("v1.2.3", Path(tmp)), "existing")
+            self.assertEqual(winget.submit(TAG, Path(tmp)), "existing")
             merged = {**pr, "state": "closed", "merged_at": "today"}
             api.side_effect = [[merged], fork] + [{"content": "Zml4dHVyZQ=="}] * 3
-            self.assertEqual(winget.submit("v1.2.3", Path(tmp)), "existing")
+            self.assertEqual(winget.submit(TAG, Path(tmp)), "existing")
             api.side_effect = [[merged], fork, {"content": "YmFk"}]
             with self.assertRaisesRegex(ValueError, "Merged manifests differ"):
-                winget.submit("v1.2.3", Path(tmp))
+                winget.submit(TAG, Path(tmp))
             api.side_effect = [[{"state": "closed", "merged_at": None}]]
             with self.assertRaisesRegex(ValueError, "closed"):
-                winget.submit("v1.2.3", Path(tmp))
+                winget.submit(TAG, Path(tmp))
 
 
 if __name__ == "__main__":

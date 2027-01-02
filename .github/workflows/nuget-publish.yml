@@ -1,7 +1,7 @@
 name: Publish Playtest CLI
 on:
   push:
-    tags: ['v[0-9]*']
+    tags: ['gua-playtest-v[0-9]*']
 
 permissions:
   contents: read
@@ -74,7 +74,7 @@ jobs:
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
-          dotnet nuget push "dist/Gua.Playtest.Cli.${GITHUB_REF_NAME#v}.nupkg" \
+          dotnet nuget push "dist/Gua.Playtest.Cli.${GITHUB_REF_NAME#gua-playtest-v}.nupkg" \
             --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
 
   release:

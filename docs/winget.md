@@ -1,6 +1,6 @@
 # CLI 正式版の NuGet 公開と WinGet 自動申請
 
-[リリース CI](../.github/workflows/nuget-publish.yml) は `vX.Y.Z` タグの push で起動します。
+[リリース CI](../.github/workflows/nuget-publish.yml) は `gua-playtest-vX.Y.Z` タグの push で起動します。
 ブランチへの push や PR では公開しません。GitHub Release を手作業で作成する必要はありません。
 
 ## 初回の設定
@@ -9,7 +9,7 @@
   [Trusted Publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) の GitHub ポリシーには、
   所有者 `gua-project`、リポジトリ `gua-playtest`、ファイル名 `nuget-publish.yml`、環境 `release` を登録します。
   初回公開時はポリシーの有効期間とパッケージ所有者を確認します。発行用キーは NuGet/login が実行時に取得します。
-- GitHub の `release` 環境を正式版タグ用に保護し、WinGet 申請用の `WINGET_SUBMIT_TOKEN` をシークレットに設定します。
+- GitHub の `release` 環境をタグ `gua-playtest-v*` 用に保護し、WinGet 申請用の `WINGET_SUBMIT_TOKEN` をシークレットに設定します。
   Gua QA と同じく、[組織の fork](https://github.com/gua-project/winget-pkgs) にブランチを作成でき、
   [上流](https://github.com/microsoft/winget-pkgs) に PR を作成できるアカウントを使用します。
   初回は候補 ID `Gua.Playtest` と別名 `gua-playtest` の競合や投稿条件も確認します。
@@ -18,7 +18,7 @@
 
 1. [リリース判定](delivery-verification.md) とレビューを完了します。`Directory.Build.props` の製品版を
    正式版に更新し、依存ロック、配布ガイド、サンプルの版もそろえて main に取り込みます。
-   そのコミットに対応するタグ（例 `v1.0.0`）を push します。タグの push は公開操作です。
+   そのコミットに対応するタグ（例 `gua-playtest-v1.0.0`）を push します。タグの push は公開操作です。NuGet と WinGet での版は `1.0.0` です。
 2. CI は main に含まれるコミットと正式版の一致を要求し、[全 RID の CI](../.github/workflows/ci.yml) を再実行します。
    [PACK-003 と PACK-004](01-spec-ledger.md#pack-003-配布経路) に従い、成功した Windows の成果物を
    [試験記録と照合](../scripts/prepare_release.py)します。公開用の再ビルドは行いません。
