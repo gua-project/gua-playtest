@@ -10,6 +10,12 @@ references the other's implementation; no Core or Decision schema changes are
 required. Usage is available on `CodexReply`, not invented as zero or added to the
 Runner exchange.
 
+The CLI sums these per-turn deltas for the local `explore-run --json` result
+(`details.codexUsage`). It reports `inputTokens`, `outputTokens` and `totalTokens`
+only if every budgeted decision has a measurement. No requests, missing replies,
+unknown usage or overflow yield null. A measured failure still contributes usage.
+This diagnostic does not change the verdict, Trace, billing limits or dispatch.
+
 When token notifications are present, usage is the delta from the pre-turn
 cumulative high-water counters, so all model responses in that turn contribute
 and repeated snapshots do not double count. Counters come from `tokenUsage.total`,

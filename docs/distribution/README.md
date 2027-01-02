@@ -231,6 +231,8 @@ CLI とライブラリは `0.1.0-dev`、実行時の Gua は `1.5.5`（ABI 1、p
 
 ## Linux x64 で Codex を明示して探索する
 
+`explore-run --json` の `details.codexUsage` に、Run 内の入力・出力・合計トークン数（`inputTokens`、`outputTokens`、`totalTokens`）が表示されます。判断が 0 件、1 件でも計測不能、または集計範囲を超えた場合は `null` です。失敗した判断も計測できれば含みます。これはローカルの診断値で、請求額は示しません。
+
 この手順は任意です。OpenAI API へ Player の公開観測、操作定義、目標、公開 Checkpoint、判断履歴などを送信し、料金が発生します。送信を許可できるゲームだけで実行してください。画像は共有しません。外部送信と課金の両方に同意する場合だけ、次のコマンドを実行します。回数制限は料金上限を保証しません。
 
 WSL2 Ubuntu 26.04 x64 で、Godot 4.7 通常版、Gua 1.5.5、Codex 0.150.1 を使います。ホストに `/usr/bin/bwrap` と利用可能なユーザー名前空間、読み取り可能な procfs が必要です。Codex は `@openai/codex@0.150.1-linux-x64` の `vendor/x86_64-unknown-linux-musl/bin/codex` を別に用意します。SHA-256 は `abf1bb1643a79f73aa78ee627e111e02d4f8c98f25813a0cf6ce277709664386` です。起動時に私有コピーを検証します。別の版や非隔離実行には切り替えません。ゲーム自体は隔離されないため、信頼する実行ファイルとプロジェクトを使います。
