@@ -4,6 +4,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>gua-playtest</ToolCommandName>
     <PackageId>Gua.Playtest.Cli</PackageId>
+    <Description>Run automated game playtests, validate scenarios and replay recorded actions with Gua Playtest.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>

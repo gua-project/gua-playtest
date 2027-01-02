@@ -167,7 +167,7 @@ Trace writer/reader/詳細 Viewer は Gua の `GuaTraceSession` / `GuaTraceReade
 
 [Replay composition](docs/replay.md) は保持した Plan/Recording bytes、既存 Run owner、初期・中間条件、全操作完了を接続する。GuaIntegration の公開 `Gua.Testing.Recording` 1.5.5 adapter が Gua の UI/Timed Segment scheduler を消費する。CLI の UI 再生は各操作の受付時にリモート側で対象と状態を一括照合する。従来のローカル UI adapter には host 全体の lifecycle lease が必要。記録時刻を使う再生は必要な時計・順序保証を持つ Timed Segment host に限る。native/transport fixture は実 engine/Planner の受け入れと区別する。
 
-PR/push CI は build、tests、ZIP 展開、独立した tool-path への .NET Tool 導入、5 つの NuGet ライブラリを参照する新規プロジェクトを検証する。各配布候補には `SHA256SUMS`、依存物の表示と [MIT ライセンス](LICENSE) を添える。公開ジョブはない。[配布の検証と残件](docs/delivery-verification.md) で実ゲーム、ブラウザ、実 Codex の証拠を区別する。[初期の検証記録](foundation-evidence.md) も参照できる。
+PR/push CI は build、tests、ZIP 展開、独立した tool-path への .NET Tool 導入、5 つの NuGet ライブラリを参照する新規プロジェクトを検証する。各配布候補には `SHA256SUMS`、依存物の表示と [MIT ライセンス](LICENSE) を添える。正式版タグでは [CLI 公開 CI](docs/winget.md) が .NET Tool を NuGet.org、Windows x64 ZIP を GitHub Releases に公開し、WinGet への登録を申請する。[配布の検証と残件](docs/delivery-verification.md) で実ゲーム、ブラウザ、実 Codex の証拠を区別する。[初期の検証記録](foundation-evidence.md) も参照できる。
 
 [Plan adoption](docs/plan-adoption.md) は管理下の候補コピー、driver 発行の完走証明、保存後の照合と明示採用を定義する。
 

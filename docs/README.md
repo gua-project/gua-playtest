@@ -9,7 +9,7 @@
 | 知りたいこと | 参照先 |
 | --- | --- |
 | ゲームを登録して繰り返し実行したい | [対話メニューとローカル設定](cli.md#対話で始める) |
-| Windows x64 正式版の WinGet 登録を準備・検証したい | [WinGet 登録手順](winget.md) |
+| CLI 正式版の NuGet 公開と WinGet 自動申請を準備・検証したい | [CLI リリース手順](winget.md) |
 | ZIP や .NET Tool を導入し、付属ゲームで探索から正式な再生まで試したい | [配布ガイド](distribution/README.md) |
 | 各 RID の配布試験、要件と実行証拠、未確認の環境を調べたい | [配布の検証と残件](delivery-verification.md) |
 | どのコマンドでゲームを起動できるか | [CLI のコマンド一覧](cli.md) |

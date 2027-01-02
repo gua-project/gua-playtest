@@ -16,7 +16,7 @@ foreach (var file in new[] { "scenario.json", "environment.json" })
         throw new InvalidDataException("Library did not admit the distributed example");
 foreach (var type in new[] { typeof(StaticContractValidator), typeof(ValidationRunner), typeof(PackageCompatibility),
     typeof(CodexAppServer), typeof(LivePlanner) })
-    if (type.Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] != "0.1.0-dev")
+    if (type.Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] != args[2])
         throw new InvalidDataException("Mismatched Playtest assembly");
 PackageCompatibility.CheckNative();
 

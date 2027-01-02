@@ -30,7 +30,7 @@ try {
 
 $repo = 'https://github.com/gua-project/gua-playtest'
 if ($PSCmdlet.ParameterSetName -eq 'Release') {
-    if ($version.Contains('-') -or $ReleaseTag -cne "v$version") { throw 'Release requires a matching stable vX.Y.Z tag' }
+    if ($version.Contains('-') -or $ReleaseTag -cne "gua-playtest-v$version") { throw 'Release requires a matching stable gua-playtest-vX.Y.Z tag' }
     $url = "$repo/releases/download/$ReleaseTag/gua-playtest-win-x64.zip"
     $temp = New-TemporaryFile
     try {
