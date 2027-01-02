@@ -19,6 +19,72 @@ public sealed class GameTimeTests
     private static GuaGameTime Open(Wire wire, GameTimeSettings? settings = null) =>
         new(settings ?? Step, new GameInputTimeOwner(wire), TimeSpan.FromSeconds(2));
 
+    private static Wire NetworkWire()
+    {
+        var device = Guid.NewGuid();
+        var proof = $"network_playtest_v1.{device:N}.approved.{Guid.NewGuid():N}";
+        var profile = new RuntimeNetworkProfile(device, "wss://game:7000", false, "approved");
+        var pair = profile.BindControl(new(device, "wss://game:7001", false, "approved"), new string('a', 64));
+        pair.BindPlayer(new("2", "", "", null, 1, "", [proof]), "player", "source", 7);
+        return new() { Authenticated = true, Network = pair, NetworkProof = proof };
+    }
+
+    [Theory]
+    [InlineData("device")]
+    [InlineData("build")]
+    [InlineData("restart")]
+    [InlineData("unsupported")]
+    [InlineData("duplicate")]
+    public async Task NetworkIdentityMustMatchBeforeAcquire(string fault)
+    {
+        var wire = NetworkWire();
+        var parts = wire.NetworkProof!.Split('.');
+        parts[fault == "device" ? 1 : fault == "build" ? 2 : 3] = Guid.NewGuid().ToString("N");
+        wire.NetworkProof = fault == "unsupported" ? null : string.Join('.', parts);
+        if (fault == "duplicate")
+        {
+            var good = NetworkWire();
+            var proof = good.NetworkProof!;
+            Assert.Throws<InvalidDataException>(() => good.Network!.BindPlayer(
+                new("2", "", "", null, 1, "", [proof, proof]), "player", "source", 7));
+        }
+        using var control = Open(wire);
+        await Assert.ThrowsAsync<InvalidDataException>(() => control.PrepareAsync("source", 7, Budget, default).AsTask());
+        Assert.Equal(["get_version"], wire.Commands);
+        Assert.Equal(fault == "unsupported" ? "unsupported" : "source", control.Report(0).Diagnostic);
+    }
+
+    [Theory]
+    [InlineData("other", 7, "source")]
+    [InlineData("source", 8, "epoch")]
+    public async Task NetworkControllerCannotSubstituteItsOwnIdentity(string source, int epoch, string code)
+    {
+        var wire = NetworkWire();
+        wire.Source = source;
+        wire.Epoch = (ulong)epoch;
+        using var control = Open(wire);
+        await Assert.ThrowsAsync<InvalidDataException>(() => control.PrepareAsync(source, (ulong)epoch, Budget, default).AsTask());
+        Assert.Equal(["get_version", "get_observe_snapshot"], wire.Commands);
+        Assert.Equal(code, control.Report(0).Diagnostic);
+    }
+
+    [Fact]
+    public async Task NetworkRecoveryCannotConfirmCleanupFromRestartWithReusedEpoch()
+    {
+        var wire = NetworkWire();
+        var observer = wire.Observer = new Wire { Authenticated = true, Network = wire.Network,
+            NetworkProof = NetworkWire().NetworkProof };
+        using var control = Open(wire);
+        await control.PrepareAsync("source", 7, Budget, default);
+        wire.Change = (type, _) => wire.Disconnected = type == "game_time_step";
+        await Assert.ThrowsAsync<IOException>(() => control.StepAsync(default).AsTask());
+        Assert.False(await control.ReleaseAsync(default));
+        Assert.Single(wire.Commands, command => command == "game_time_step");
+        Assert.Equal(["get_version"], observer.Commands);
+        Assert.Equal("unconfirmed", control.Report(0).InputRelease);
+        Assert.Equal("unconfirmed", control.Report(0).Restoration);
+    }
+
     private sealed class Calls : IReplayCalls
     {
         public int Sent;
@@ -49,6 +115,8 @@ public sealed class GameTimeTests
         internal readonly List<string> Commands = [];
         internal bool Supported = true, Disconnected, Held, FailHold, Closed;
         internal bool Paired;
+        public NetworkPlaytest? Network { get; init; }
+        internal string? NetworkProof;
         internal string? MissingInput;
         public bool Authenticated { get; init; }
         internal string? Reject;
@@ -100,7 +168,7 @@ public sealed class GameTimeTests
             if (type.StartsWith("guarded_", StringComparison.Ordinal))
             {
                 Assert.Equal(7UL, request["expectedSessionEpoch"]!.GetValue<ulong>());
-                Assert.Equal(Paired ? 1 : 0, request["expectedProfile"]!.GetValue<int>());
+                Assert.Equal(Paired || Network is not null ? 1 : 0, request["expectedProfile"]!.GetValue<int>());
                 Assert.Equal(type == "guarded_press_physical_key" || operation == "guarded_press_physical_key" ? 0UL : 12UL, request["expectedRevision"]!.GetValue<ulong>());
             }
             if (Busy?.Invoke(type) == true)
@@ -114,7 +182,7 @@ public sealed class GameTimeTests
                 case "get_version":
                     return Reply(new { protocolSchemaVersion = "2", abiVersion = 1,
                         capabilities = new[] { "observe_v1", "guarded_dispatch_v1", "semantic_game_input_v1", "raw_keyboard_input_v1",
-                            "game_input_lease_v1", Supported ? "game_time_v1" : "unknown", Paired ? "local_playtest_v1" : "version_v1" }
+                            "game_input_lease_v1", Supported ? "game_time_v1" : "unknown", Paired ? "local_playtest_v1" : NetworkProof ?? "version_v1" }
                             .Where(name => name != MissingInput) });
                 case "get_observe_snapshot":
                     return Reply(new { document = new { profile = Profile, sourceId = Source, sessionEpoch = Epoch } });
@@ -206,9 +274,11 @@ public sealed class GameTimeTests
     [InlineData(800, false)]
     [InlineData(2400, false)]
     [InlineData(800, true)]
-    public async Task SameHorizontalMoveIgnoresDecisionLatencyAndUsesOnlyOneTimedOwner(int latencyMs, bool paired)
+    [InlineData(1, true, true)]
+    [InlineData(2400, true, true)]
+    public async Task SameHorizontalMoveIgnoresDecisionLatencyAndUsesOnlyOneTimedOwner(int latencyMs, bool paired, bool network = false)
     {
-        var wire = new Wire { Paired = paired, Authenticated = paired };
+        var wire = network ? NetworkWire() : new Wire { Paired = paired, Authenticated = paired };
         using var control = Open(wire);
         await control.PrepareAsync("source", 7, Budget, default);
         var host = new GuaGameTime.StepHost(control, ["right"], 10);
@@ -598,9 +668,10 @@ public sealed class GameTimeTests
     [Theory]
     [InlineData(40, 1)]
     [InlineData(800, 20)]
-    public async Task SlowMotionContinuesDuringDecisionAndRestoresOriginalPauseAndScale(int delayMs, int ticks)
+    [InlineData(800, 20, true)]
+    public async Task SlowMotionContinuesDuringDecisionAndRestoresOriginalPauseAndScale(int delayMs, int ticks, bool network = false)
     {
-        var wire = new Wire();
+        var wire = network ? NetworkWire() : new Wire();
         wire.State["paused"] = true;
         using var control = Open(wire, Slow);
         await control.PrepareAsync("source", 7, Budget, default);

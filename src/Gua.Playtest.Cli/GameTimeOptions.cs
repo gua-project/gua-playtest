@@ -9,6 +9,7 @@ namespace Gua.Playtest.Cli;
 
 internal static class GameTimeOptions
 {
+    internal const string ControlProfile = "--network-control-profile";
     internal static readonly string[] Names = ["--time-mode", "--step-ticks", "--time-scale", "--time-scope", "--time-control-port"];
     internal static GameTimeSettings Resolve(EnvironmentDocument environment, Func<string, string?> option)
     {
@@ -30,8 +31,12 @@ internal static class GameTimeOptions
     internal static GameTimeSettings ResolveRuntime(EnvironmentDocument environment, Dictionary<string, List<string>> options)
     {
         var config = Resolve(environment, key => options.GetValueOrDefault(key)?.Single());
+        var network = options.ContainsKey("--network-profile");
+        if (options.ContainsKey(ControlProfile) != (network && config.Mode != GameTimeSettings.Real) ||
+            network && config.Mode != GameTimeSettings.Real && (config.ControlPort.HasValue || environment.Profile != "Player"))
+            throw new InvalidDataException("TimeControlHostRequired");
         if (config.Mode == GameTimeSettings.Real) return config;
-        if (options.ContainsKey("--network-profile") || environment.Profile is not ("Player" or "Debug"))
+        if (environment.Profile is not ("Player" or "Debug"))
             throw new InvalidDataException("TimeControlHostRequired");
         if (environment.Profile == "Player" && config.ControlPort == new Uri(environment.Connection.Endpoint).Port)
             throw new InvalidDataException("TimeControlPortConflict");
@@ -39,7 +44,7 @@ internal static class GameTimeOptions
     }
 
     internal static GuaGameTime Create(GameTimeSettings config, RuntimeRunTarget target,
-        SystemProcessLauncher launcher, ResourceLimits limits, bool gameInput = false)
+        SystemProcessLauncher launcher, ResourceLimits limits, bool gameInput = false, bool buttons = false, bool keyboard = false)
     {
         var endpoint = config.ControlPort is { } port ? new UriBuilder(target.Endpoint) { Port = port }.Uri : target.Endpoint;
         void Verify()
@@ -50,6 +55,8 @@ internal static class GameTimeOptions
         }
         var timeout = TimeSpan.FromMilliseconds(limits.WaitTimeoutMilliseconds);
         var maxBytes = checked((int)limits.MaxObservationBytes);
+        if (target.NetworkPair is { } remote)
+            return remote.CreateTime(config, timeout, maxBytes, Verify, buttons, keyboard);
         if (target.Pair is { } pair)
             return GuaGameTime.ForLocalPlayer(config, pair.Control, timeout, maxBytes, Verify, port =>
                 pair.VerifyPeer(launcher.Process ?? throw new InvalidOperationException("OwnedProcessIdentityRequired"), port),

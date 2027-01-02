@@ -73,6 +73,9 @@ internal sealed class RuntimeRunConnector(Func<Uri, GuaObservationConnection> co
     }
     internal static string? FailureCode(InvalidDataException error) => error.Message switch
     {
+        "TimeInputUnavailable" => "input_unavailable",
+        "NetworkPlaytestIdentity" => "network_identity_mismatch",
+        "NetworkPlaytestUnsupported" => "network_playtest_unsupported",
         "RuntimeBuildMismatch" => "build_mismatch",
         "Gua bridge authentication was not acknowledged." => "authentication_failed",
         _ => null

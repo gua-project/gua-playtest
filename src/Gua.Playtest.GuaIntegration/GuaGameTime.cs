@@ -24,6 +24,7 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
     public bool Stepping => Settings.Mode == GameTimeSettings.Step;
     public bool Active => start is not null && Volatile.Read(ref closed) == 0;
     public int? TickUs => checked((int?)start?.Options.TickMicroseconds);
+    internal NetworkPlaytest? NetworkPair => (channel as GameInputTimeOwner)?.Wire.Network;
     public bool SupportsTimedSegments => Stepping && channel is GameInputTimeOwner;
 
     public GuaGameTime(GameTimeSettings settings, Uri endpoint, TimeSpan requestTimeout, int maxBytes, Action verify)
@@ -195,6 +196,9 @@ public sealed partial class GuaGameTime : IGameTimeBoundary, IDisposable
             start = current = applied;
         }
         catch (Exception) when (!Controlled && !ct.IsCancellationRequested) { diagnostic = "unsupported"; }
+        catch (InvalidDataException error) when (error.Message == "NetworkPlaytestEpoch") { throw Refuse("epoch"); }
+        catch (InvalidDataException error) when (error.Message == "NetworkPlaytestIdentity") { throw Refuse("source"); }
+        catch (InvalidDataException error) when (error.Message == "NetworkPlaytestUnsupported") { throw Refuse("unsupported"); }
         catch (InvalidDataException error) when (error.Message == "TimeAuthenticationFailed") { throw Refuse("authentication"); }
         catch (InvalidDataException error) when (error.Message == "TimeInputUnavailable") { throw Refuse("input"); }
         catch (TimeoutException) { throw Refuse("timeout"); }

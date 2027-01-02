@@ -20,7 +20,12 @@ internal sealed class GameInputTimeOwner(IGameTimeChannel wire, bool buttons = f
     public async ValueTask<(GuaVersion Version, JsonElement Snapshot)> OpenAsync(CancellationToken token)
     {
         var version = GuaVersion.Parse((await wire.ExchangeAsync(Command("get_version"), token).ConfigureAwait(false)).GetRawText());
-        if (version.Capabilities.Contains("local_playtest_v1") != wire.Authenticated)
+        if (wire.Network is { } pair)
+        {
+            if (!wire.Authenticated) throw new InvalidDataException("TimeAuthenticationFailed");
+            pair.VerifyControl(version);
+        }
+        else if (version.Capabilities.Contains("local_playtest_v1") != wire.Authenticated)
             throw new InvalidDataException("TimeAuthenticationFailed");
         if (!version.Capabilities.Contains("game_time_v1")) return (version, default);
         // Refuse missing input authority before acquiring or pausing the game.
@@ -30,7 +35,9 @@ internal sealed class GameInputTimeOwner(IGameTimeChannel wire, bool buttons = f
             (buttons || keyboard) && wire.Authenticated && !version.Capabilities.Contains("game_input_lease_v1"))
             throw new InvalidDataException("TimeInputUnavailable");
         var snapshot = await wire.ExchangeAsync(Command("get_observe_snapshot"), token).ConfigureAwait(false);
-        return (version, snapshot.GetProperty("document"));
+        var document = snapshot.GetProperty("document");
+        wire.Network?.VerifySession(document.GetProperty("sourceId").GetString(), document.GetProperty("sessionEpoch").GetUInt64());
+        return (version, document);
     }
 
     public async ValueTask<GuaGameTimeStatus> TimeAsync(GuaGameTimeCommand command, ulong guard, uint count,

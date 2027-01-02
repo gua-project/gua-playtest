@@ -66,7 +66,7 @@ internal static class ObservationRunCommand
                 (admission is not null || attemptRunId is not null || deployment is not null))
                 throw new InvalidDataException("RuntimeArgumentsInvalid");
             if (named is null && codex is null) RuntimeRunTarget.RequireSupportedPlatform(options);
-            if (options.ContainsKey("--network-profile") && (scriptedExplore || sequence))
+            if (options.ContainsKey("--network-profile") && (scriptedExplore && !scriptedTurns || sequence || scriptedTurns && !options.ContainsKey(GameTimeOptions.ControlProfile)))
                 throw new InvalidDataException("RuntimeArgumentsInvalid");
             token.ThrowIfCancellationRequested();
             string One(string name) => options.TryGetValue(name, out var values) && values.Count == 1 ? values[0] : throw new InvalidDataException("RuntimeArgumentsRequired");
@@ -83,6 +83,9 @@ internal static class ObservationRunCommand
             var timeSettings = GameTimeOptions.ResolveRuntime(environment, options);
             if ((deployment is not null || named is not null || codex is not null) && timeSettings.Mode != GameTimeSettings.Real)
                 throw new InvalidDataException("TimeControlHostRequired");
+            if (options.ContainsKey(GameTimeOptions.ControlProfile) &&
+                (singleClick && !scriptedTurns || options.ContainsKey("--target-id") || options.ContainsKey(ApprovedUiSetup.AttachOption)))
+                throw new InvalidDataException("RuntimeArgumentsInvalid");
             var presses = input ? GameInputSequence.Resolve(scenario, environment, options) : null;
             var effective = EffectiveExecution.FromOptions(scenario, environment, options);
             if (scriptedTurns) environment = effective.Restrict(environment);
@@ -96,10 +99,12 @@ internal static class ObservationRunCommand
             var driverName = scriptedTurns ? "scripted-explore" : input ? "game-input" : sequence ? "fixed-ui-clicks" : codex is not null ? "codex-ui-explore" : useLive ? "live-ui-explore" : scriptedExplore ? "scripted-ui-explore" : singleClick ? "single-ui-click" : "observation-only";
             var destination = StaticPathAuthority.Directory(One("--output-root"), roots, "RuntimeOutputOutsideRoots");
             using var target = await RuntimeRunTarget.OpenAsync(options, roots, environment, timeSettings, token, deployment, named);
+            var buttons = presses?.Verb is GameInputVerb.Press or GameInputVerb.Hold || program?.Buttons.Length > 0;
+            var keyboard = presses?.Verb is GameInputVerb.PhysicalKey || program?.Keys.Length > 0;
             if (target.Pair is { } pair)
             {
-                pair.Buttons = presses?.Verb is GameInputVerb.Press or GameInputVerb.Hold || program?.Buttons.Length > 0;
-                pair.Keyboard = presses?.Verb is GameInputVerb.PhysicalKey || program?.Keys.Length > 0;
+                pair.Buttons = buttons;
+                pair.Keyboard = keyboard;
                 pair.Hold = presses?.Verb is GameInputVerb.Hold;
             }
             var endpoint = target.Endpoint;
@@ -124,7 +129,7 @@ internal static class ObservationRunCommand
             var launcher = new SystemProcessLauncher(target.Endpoint, target.BuildSetting.Value, playtest: target.Pair?.Launch);
             // Reserve one connection for the whole Run before consulting the Planner.
             var gameInput = presses is not null || program?.Buttons.Length > 0 || program?.Keys.Length > 0;
-            using var time = GameTimeOptions.Create(timeSettings, target, launcher, limits, gameInput);
+            using var time = GameTimeOptions.Create(timeSettings, target, launcher, limits, gameInput, buttons, keyboard);
             var clock = new Clock();
             var holdWindow = Math.Min(limits.MaxDurationMilliseconds, Math.Min(limits.MaxSegmentMilliseconds, limits.WaitTimeoutMilliseconds));
             var holdCleanup = Math.Min(limits.CleanupTimeoutMilliseconds, Math.Min(60000, holdWindow / 3));
@@ -293,7 +298,7 @@ internal static class ObservationRunCommand
                         }
                     }, singleClick && !scriptedExplore, precondition, scriptedExplore, target.Network, target.Profile)
                 {
-                    Timing = observationTiming, TimeControl = target.Network is null ? time : null,
+                    Timing = observationTiming, TimeControl = target.Network is null || time.Controlled ? time : null,
                     ScenarioCheckpoints = progress.Checkpoints,
                     ProgressReads = program?.Progress,
                     Dispatch = artifacts.Dispatch,
@@ -301,8 +306,7 @@ internal static class ObservationRunCommand
                     CreateInput = presses is null || hold is not null ? null : source => presses.CreateOwner(source, store.RunId, time),
                     CheckInputs = presses is null && program is null ? null : async ct =>
                     {
-                        time.RequireInput(presses?.Verb is GameInputVerb.Press or GameInputVerb.Hold || program?.Buttons.Length > 0,
-                            presses?.Verb is GameInputVerb.PhysicalKey || program?.Keys.Length > 0);
+                        time.RequireInput(buttons, keyboard);
                         if (hold is null) return;
                         _ = hold.Hold(presses!.Targets.Single(), holdWindow, holdCleanup);
                         await hold.CheckButtonAsync(presses.Targets.Single(), ct);
@@ -348,11 +352,11 @@ internal static class ObservationRunCommand
                                 artifacts.Trace.EndStep(step, GuaTraceOutcome.Passed);
                             }, artifacts.MarkCaptureFailure);
                         }
-                    }, live, program, RecordInput, artifacts.RecordTimedResult, server)
+                    }, live, program, RecordInput, artifacts.RecordTimedResult, server, target.Network, target.Profile)
                 {
                     // A single-click recorder must never represent a partial multi-action Run.
                     RecordSelected = codex is not null && limits.MaxActions == 1 ? RecordSelected : null,
-                    PublicSecrets = target.Pair is null && codex is null ? null : redactor,
+                    PublicSecrets = target.Pair is null && target.NetworkPair is null && codex is null ? null : redactor,
                     PublicObserver = video is null ? null :
                         (id, at, projection) => video.PublicState(artifacts.ObservationId(id), at, projection)
                 };
@@ -525,7 +529,7 @@ internal static class ObservationRunCommand
     }
     private static readonly HashSet<string> Refusals = new(StringComparer.Ordinal)
     {
-        "TimeControlPortConflict", "TimeControlInvalid", "TimeControlHostRequired", "InvalidRuntimeProfile", "DeviceBusy", "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
+        "RuntimeKeyUnavailable", "RuntimeKeysMustDiffer", "TimeControlPortConflict", "TimeControlInvalid", "TimeControlHostRequired", "InvalidRuntimeProfile", "DeviceBusy", "WindowsRuntimeRequired", "RuntimeArgumentsRequired", "RuntimeInputOutsideRoots", "RuntimeInputInvalid",
         "RuntimeExecutableOutsideRoots", "RuntimeWorkingDirectoryOutsideRoots", "RuntimeOutputOutsideRoots", "RuntimeBuildIdentityInvalid",
         "RuntimeBuildHashMismatch", "WindowsLoopbackRequired", "RuntimeChildEnvironmentInvalid", "RuntimeSaveOutsideRoots",
         "RuntimeStorageUnavailable", "ObservationOnlyCapabilityUnavailable", "RuntimeArgumentsInvalid", "ScriptedExplorePublicUiRequired",
@@ -578,6 +582,7 @@ internal static class ObservationRunCommand
         if (singleClick) allowed.Add("--target-id");
         allowed.Add(PlayerVideoRecorder.Option);
         allowed.AddRange(GameTimeOptions.Names);
+        allowed.Add(GameTimeOptions.ControlProfile);
         if (selectProvider) allowed.AddRange(["--provider", "--share-video", "--live-key-source", .. CodexLaunch.Options]);
         if (input) allowed.AddRange([GameInputSequence.Semantic, GameInputSequence.Keyboard, GameInputSequence.Hold]);
         if (scriptedTurns) allowed.AddRange([ScriptedExploreOptions.ScriptOption, ScriptedExploreOptions.PolicyOption,

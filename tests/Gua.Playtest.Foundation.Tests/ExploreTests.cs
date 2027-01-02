@@ -1326,6 +1326,12 @@ public sealed class ExploreTests
         opts["--network-profile"] = ["device.json"];
         Assert.Equal("TimeControlHostRequired", Assert.Throws<InvalidDataException>(
             () => GameTimeOptions.ResolveRuntime(player, opts)).Message);
+        opts[GameTimeOptions.ControlProfile] = ["control.json"];
+        Assert.Equal(GameTimeSettings.Step, GameTimeOptions.ResolveRuntime(player, opts).Mode);
+        opts["--time-control-port"] = ["7001"];
+        Assert.Throws<InvalidDataException>(() => GameTimeOptions.ResolveRuntime(player, opts));
+        opts.Remove("--time-control-port");
+        opts.Remove(GameTimeOptions.ControlProfile);
         opts.Remove("--network-profile");
         Assert.Throws<InvalidDataException>(() => GameInputSequence.Resolve(scenario, env with { Limits = Limits(actions: 1) }, opts));
         opts["--hold-action"] = ["left"];

@@ -10,6 +10,17 @@ namespace Gua.Playtest.GuaIntegration;
 
 public sealed class RuntimeNetworkProfile
 {
+    internal NetworkPlaytest? Pair { get; private set; }
+
+    public NetworkPlaytest BindControl(RuntimeNetworkProfile control, string controlKey)
+    {
+        if (Pair is not null || control.Device != Device || control.Build != Build ||
+            control.Endpoint.Host != Endpoint.Host || control.Endpoint.Scheme != Endpoint.Scheme ||
+            control.Endpoint.Port == Endpoint.Port)
+            throw new InvalidDataException("InvalidRuntimeProfile");
+        return Pair = new(this, new GuaNetworkBridgeEndpoint(control.Endpoint.AbsoluteUri, controlKey));
+    }
+
     public Guid Device { get; }
     public Uri Endpoint { get; }
     public string Build { get; }
